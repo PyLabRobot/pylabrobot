@@ -209,6 +209,12 @@ class EVOBackend(TecanLiquidHandler):
     packet_read_timeout: int = 12,
     read_timeout: int = 60,
     write_timeout: int = 60,
+    roma_park_x_margin: int = 1500,
+    roma_park_y: int = 2000,
+    roma_park_z: int = 2464,
+    roma_park_r: int = 1800,
+    mca_park_x_margin: int = 1500,
+    mca_park_y: int = 1000,
   ):
     """Create a new EVO interface.
 
@@ -216,6 +222,13 @@ class EVOBackend(TecanLiquidHandler):
       packet_read_timeout: timeout in seconds for reading a single packet.
       read_timeout: timeout in seconds for reading a full response.
       write_timeout: timeout in seconds for writing a command.
+      roma_park_x_margin: distance in 1/10 mm to stay short of the RoMa's
+        firmware-reported X range when parking.
+      roma_park_y: RoMa park Y position in 1/10 mm.
+      roma_park_z: RoMa park Z position in 1/10 mm.
+      roma_park_r: RoMa park R (rotation) position in 1/10 mm.
+      mca_park_x_margin: as `roma_park_x_margin`, for the MCA.
+      mca_park_y: MCA park Y position in 1/10 mm.
     """
 
     super().__init__(
@@ -239,6 +252,12 @@ class EVOBackend(TecanLiquidHandler):
     )
 
     self.liha: LiHaDriver
+    self._roma_park_x_margin = roma_park_x_margin
+    self._roma_park_y = roma_park_y
+    self._roma_park_z = roma_park_z
+    self._roma_park_r = roma_park_r
+    self._mca_park_x_margin = mca_park_x_margin
+    self._mca_park_y = mca_park_y
 
   @property
   def num_channels(self) -> int:
@@ -312,7 +331,12 @@ class EVOBackend(TecanLiquidHandler):
     await self.liha.position_absolute_all_axis(45, 1031, 90, [self._z_range] * self.num_channels)
 
   async def _park_roma(self):
-    await self.roma.set_vector_coordinate_position(1, 9000, 2000, 2464, 1800, None, 1, 0)
+    # Park short of the firmware-reported X range: rail travel differs per deck size.
+    roma_x_range = await self.roma.report_x_param(5)
+    park_x = max(roma_x_range - self._roma_park_x_margin, 0)
+    await self.roma.set_vector_coordinate_position(
+      1, park_x, self._roma_park_y, self._roma_park_z, self._roma_park_r, None, 1, 0
+    )
     await self.roma.action_move_vector_coordinate_position()
 
   async def _park_mca(self):
@@ -327,8 +351,10 @@ class EVOBackend(TecanLiquidHandler):
     await self.send_command(EVO.MCA, command="PAA", params=[None, None, 2000])  # Raise Z-axis
     await asyncio.sleep(1)
 
-    # Move MCA to parking position (adjust X, Y as needed)
-    await self.send_command(EVO.MCA, command="PAA", params=[6000, 1000, None])
+    # Park short of the firmware-reported X range: rail travel differs per deck size.
+    mca_x_range = await self.mca.report_x_param(5)
+    park_x = max(mca_x_range - self._mca_park_x_margin, 0)
+    await self.send_command(EVO.MCA, command="PAA", params=[park_x, self._mca_park_y, None])
     await asyncio.sleep(1)
 
     # Stop movement to prevent drifting
