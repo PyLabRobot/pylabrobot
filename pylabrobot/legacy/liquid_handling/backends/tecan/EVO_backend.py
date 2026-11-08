@@ -185,7 +185,7 @@ class LiHaDriver(Protocol):
   async def position_absolute_all_axis(
     self, x: int, y: int, ys: int, z: List[Optional[int]]
   ) -> None: ...
-  async def position_initialization_x(self) -> None: ...
+  async def setup(self) -> bool: ...
   async def initialize(self) -> None: ...
   async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]) -> None: ...
   async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]) -> None: ...
@@ -286,28 +286,19 @@ class EVOBackend(TecanLiquidHandler):
   async def setup(self):
     """Setup
 
-    Creates a USB connection and finds read/write interfaces.
+    Creates a USB connection and finds read/write interfaces, then brings up
+    each arm. Each arm owns its own bring-up sequence; see `EVOArm.setup`.
     """
 
     await super().setup()
 
-    self._liha_connected = await self.setup_arm(EVOBackend.LIHA)
-    self._mca_connected = await self.setup_arm(EVOBackend.MCA)
-    self._roma_connected = await self.setup_arm(EVOBackend.ROMA)
+    self.liha = LiHa(self, EVOBackend.LIHA)
+    self.mca = Mca(self, EVOBackend.MCA)
+    self.roma = RoMa(self, EVOBackend.ROMA)
 
-    if self.roma_connected:  # position_initialization_x in reverse order from setup_arm
-      self.roma = RoMa(self, EVOBackend.ROMA)
-      await self.roma.position_initialization_x()
-      # move to home position (TBD) after initialization
-      await self._park_roma()
-    if self.mca_connected:
-      self.mca = Mca(self, EVO.MCA)
-      # await self.mca.position_initialization_x() # function does not work for mca.
-      await self._park_mca()
-
-    if self.liha_connected:
-      self.liha = LiHa(self, EVOBackend.LIHA)
-      await self.liha.position_initialization_x()
+    self._liha_connected = await self.liha.setup()
+    self._mca_connected = await self.mca.setup()
+    self._roma_connected = await self.roma.setup()
 
     self._num_channels = await self.liha.report_number_tips()
     self._x_range = await self.liha.report_x_param(5)
@@ -315,22 +306,6 @@ class EVOBackend(TecanLiquidHandler):
     self._z_range = (await self.liha.report_z_param(5))[0]
 
     await self.liha.initialize()
-
-  async def setup_arm(self, module):
-    try:
-      if module == EVO.MCA:
-        await self.send_command(module, command="PIB")
-
-      await self.send_command(module, command="PIA")
-    except TecanError as e:
-      if e.error_code == 5:
-        return False
-      raise e
-
-    if module != EVO.MCA:
-      await self.send_command(module, command="BMX", params=[2])
-
-    return True
 
   async def _park_liha(self):
     await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
@@ -593,6 +568,22 @@ class EVOArm:
     self.backend = backend
     self.module = module
 
+  async def setup(self) -> bool:
+    """Bring up this arm: PIA, then BMX. Returns False if the arm answers
+    with Tecan error code 5, which means it is not present. Subclasses
+    compose their own pre- and post-PIA steps around a `super().setup()`
+    call.
+    """
+
+    try:
+      await self.backend.send_command(self.module, command="PIA")
+    except TecanError as e:
+      if e.error_code == 5:
+        return False
+      raise
+    await self.backend.send_command(self.module, command="BMX", params=[2])
+    return True
+
   async def position_initialization_x(self):
     """Reinitializes X-axis of the arm."""
 
@@ -631,6 +622,12 @@ class LiHa(EVOArm):
   # Syringe/dilutor plunger conversion factors.
   STEPS_PER_UL = 3.0
   SPEED_FACTOR = 6.0
+
+  async def setup(self) -> bool:
+    connected = await super().setup()
+    if connected:
+      await self.position_initialization_x()
+    return connected
 
   async def initialize_plunger(self, tips):
     """Initializes plunger and valve drive
@@ -1274,13 +1271,33 @@ class LiHa(EVOArm):
 
 
 class Mca(EVOArm):
-  pass
+  async def setup(self) -> bool:
+    """The MCA takes a bus init (PIB) before PIA and no BMX after, so it
+    replaces `EVOArm.setup` rather than composing around it.
+    """
+
+    try:
+      await self.backend.send_command(self.module, command="PIB")
+      await self.backend.send_command(self.module, command="PIA")
+    except TecanError as e:
+      if e.error_code == 5:
+        return False
+      raise
+    await self.backend._park_mca()
+    return True
 
 
 class RoMa(EVOArm):
   """
   Provides firmware commands for the RoMa plate robot
   """
+
+  async def setup(self) -> bool:
+    connected = await super().setup()
+    if connected:
+      await self.position_initialization_x()
+      await self.backend._park_roma()
+    return connected
 
   async def report_z_param(self, param: int) -> int:
     """Report current parameter for z-axis.

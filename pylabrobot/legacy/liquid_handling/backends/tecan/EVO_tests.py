@@ -2,9 +2,12 @@ import unittest
 import unittest.mock
 from unittest.mock import call
 
+from pylabrobot.legacy.liquid_handling.backends.tecan.errors import TecanError
 from pylabrobot.legacy.liquid_handling.backends.tecan.EVO_backend import (
+  EVOArm,
   EVOBackend,
   LiHa,
+  Mca,
   RoMa,
 )
 from pylabrobot.legacy.liquid_handling.standard import (
@@ -502,3 +505,73 @@ class EVOTests(unittest.IsolatedAsyncioTestCase):
         call(module="C1", command="SFR", params=[2000, 600]),
       ]
     )
+
+
+class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
+  """`EVOArm.setup` and its `LiHa`/`Mca`/`RoMa` overrides. A Tecan error code
+  5 on any of an arm's bring-up commands means the arm is not present, and
+  must leave the rest of the arm's sequence unsent.
+  """
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.evo = EVOBackend(diti_count=8)
+    self.mock_send = unittest.mock.AsyncMock()
+    self.evo.send_command = self.mock_send  # type: ignore[method-assign]
+    self.evo._num_channels = 8
+    self.evo.mca = Mca(self.evo, EVOBackend.MCA)
+    self.evo.liha = LiHa(self.evo, EVOBackend.LIHA)
+    self.evo.roma = RoMa(self.evo, EVOBackend.ROMA)
+    EVOArm._pos_cache.clear()
+
+  def _fail_on(self, failing_command: str) -> None:
+    async def send_command(module, command, params=None):
+      if command == failing_command:
+        raise TecanError("not present", module, 5)
+      return {"data": []}
+
+    self.mock_send.side_effect = send_command
+
+  async def test_mca_not_present_on_pib_returns_false(self):
+    self._fail_on("PIB")
+    self.assertFalse(await self.evo.mca.setup())
+
+  async def test_mca_not_present_on_pia_returns_false(self):
+    self._fail_on("PIA")
+    self.assertFalse(await self.evo.mca.setup())
+
+  async def test_mca_present_sends_pib_then_pia_then_parks(self):
+    async def send_command(module, command, params=None):
+      if command == "RPX":
+        return {"data": [9866]}
+      return {"data": []}
+
+    self.mock_send.side_effect = send_command
+    connected = await self.evo.mca.setup()
+
+    self.assertTrue(connected)
+    calls = self.mock_send.call_args_list
+    pib_call = call(EVOBackend.MCA, command="PIB")
+    pia_call = call(EVOBackend.MCA, command="PIA")
+    self.assertIn(pib_call, calls)
+    self.assertIn(pia_call, calls)
+    self.assertLess(calls.index(pib_call), calls.index(pia_call))
+    self.assertTrue([c for c in calls if c.kwargs.get("command") == "PAA"])
+
+  async def test_liha_not_present_returns_false_without_pix(self):
+    self._fail_on("PIA")
+    connected = await self.evo.liha.setup()
+
+    self.assertFalse(connected)
+    pix_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIX"]
+    self.assertEqual(len(pix_calls), 0)
+
+  async def test_roma_not_present_returns_false_without_pix_or_park(self):
+    self._fail_on("PIA")
+    connected = await self.evo.roma.setup()
+
+    self.assertFalse(connected)
+    pix_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIX"]
+    saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
+    self.assertEqual(len(pix_calls), 0)
+    self.assertEqual(len(saa_calls), 0)
