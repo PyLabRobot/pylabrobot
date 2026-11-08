@@ -4,6 +4,7 @@ from typing import (
   Dict,
   List,
   Optional,
+  Protocol,
   Sequence,
   Tuple,
   TypeVar,
@@ -173,6 +174,25 @@ class TecanLiquidHandler(LiquidHandlerBackend, metaclass=ABCMeta):
     await self.io.stop()
 
 
+class LiHaDriver(Protocol):
+  """Structural interface `EVOBackend` needs from whatever drives the LiHa"""
+
+  async def report_number_tips(self) -> int: ...
+  async def report_x_param(self, param: int) -> int: ...
+  async def report_y_param(self, param: int) -> List[int]: ...
+  async def report_z_param(self, param: int) -> List[int]: ...
+  async def set_z_travel_height(self, z: List[Optional[int]]) -> None: ...
+  async def position_absolute_all_axis(
+    self, x: int, y: int, ys: int, z: List[Optional[int]]
+  ) -> None: ...
+  async def position_initialization_x(self) -> None: ...
+  async def initialize(self) -> None: ...
+  async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]) -> None: ...
+  async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]) -> None: ...
+  async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]) -> None: ...
+  async def drop_tips(self, ops: List[Drop], use_channels: List[int]) -> None: ...
+
+
 class EVOBackend(TecanLiquidHandler):
   """
   Interface for the Tecan Freedom EVO series
@@ -217,6 +237,8 @@ class EVOBackend(TecanLiquidHandler):
     self._z_roma_traversal_height = (
       68.7  # mm, is what was used to develop this but possibly too low
     )
+
+    self.liha: LiHaDriver
 
   @property
   def num_channels(self) -> int:
@@ -292,16 +314,7 @@ class EVOBackend(TecanLiquidHandler):
     self._y_range = (await self.liha.report_y_param(5))[0]
     self._z_range = (await self.liha.report_z_param(5))[0]
 
-    # Initialize plungers. Assumes wash station assigned at rail 1.
-    await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
-    await self.liha.position_absolute_all_axis(45, 1031, 90, [1200] * self.num_channels)
-    await self.liha.initialize_plunger(self._bin_use_channels(list(range(self.num_channels))))
-    await self.liha.position_valve_logical([1] * self.num_channels)
-    await self.liha.move_plunger_relative([100] * self.num_channels)
-    await self.liha.position_valve_logical([0] * self.num_channels)
-    await self.liha.set_end_speed_plunger([1800] * self.num_channels)
-    await self.liha.move_plunger_relative([-100] * self.num_channels)
-    await self.liha.position_absolute_all_axis(45, 1031, 90, [self._z_range] * self.num_channels)
+    await self.liha.initialize()
 
   async def setup_arm(self, module):
     try:
@@ -349,96 +362,14 @@ class EVOBackend(TecanLiquidHandler):
 
   # ============== LiquidHandlerBackend methods ==============
 
-  async def aspirate(
-    self, ops: List[SingleChannelAspiration], use_channels: List[int]
-  ):  # TODO: pass in operation parameters to override TecanLiquidClass defaults
+  async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]):
     """Aspirate liquid from the specified channels.
 
     Args:
       ops: The aspiration operations to perform.
       use_channels: The channels to use for the operations.
     """
-
-    # Get positions including offsets
-    x_positions, y_positions, z_positions = self._liha_positions(ops, use_channels)
-
-    tecan_liquid_classes = [
-      get_liquid_class(
-        target_volume=op.volume,
-        liquid_class=Liquid.WATER,
-        tip_type=op.tip.tip_type,
-      )
-      if isinstance(op.tip, TecanTip)
-      else None
-      for op in ops
-    ]
-
-    ys = int(ops[0].resource.get_absolute_size_y() * 10)
-    zadd: List[Optional[int]] = [0] * self.num_channels
-    for i, channel in enumerate(use_channels):
-      par = ops[i].resource.parent
-      if par is None:
-        continue
-      if not isinstance(par, TecanPlate):
-        raise ValueError(f"Operation is not supported by resource {par}.")
-      # TODO: calculate defaults when area is not specified
-      zadd[channel] = round(ops[i].volume / par.area * 10)
-
-    # moves such that first channel is over first location
-    x, _ = self._first_valid(x_positions)
-    y, yi = self._first_valid(y_positions)
-    assert x is not None and y is not None
-    await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
-    await self.liha.position_absolute_all_axis(
-      x,
-      y - yi * ys,
-      ys,
-      [z if z else self._z_range for z in z_positions["travel"]],
-    )
-    # TODO check channel positions match resource positions
-
-    # aspirate airgap
-    pvl, sep, ppr = self._aspirate_airgap(use_channels, tecan_liquid_classes, "lag")
-    if any(ppr):
-      await self.liha.position_valve_logical(pvl)
-      await self.liha.set_end_speed_plunger(sep)
-      await self.liha.move_plunger_relative(ppr)
-
-    # perform liquid level detection
-    # TODO: verify for other liquid detection modes
-    if any(tlc.aspirate_lld if tlc is not None else None for tlc in tecan_liquid_classes):
-      tlc, _ = self._first_valid(tecan_liquid_classes)
-      assert tlc is not None
-      detproc = tlc.lld_mode  # must be same for all channels?
-      sense = tlc.lld_conductivity
-      await self.liha.set_detection_mode(detproc, sense)
-      ssl, sdl, sbl = self._liquid_detection(use_channels, tecan_liquid_classes)
-      await self.liha.set_search_speed(ssl)
-      await self.liha.set_search_retract_distance(sdl)
-      await self.liha.set_search_z_start(z_positions["start"])
-      await self.liha.set_search_z_max(list(z if z else self._z_range for z in z_positions["max"]))
-      await self.liha.set_search_submerge(sbl)
-      shz = [min(z for z in z_positions["travel"] if z)] * self.num_channels  # TODO: max?
-      await self.liha.set_z_travel_height(shz)
-      await self.liha.move_detect_liquid(self._bin_use_channels(use_channels), zadd)
-      await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
-
-    # aspirate + retract
-    # SSZ: z_add / (vol / asp_speed)
-    zadd = [min(z, 32) if z else None for z in zadd]
-    ssz, sep, stz, mtr, ssz_r = self._aspirate_action(ops, use_channels, tecan_liquid_classes, zadd)
-    await self.liha.set_slow_speed_z(ssz)
-    await self.liha.set_end_speed_plunger(sep)
-    await self.liha.set_tracking_distance_z(stz)
-    await self.liha.move_tracking_relative(mtr)
-    await self.liha.set_slow_speed_z(ssz_r)
-    await self.liha.move_absolute_z(z_positions["start"])  # TODO: use retract_position and offset
-
-    # aspirate airgap
-    pvl, sep, ppr = self._aspirate_airgap(use_channels, tecan_liquid_classes, "tag")
-    await self.liha.position_valve_logical(pvl)
-    await self.liha.set_end_speed_plunger(sep)
-    await self.liha.move_plunger_relative(ppr)
+    await self.liha.aspirate(ops, use_channels)
 
   async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]):
     """Dispense liquid from the specified channels.
@@ -447,37 +378,7 @@ class EVOBackend(TecanLiquidHandler):
       ops: The dispense operations to perform.
       use_channels: The channels to use for the dispense operations.
     """
-
-    x_positions, y_positions, z_positions = self._liha_positions(ops, use_channels)
-    ys = int(ops[0].resource.get_absolute_size_y() * 10)
-
-    tecan_liquid_classes = [
-      get_liquid_class(
-        target_volume=op.volume,
-        liquid_class=Liquid.WATER,
-        tip_type=op.tip.tip_type,
-      )
-      if isinstance(op.tip, TecanTip)
-      else None
-      for op in ops
-    ]
-
-    x, _ = self._first_valid(x_positions)
-    y, yi = self._first_valid(y_positions)
-    assert x is not None and y is not None
-    await self.liha.set_z_travel_height([z if z else self._z_range for z in z_positions["travel"]])
-    await self.liha.position_absolute_all_axis(
-      x,
-      y - yi * ys,
-      ys,
-      [z if z else self._z_range for z in z_positions["dispense"]],
-    )
-
-    sep, spp, stz, mtr = self._dispense_action(ops, use_channels, tecan_liquid_classes)
-    await self.liha.set_end_speed_plunger(sep)
-    await self.liha.set_stop_speed_plunger(spp)
-    await self.liha.set_tracking_distance_z(stz)
-    await self.liha.move_tracking_relative(mtr)
+    await self.liha.dispense(ops, use_channels)
 
   async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]):
     """Pick up tips from a resource.
@@ -486,42 +387,7 @@ class EVOBackend(TecanLiquidHandler):
       ops: The pickup operations to perform.
       use_channels: The channels to use for the pickup operations.
     """
-
-    assert min(use_channels) >= self.num_channels - self.diti_count, (
-      f"DiTis can only be configured for the last {self.diti_count} channels"
-    )
-
-    # Get positions including offsets
-    x_positions, y_positions, z_positions = self._liha_positions(ops, use_channels)
-
-    # move channels
-    ys = int(ops[0].resource.get_absolute_size_y() * 10)
-    x, _ = self._first_valid(x_positions)
-    y, yi = self._first_valid(y_positions)
-    assert x is not None and y is not None
-    await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
-    await self.liha.position_absolute_all_axis(
-      x, y - yi * ys, ys, [self._z_range] * self.num_channels
-    )
-
-    # aspirate airgap
-    pvl: List[Optional[int]] = [None] * self.num_channels
-    sep: List[Optional[int]] = [None] * self.num_channels
-    ppr: List[Optional[int]] = [None] * self.num_channels
-    for channel in use_channels:
-      pvl[channel] = 0
-      sep[channel] = 70 * 6  # ? 12, always 70?
-      ppr[channel] = 10 * 3  # ? 6
-    await self.liha.position_valve_logical(pvl)
-    await self.liha.set_end_speed_plunger(sep)
-    await self.liha.move_plunger_relative(ppr)
-
-    # get tips
-    first_z_start, _ = self._first_valid(z_positions["start"])
-    assert first_z_start is not None, "Could not find a valid z_start position"
-    await self.liha.get_disposable_tip(
-      self._bin_use_channels(use_channels), first_z_start - 227, 210
-    )
+    await self.liha.pick_up_tips(ops, use_channels)
 
   async def drop_tips(self, ops: List[Drop], use_channels: List[int]):
     """Drops tips.
@@ -530,32 +396,7 @@ class EVOBackend(TecanLiquidHandler):
       ops: The drop operations to perform.
       use_channels: The channels to use for the drop operations.
     """
-
-    assert min(use_channels) >= self.num_channels - self.diti_count, (
-      f"DiTis can only be configured for the last {self.diti_count} channels"
-    )
-    assert all(isinstance(op.resource, (Trash, TipSpot)) for op in ops), (
-      "Must drop in waste container or tip rack"
-    )
-
-    # Get positions including offsets
-    x_positions, y_positions, _ = self._liha_positions(ops, use_channels)
-
-    # move channels
-    ys = int(ops[0].resource.get_absolute_size_y() * 10)  # was 90
-    x, _ = self._first_valid(x_positions)
-    y, yi = self._first_valid(y_positions)
-    assert x is not None and y is not None
-    await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
-    await self.liha.position_absolute_all_axis(
-      x,
-      y - yi * ys,
-      ys,
-      [self._z_range] * self.num_channels,
-    )
-
-    # TODO check channel positions match resource positions for z-axis
-    await self.liha._drop_disposable_tip(self._bin_use_channels(use_channels), discard_height=0)
+    await self.liha.drop_tips(ops, use_channels)
 
   async def pick_up_tips96(self, pickup: PickupTipRack):
     raise NotImplementedError("MCA not implemented yet")
@@ -709,154 +550,6 @@ class EVOBackend(TecanLiquidHandler):
 
     return x_positions, y_positions, z_positions
 
-  def _aspirate_airgap(
-    self,
-    use_channels: List[int],
-    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
-    airgap: str,
-  ) -> Tuple[List[Optional[int]], List[Optional[int]], List[Optional[int]]]:
-    """Creates parameters used to aspirate airgaps.
-
-    Args:
-      airgap: `lag` for leading airgap, `tag` for trailing airgap.
-
-    Returns:
-      pvl: position_valve_logical
-      sep: set_end_speed_plunger
-      ppr: move_plunger_relative
-    """
-
-    pvl: List[Optional[int]] = [None] * self.num_channels
-    sep: List[Optional[int]] = [None] * self.num_channels
-    ppr: List[Optional[int]] = [None] * self.num_channels
-
-    for i, channel in enumerate(use_channels):
-      tlc = tecan_liquid_classes[i]
-      assert tlc is not None
-      pvl[channel] = 0
-      if airgap == "lag":
-        sep[channel] = int(
-          tlc.aspirate_lag_speed * 6
-        )  # 6? TODO: verify step unit (half step per second)
-        ppr[channel] = int(tlc.aspirate_lag_volume * 3)  # 3? (Relative position in full steps)
-      elif airgap == "tag":
-        sep[channel] = int(tlc.aspirate_tag_speed * 6)  # 6?
-        ppr[channel] = int(tlc.aspirate_tag_volume * 3)  # 3?
-
-    return pvl, sep, ppr
-
-  def _liquid_detection(
-    self,
-    use_channels: List[int],
-    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
-  ) -> Tuple[List[Optional[int]], List[Optional[int]], List[Optional[int]]]:
-    """Creates parameters use for liquid detection.
-
-    Returns:
-      ssl: set_search_speed
-      sdl: set_search_retract_distance
-      sbl: set_search_submerge
-    """
-
-    ssl: List[Optional[int]] = [None] * self.num_channels
-    sdl: List[Optional[int]] = [None] * self.num_channels
-    sbl: List[Optional[int]] = [None] * self.num_channels
-
-    for i, channel in enumerate(use_channels):
-      tlc = tecan_liquid_classes[i]
-      assert tlc is not None
-      ssl[channel] = int(tlc.lld_speed * 10)
-      sdl[channel] = int(tlc.lld_distance * 10)
-      sbl[channel] = int(tlc.aspirate_lld_offset * 10)
-
-    return ssl, sdl, sbl
-
-  def _aspirate_action(
-    self,
-    ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense]],
-    use_channels: List[int],
-    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
-    zadd: List[Optional[int]],
-  ) -> Tuple[
-    List[Optional[int]],
-    List[Optional[int]],
-    List[Optional[int]],
-    List[Optional[int]],
-    List[Optional[int]],
-  ]:
-    """Creates parameters used for aspiration action.
-
-    Args:
-      zadd: distance moved while aspirating
-
-    Returns:
-      ssz: set_slow_speed_z
-      sep: set_end_speed_plunger
-      stz: set_tracking_distance_z
-      mtr: move_tracking_relative
-      ssz_r: set_slow_speed_z retract
-    """
-
-    ssz: List[Optional[int]] = [None] * self.num_channels
-    sep: List[Optional[int]] = [None] * self.num_channels
-    stz: List[Optional[int]] = [-z if z else None for z in zadd]  # TODO: verify max cutoff
-    mtr: List[Optional[int]] = [None] * self.num_channels
-    ssz_r: List[Optional[int]] = [None] * self.num_channels
-
-    for i, channel in enumerate(use_channels):
-      tlc = tecan_liquid_classes[i]
-      z = zadd[channel]
-      assert tlc is not None and z is not None
-      flow_rate = ops[i].flow_rate or tlc.aspirate_speed
-      sep[channel] = int(flow_rate * 6)  # 6?
-      ssz[channel] = round(z * flow_rate / ops[i].volume)
-      volume = tlc.compute_corrected_volume(ops[i].volume)
-      mtr[channel] = round(volume * 3)  # 3?  # Relative position in full steps
-      ssz_r[channel] = int(tlc.aspirate_retract_speed * 10)
-
-    return ssz, sep, stz, mtr, ssz_r
-
-  def _dispense_action(
-    self,
-    ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense]],
-    use_channels: List[int],
-    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
-  ) -> Tuple[
-    List[Optional[int]],
-    List[Optional[int]],
-    List[Optional[int]],
-    List[Optional[int]],
-  ]:
-    """Creates parameters used for dispense action.
-
-    Returns:
-      sep: set_end_speed_plunger
-      spp: set_stop_speed_plunger
-      stz: set_tracking_distance_z
-      mtr: move_tracking_relative
-    """
-
-    sep: List[Optional[int]] = [None] * self.num_channels
-    spp: List[Optional[int]] = [None] * self.num_channels
-    stz: List[Optional[int]] = [None] * self.num_channels
-    mtr: List[Optional[int]] = [None] * self.num_channels
-
-    for i, channel in enumerate(use_channels):
-      tlc = tecan_liquid_classes[i]
-      assert tlc is not None
-      flow_rate = ops[i].flow_rate or tlc.dispense_speed
-      sep[channel] = int(flow_rate * 6)  # 6?
-      spp[channel] = int(tlc.dispense_breakoff * 6)  # 6? half step per second
-      stz[channel] = 0
-      volume = (
-        tlc.compute_corrected_volume(ops[i].volume)
-        + tlc.aspirate_lag_volume
-        + tlc.aspirate_tag_volume
-      )
-      mtr[channel] = -round(volume * 3)  # 3?
-
-    return sep, spp, stz, mtr
-
   def _roma_positions(
     self, resource: Resource, offset: Coordinate, z_range: int
   ) -> Tuple[int, int, Dict[str, int]]:
@@ -935,6 +628,10 @@ class LiHa(EVOArm):
   Provides firmware commands for the LiHa
   """
 
+  # Syringe/dilutor plunger conversion factors.
+  STEPS_PER_UL = 3.0
+  SPEED_FACTOR = 6.0
+
   async def initialize_plunger(self, tips):
     """Initializes plunger and valve drive
 
@@ -975,7 +672,7 @@ class LiHa(EVOArm):
     )["data"]
     return resp[0]
 
-  async def position_absolute_all_axis(self, x: int, y: int, ys: int, z: List[int]):
+  async def position_absolute_all_axis(self, x: int, y: int, ys: int, z: List[Optional[int]]):
     """Position absolute for all LiHa axes.
 
     Args:
@@ -1201,6 +898,379 @@ class LiHa(EVOArm):
     await self.backend.send_command(
       module=self.module, command="AST", params=[tips, discard_height]
     )
+
+  # ============== LiHaDriver methods ==============
+
+  async def initialize(self) -> None:
+    """Initialize plungers. Assumes wash station assigned at rail 1."""
+    backend = self.backend
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(45, 1031, 90, [1200] * backend.num_channels)
+    await self.initialize_plunger(backend._bin_use_channels(list(range(backend.num_channels))))
+    await self.position_valve_logical([1] * backend.num_channels)
+    await self.move_plunger_relative([100] * backend.num_channels)
+    await self.position_valve_logical([0] * backend.num_channels)
+    await self.set_end_speed_plunger([1800] * backend.num_channels)
+    await self.move_plunger_relative([-100] * backend.num_channels)
+    await self.position_absolute_all_axis(45, 1031, 90, [backend._z_range] * backend.num_channels)
+
+  async def aspirate(
+    self, ops: List[SingleChannelAspiration], use_channels: List[int]
+  ):  # TODO: pass in operation parameters to override TecanLiquidClass defaults
+    """Aspirate liquid from the specified channels.
+
+    Args:
+      ops: The aspiration operations to perform.
+      use_channels: The channels to use for the operations.
+    """
+    backend = self.backend
+
+    # Get positions including offsets
+    x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
+
+    tecan_liquid_classes = [
+      get_liquid_class(
+        target_volume=op.volume,
+        liquid_class=Liquid.WATER,
+        tip_type=op.tip.tip_type,
+      )
+      if isinstance(op.tip, TecanTip)
+      else None
+      for op in ops
+    ]
+
+    ys = int(ops[0].resource.get_absolute_size_y() * 10)
+    zadd: List[Optional[int]] = [0] * backend.num_channels
+    for i, channel in enumerate(use_channels):
+      par = ops[i].resource.parent
+      if par is None:
+        continue
+      if not isinstance(par, TecanPlate):
+        raise ValueError(f"Operation is not supported by resource {par}.")
+      # TODO: calculate defaults when area is not specified
+      zadd[channel] = round(ops[i].volume / par.area * 10)
+
+    # moves such that first channel is over first location
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(
+      x,
+      y - yi * ys,
+      ys,
+      [z if z else backend._z_range for z in z_positions["travel"]],
+    )
+    # TODO check channel positions match resource positions
+
+    # aspirate airgap
+    pvl, sep, ppr = self._aspirate_airgap(use_channels, tecan_liquid_classes, "lag")
+    if any(ppr):
+      await self.position_valve_logical(pvl)
+      await self.set_end_speed_plunger(sep)
+      await self.move_plunger_relative(ppr)
+
+    # perform liquid level detection
+    # TODO: verify for other liquid detection modes
+    if any(tlc.aspirate_lld if tlc is not None else None for tlc in tecan_liquid_classes):
+      tlc, _ = backend._first_valid(tecan_liquid_classes)
+      assert tlc is not None
+      detproc = tlc.lld_mode  # must be same for all channels?
+      sense = tlc.lld_conductivity
+      await self.set_detection_mode(detproc, sense)
+      ssl, sdl, sbl = self._liquid_detection(use_channels, tecan_liquid_classes)
+      await self.set_search_speed(ssl)
+      await self.set_search_retract_distance(sdl)
+      await self.set_search_z_start(z_positions["start"])
+      await self.set_search_z_max(list(z if z else backend._z_range for z in z_positions["max"]))
+      await self.set_search_submerge(sbl)
+      shz = [min(z for z in z_positions["travel"] if z)] * backend.num_channels  # TODO: max?
+      await self.set_z_travel_height(shz)
+      await self.move_detect_liquid(backend._bin_use_channels(use_channels), zadd)
+      await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+
+    # aspirate + retract
+    # SSZ: z_add / (vol / asp_speed)
+    zadd = [min(z, 32) if z else None for z in zadd]
+    ssz, sep, stz, mtr, ssz_r = self._aspirate_action(ops, use_channels, tecan_liquid_classes, zadd)
+    await self.set_slow_speed_z(ssz)
+    await self.set_end_speed_plunger(sep)
+    await self.set_tracking_distance_z(stz)
+    await self.move_tracking_relative(mtr)
+    await self.set_slow_speed_z(ssz_r)
+    await self.move_absolute_z(z_positions["start"])  # TODO: use retract_position and offset
+
+    # aspirate airgap
+    pvl, sep, ppr = self._aspirate_airgap(use_channels, tecan_liquid_classes, "tag")
+    await self.position_valve_logical(pvl)
+    await self.set_end_speed_plunger(sep)
+    await self.move_plunger_relative(ppr)
+
+  async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]):
+    """Dispense liquid from the specified channels.
+
+    Args:
+      ops: The dispense operations to perform.
+      use_channels: The channels to use for the dispense operations.
+    """
+    backend = self.backend
+
+    x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
+    ys = int(ops[0].resource.get_absolute_size_y() * 10)
+
+    tecan_liquid_classes = [
+      get_liquid_class(
+        target_volume=op.volume,
+        liquid_class=Liquid.WATER,
+        tip_type=op.tip.tip_type,
+      )
+      if isinstance(op.tip, TecanTip)
+      else None
+      for op in ops
+    ]
+
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    await self.set_z_travel_height([z if z else backend._z_range for z in z_positions["travel"]])
+    await self.position_absolute_all_axis(
+      x,
+      y - yi * ys,
+      ys,
+      [z if z else backend._z_range for z in z_positions["dispense"]],
+    )
+
+    sep, spp, stz, mtr = self._dispense_action(ops, use_channels, tecan_liquid_classes)
+    await self.set_end_speed_plunger(sep)
+    await self.set_stop_speed_plunger(spp)
+    await self.set_tracking_distance_z(stz)
+    await self.move_tracking_relative(mtr)
+
+  async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]):
+    """Pick up tips from a resource.
+
+    Args:
+      ops: The pickup operations to perform.
+      use_channels: The channels to use for the pickup operations.
+    """
+    backend = self.backend
+
+    assert min(use_channels) >= backend.num_channels - backend.diti_count, (
+      f"DiTis can only be configured for the last {backend.diti_count} channels"
+    )
+
+    # Get positions including offsets
+    x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
+
+    # move channels
+    ys = int(ops[0].resource.get_absolute_size_y() * 10)
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(
+      x, y - yi * ys, ys, [backend._z_range] * backend.num_channels
+    )
+
+    # aspirate airgap
+    pvl: List[Optional[int]] = [None] * backend.num_channels
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    ppr: List[Optional[int]] = [None] * backend.num_channels
+    for channel in use_channels:
+      pvl[channel] = 0
+      sep[channel] = int(70 * self.SPEED_FACTOR)
+      ppr[channel] = int(10 * self.STEPS_PER_UL)
+    await self.position_valve_logical(pvl)
+    await self.set_end_speed_plunger(sep)
+    await self.move_plunger_relative(ppr)
+
+    # get tips
+    first_z_start, _ = backend._first_valid(z_positions["start"])
+    assert first_z_start is not None, "Could not find a valid z_start position"
+    await self.get_disposable_tip(backend._bin_use_channels(use_channels), first_z_start - 227, 210)
+
+  async def drop_tips(self, ops: List[Drop], use_channels: List[int]):
+    """Drops tips.
+
+    Args:
+      ops: The drop operations to perform.
+      use_channels: The channels to use for the drop operations.
+    """
+    backend = self.backend
+
+    assert min(use_channels) >= backend.num_channels - backend.diti_count, (
+      f"DiTis can only be configured for the last {backend.diti_count} channels"
+    )
+    assert all(isinstance(op.resource, (Trash, TipSpot)) for op in ops), (
+      "Must drop in waste container or tip rack"
+    )
+
+    # Get positions including offsets
+    x_positions, y_positions, _ = backend._liha_positions(ops, use_channels)
+
+    # move channels
+    ys = int(ops[0].resource.get_absolute_size_y() * 10)  # was 90
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(
+      x,
+      y - yi * ys,
+      ys,
+      [backend._z_range] * backend.num_channels,
+    )
+
+    # TODO check channel positions match resource positions for z-axis
+    await self._drop_disposable_tip(backend._bin_use_channels(use_channels), discard_height=0)
+
+  # ============== Private math helpers ==============
+
+  def _aspirate_airgap(
+    self,
+    use_channels: List[int],
+    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
+    airgap: str,
+  ) -> Tuple[List[Optional[int]], List[Optional[int]], List[Optional[int]]]:
+    """Creates parameters used to aspirate airgaps.
+
+    Args:
+      airgap: `lag` for leading airgap, `tag` for trailing airgap.
+
+    Returns:
+      pvl: position_valve_logical
+      sep: set_end_speed_plunger
+      ppr: move_plunger_relative
+    """
+
+    pvl: List[Optional[int]] = [None] * self.backend.num_channels
+    sep: List[Optional[int]] = [None] * self.backend.num_channels
+    ppr: List[Optional[int]] = [None] * self.backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc = tecan_liquid_classes[i]
+      assert tlc is not None
+      pvl[channel] = 0
+      if airgap == "lag":
+        sep[channel] = int(tlc.aspirate_lag_speed * self.SPEED_FACTOR)
+        ppr[channel] = int(tlc.aspirate_lag_volume * self.STEPS_PER_UL)
+      elif airgap == "tag":
+        sep[channel] = int(tlc.aspirate_tag_speed * self.SPEED_FACTOR)
+        ppr[channel] = int(tlc.aspirate_tag_volume * self.STEPS_PER_UL)
+
+    return pvl, sep, ppr
+
+  def _liquid_detection(
+    self,
+    use_channels: List[int],
+    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
+  ) -> Tuple[List[Optional[int]], List[Optional[int]], List[Optional[int]]]:
+    """Creates parameters use for liquid detection.
+
+    Returns:
+      ssl: set_search_speed
+      sdl: set_search_retract_distance
+      sbl: set_search_submerge
+    """
+
+    ssl: List[Optional[int]] = [None] * self.backend.num_channels
+    sdl: List[Optional[int]] = [None] * self.backend.num_channels
+    sbl: List[Optional[int]] = [None] * self.backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc = tecan_liquid_classes[i]
+      assert tlc is not None
+      ssl[channel] = int(tlc.lld_speed * 10)
+      sdl[channel] = int(tlc.lld_distance * 10)
+      sbl[channel] = int(tlc.aspirate_lld_offset * 10)
+
+    return ssl, sdl, sbl
+
+  def _aspirate_action(
+    self,
+    ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense]],
+    use_channels: List[int],
+    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
+    zadd: List[Optional[int]],
+  ) -> Tuple[
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[int]],
+  ]:
+    """Creates parameters used for aspiration action.
+
+    Args:
+      zadd: distance moved while aspirating
+
+    Returns:
+      ssz: set_slow_speed_z
+      sep: set_end_speed_plunger
+      stz: set_tracking_distance_z
+      mtr: move_tracking_relative
+      ssz_r: set_slow_speed_z retract
+    """
+
+    ssz: List[Optional[int]] = [None] * self.backend.num_channels
+    sep: List[Optional[int]] = [None] * self.backend.num_channels
+    stz: List[Optional[int]] = [-z if z else None for z in zadd]  # TODO: verify max cutoff
+    mtr: List[Optional[int]] = [None] * self.backend.num_channels
+    ssz_r: List[Optional[int]] = [None] * self.backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc = tecan_liquid_classes[i]
+      z = zadd[channel]
+      assert tlc is not None and z is not None
+      flow_rate = ops[i].flow_rate or tlc.aspirate_speed
+      sep[channel] = int(flow_rate * self.SPEED_FACTOR)
+      ssz[channel] = round(z * flow_rate / ops[i].volume)
+      volume = tlc.compute_corrected_volume(ops[i].volume)
+      mtr[channel] = round(volume * self.STEPS_PER_UL)
+      ssz_r[channel] = int(tlc.aspirate_retract_speed * 10)
+
+    return ssz, sep, stz, mtr, ssz_r
+
+  def _dispense_action(
+    self,
+    ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense]],
+    use_channels: List[int],
+    tecan_liquid_classes: List[Optional[TecanLiquidClass]],
+  ) -> Tuple[
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[int]],
+    List[Optional[int]],
+  ]:
+    """Creates parameters used for dispense action.
+
+    Returns:
+      sep: set_end_speed_plunger
+      spp: set_stop_speed_plunger
+      stz: set_tracking_distance_z
+      mtr: move_tracking_relative
+    """
+
+    sep: List[Optional[int]] = [None] * self.backend.num_channels
+    spp: List[Optional[int]] = [None] * self.backend.num_channels
+    stz: List[Optional[int]] = [None] * self.backend.num_channels
+    mtr: List[Optional[int]] = [None] * self.backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc = tecan_liquid_classes[i]
+      assert tlc is not None
+      flow_rate = ops[i].flow_rate or tlc.dispense_speed
+      sep[channel] = int(flow_rate * self.SPEED_FACTOR)
+      spp[channel] = int(tlc.dispense_breakoff * self.SPEED_FACTOR)
+      stz[channel] = 0
+      volume = (
+        tlc.compute_corrected_volume(ops[i].volume)
+        + tlc.aspirate_lag_volume
+        + tlc.aspirate_tag_volume
+      )
+      mtr[channel] = -round(volume * self.STEPS_PER_UL)
+
+    return sep, spp, stz, mtr
 
 
 class Mca(EVOArm):
