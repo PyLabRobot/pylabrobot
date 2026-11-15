@@ -121,7 +121,7 @@ class PipettesTipTests(PodMoveTest):
     pod = self.pod(driver, "right")
     d = pod.declared
     assert d is not None
-    ceilings = pod._traverse_ceilings()
+    ceilings = pod._max_traverse_heights()
     self.assertLess(ceilings["Z6"], d.limits["Z6"][1])  # the stripper is at the top of travel
     rack = lh.deck.get_resource("Tips")
     self.sensor(driver, LOADED)
