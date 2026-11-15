@@ -17,7 +17,7 @@ from pylabrobot.beckman_coulter.biomek_i7.driver.features.pod import Pod
 from pylabrobot.beckman_coulter.biomek_i7.driver.framing import split
 from pylabrobot.beckman_coulter.biomek_i7.driver.homing_tests import SimulatedRunTest
 from pylabrobot.beckman_coulter.biomek_i7.driver.motors import AxisMove
-from pylabrobot.beckman_coulter.biomek_i7.driver.pod_collision import PodCollisionError
+from pylabrobot.beckman_coulter.biomek_i7.driver.planning.check import PodCollisionError
 from pylabrobot.beckman_coulter.biomek_i7.simulation_tests_support import generic_configuration
 
 CONFIG = generic_configuration()
