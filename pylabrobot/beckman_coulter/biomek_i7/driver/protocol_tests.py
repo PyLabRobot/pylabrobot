@@ -240,6 +240,11 @@ class ReplyTests(unittest.TestCase):
     )
     plain = p.Reply.parse(bytes([0x11, 9, 0, 5, 0x50, 0x02, 0]))
     self.assertEqual(p.parse_motion_complete(plain), p.MotionComplete(0x11, 9, "done"))
+    # As logged (2026-11-30, Z1 of a search over an empty well): one status byte, no position.
+    logged = p.Reply.parse(bytes.fromhex("110A00DE50020046"))
+    self.assertEqual(
+      p.parse_motion_complete(logged), p.MotionComplete(0x11, 0x0A, "liquid-not-sensed")
+    )
 
   def test_emcy(self) -> None:
     emcy = p.parse_emcy(bytes.fromhex("007700100116040100"))
