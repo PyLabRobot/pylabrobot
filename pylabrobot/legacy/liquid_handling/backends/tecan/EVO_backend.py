@@ -1,6 +1,8 @@
 import asyncio
+import logging
 from abc import ABCMeta, abstractmethod
 from typing import (
+  Any,
   Dict,
   List,
   Optional,
@@ -209,6 +211,7 @@ class EVOBackend(TecanLiquidHandler):
     packet_read_timeout: int = 12,
     read_timeout: int = 60,
     write_timeout: int = 60,
+    liha: str = "syringe",
     roma_park_x_margin: int = 1500,
     roma_park_y: int = 2000,
     roma_park_z: int = 2464,
@@ -222,6 +225,8 @@ class EVOBackend(TecanLiquidHandler):
       packet_read_timeout: timeout in seconds for reading a single packet.
       read_timeout: timeout in seconds for reading a full response.
       write_timeout: timeout in seconds for writing a command.
+      liha: which LiHa driver to use -- `"syringe"` (XP2000/XP6000 dilutor) or
+        `"air"` (Air LiHa / ZaapMotion).
       roma_park_x_margin: distance in 1/10 mm to stay short of the RoMa's
         firmware-reported X range when parking.
       roma_park_y: RoMa park Y position in 1/10 mm.
@@ -251,6 +256,7 @@ class EVOBackend(TecanLiquidHandler):
       68.7  # mm, is what was used to develop this but possibly too low
     )
 
+    self._liha_spec = liha
     self.liha: LiHaDriver
     self._roma_park_x_margin = roma_park_x_margin
     self._roma_park_y = roma_park_y
@@ -311,7 +317,12 @@ class EVOBackend(TecanLiquidHandler):
 
     await super().setup()
 
-    self.liha = LiHa(self, EVOBackend.LIHA)
+    if self._liha_spec == "syringe":
+      self.liha = LiHa(self, EVOBackend.LIHA)
+    elif self._liha_spec == "air":
+      self.liha = AirLiHa(self, EVOBackend.LIHA)
+    else:
+      raise ValueError(f"Unknown liha driver {self._liha_spec!r}")
     self.mca = Mca(self, EVOBackend.MCA)
     self.roma = RoMa(self, EVOBackend.ROMA)
 
@@ -506,12 +517,18 @@ class EVOBackend(TecanLiquidHandler):
     self,
     ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense, Pickup, Drop]],
     use_channels: List[int],
+    tip_z_offset: Optional[int] = None,
   ) -> Tuple[
     List[Optional[int]],
     List[Optional[int]],
     Dict[str, List[Optional[int]]],
   ]:
-    """Creates lists of x, y, and z positions used by LiHa ops."""
+    """Creates lists of x, y, and z positions used by LiHa ops.
+
+    Args:
+      tip_z_offset: z offset in 1/10 mm to use in place of each op's tip offset, for moves made
+        with something other than the op's tip on the channel.
+    """
 
     x_positions: List[Optional[int]] = [None] * self.num_channels
     y_positions: List[Optional[int]] = [None] * self.num_channels
@@ -535,7 +552,7 @@ class EVOBackend(TecanLiquidHandler):
       if not isinstance(par, (TecanPlate, TecanTipRack)):
         raise ValueError(f"Operation is not supported by resource {par}.")
       # TODO: calculate defaults when z-attribs are not specified
-      tip_length = int(ops[i].tip.get_size_z() * 10)
+      tip_length = int(ops[i].tip.get_size_z() * 10) if tip_z_offset is None else tip_z_offset
       # z travel seems to only be used for aspiration and dispense right now
       if isinstance(op, (SingleChannelAspiration, SingleChannelDispense)):
         z_positions["travel"][channel] = round(self._z_traversal_height * 10)
@@ -1281,6 +1298,717 @@ class LiHa(EVOArm):
 
     for i, channel in enumerate(use_channels):
       tlc = tecan_liquid_classes[i]
+      assert tlc is not None
+      flow_rate = ops[i].flow_rate or tlc.dispense_speed
+      sep[channel] = int(flow_rate * self.SPEED_FACTOR)
+      spp[channel] = int(tlc.dispense_breakoff * self.SPEED_FACTOR)
+      stz[channel] = 0
+      volume = (
+        tlc.compute_corrected_volume(ops[i].volume)
+        + tlc.aspirate_lag_volume
+        + tlc.aspirate_tag_volume
+      )
+      mtr[channel] = -round(volume * self.STEPS_PER_UL)
+
+    return sep, spp, stz, mtr
+
+
+logger = logging.getLogger(__name__)
+
+
+class ZaapMotion:
+  """Commands for the Air LiHa's ZaapMotion BLDC motor controllers, sent via
+  the transparent T2x pipeline (one controller per tip, 8 total): boot exit,
+  motor configuration, safety module enable and force mode.
+  """
+
+  # Motor configuration EVOware sends each controller. Same for all 8 tips.
+  CONFIG_COMMANDS = [
+    "CFE 255,500",
+    "CAD ADCA,0,12.5",
+    "CAD ADCB,1,12.5",
+    "EDF1",
+    "EDF4",
+    "CDO 11",
+    "EDF5",
+    "SIC 10,5",
+    "SEA ADD,H,4,STOP,1,0,0",
+    "CMTBLDC,1",
+    "CETQEP2,256,R",
+    "CECPOS,QEP2",
+    "CECCUR,QEP2",
+    "CEE OFF",
+    "STL80",
+    "SVL12,8,16",
+    "SVL24,20,28",
+    "SCL1,900,3.5",
+    "SCE HOLD,500",
+    "SCE MOVE,500",
+    "CIR0",
+    "PIDHOLD,D,1.2,1,-1,0.003,0,0,OFF",
+    "PIDMOVE,D,0.8,1,-1,0.004,0,0,OFF",
+    "PIDHOLD,Q,1.2,1,-1,0.003,0,0,OFF",
+    "PIDMOVE,Q,0.8,1,-1,0.004,0,0,OFF",
+    "PIDHOLD,POS,0.2,1,-1,0.02,4,0,OFF",
+    "PIDMOVE,POS,0.35,1,-1,0.1,3,0,OFF",
+    "PIDSPDELAY,0",
+    "SFF 0.045,0.4,0.041",
+    "SES 0",
+    "SPO0",
+    "SIA 0.01, 0.28, 0.0",
+    "WRP",
+  ]
+
+  SFR_ACTIVE = 133120  # high force ramp during plunger movement
+  SFR_IDLE = 3752  # low force ramp at rest
+  SDP_DEFAULT = 1400  # default dispense parameter
+
+  def __init__(self, backend: EVOBackend, module: str = EVOBackend.LIHA):
+    self.backend = backend
+    self.module = module
+
+  async def _send(self, tip: int, command: str) -> Any:
+    return await self.backend.send_command(self.module, command=f"T2{tip}{command}")
+
+  async def exit_boot_mode(self, tip: int) -> None:
+    await self._send(tip, "X")
+
+  async def read_firmware_version(self, tip: int) -> str:
+    resp = await self._send(tip, "RFV")
+    return str(resp["data"][0]) if resp and resp.get("data") else ""
+
+  async def read_config_status(self, tip: int) -> None:
+    await self._send(tip, "RCS")
+
+  async def set_force_ramp(self, tip: int, value: int) -> None:
+    await self._send(tip, f"SFR{value}")
+
+  async def set_force_mode(self, tip: int) -> None:
+    await self._send(tip, "SFP1")
+
+  async def set_default_position(self, tip: int, value: int) -> None:
+    await self._send(tip, f"SDP{value}")
+
+  async def configure_motor(self, tip: int, command: str) -> None:
+    await self._send(tip, command)
+
+  async def set_sdo(self, param: str) -> None:
+    await self.backend.send_command(self.module, command=f"T23SDO{param}")
+
+  async def configure(self) -> None:
+    """Exit boot mode and configure all 8 motor controllers.
+
+    Each controller boots into bootloader mode (XP2-BOOT) after power cycle.
+    This sends the 'X' command to jump to application firmware, then sends
+    the config sequence (PID gains, current limits, encoder config).
+    Already-configured tips (RCS returns OK) are skipped.
+    """
+    all_failed_tips = []
+    for tip in range(8):
+      try:
+        firmware = await self.read_firmware_version(tip)
+      except TecanError:
+        firmware = ""
+
+      if "BOOT" in str(firmware):
+        logger.info("ZaapMotion tip %d in boot mode, sending exit command", tip + 1)
+        await self.exit_boot_mode(tip)
+        await asyncio.sleep(1)
+
+        try:
+          firmware = await self.read_firmware_version(tip)
+        except TecanError:
+          firmware = ""
+
+        if "BOOT" in str(firmware):
+          raise TecanError(f"ZaapMotion tip {tip + 1} failed to exit boot mode", "C5", 1)
+
+      try:
+        await self.read_config_status(tip)
+        logger.info("ZaapMotion tip %d already configured, skipping", tip + 1)
+        continue
+      except TecanError:
+        pass  # not configured, proceed with config
+
+      logger.info("Configuring ZaapMotion tip %d (%d commands)", tip + 1, len(self.CONFIG_COMMANDS))
+      failures = 0
+      for cmd in self.CONFIG_COMMANDS:
+        try:
+          await self.configure_motor(tip, cmd)
+        except TecanError as e:
+          failures += 1
+          logger.warning("ZaapMotion tip %d config command '%s' failed: %s", tip + 1, cmd, e)
+
+      if failures == len(self.CONFIG_COMMANDS):
+        all_failed_tips.append(tip + 1)
+
+    if all_failed_tips:
+      raise TecanError(
+        f"ZaapMotion controllers not responding (tips {all_failed_tips}). "
+        "Power cycle the EVO and try again.",
+        "C5",
+        5,
+      )
+
+  async def enable_safety_module(self) -> None:
+    """Send safety module commands to enable motor power."""
+    try:
+      await self.backend.send_command("O1", command="SPN")
+      await self.backend.send_command("O1", command="SPS3")
+    except TecanError as e:
+      logger.warning("Safety module command failed: %s", e)
+
+  async def pre_init(self) -> None:
+    """Exit boot mode, configure motor controllers, and enable safety module
+    power. Must complete before PIX -- the controllers reject axis init
+    while still in bootloader mode.
+    """
+    await self.configure()
+    await self.enable_safety_module()
+    try:
+      await self.set_sdo("11,1")
+    except TecanError:
+      pass  # rejected when already in app mode
+
+  async def force_on(self) -> None:
+    """Enable ZaapMotion force mode before plunger operations."""
+    for tip in range(8):
+      await self.set_force_ramp(tip, self.SFR_ACTIVE)
+    for tip in range(8):
+      await self.set_force_mode(tip)
+
+  async def force_off(self) -> None:
+    """Restore ZaapMotion to idle after plunger operations."""
+    for tip in range(8):
+      await self.set_force_ramp(tip, self.SFR_IDLE)
+    for tip in range(8):
+      await self.set_default_position(tip, self.SDP_DEFAULT)
+
+
+class AirLiHa(EVOArm):
+  """Air LiHa driver: air displacement pipetting via ZaapMotion BLDC motor
+  controllers, where `LiHa` drives XP2000/XP6000 syringe dilutors.
+
+  Use via `EVOBackend(liha="air")`.
+  """
+
+  # Air LiHa plunger conversion factors.
+  STEPS_PER_UL = 106.4
+  SPEED_FACTOR = 213.0
+
+  # Z of the bare tip cone relative to the reference tip that resource z heights and DiTi
+  # offsets are given for, in 1/10 mm. A DiTi's offset is its length - 63.5 mm, of which
+  # 11.0 mm sits on the cone.
+  CONE_Z_OFFSET = -525
+
+  def __init__(self, backend: EVOBackend, module: str = EVOBackend.LIHA):
+    super().__init__(backend, module)
+    self.zaapmotion = ZaapMotion(backend, module)
+
+  # ============== Firmware command wrappers ==============
+
+  async def report_z_param(self, param: int) -> List[int]:
+    resp: List[int] = (
+      await self.backend.send_command(module=self.module, command="RPZ", params=[param])
+    )["data"]
+    return resp
+
+  async def report_number_tips(self) -> int:
+    resp: List[int] = (
+      await self.backend.send_command(module=self.module, command="RNT", params=[1])
+    )["data"]
+    return resp[0]
+
+  async def position_absolute_all_axis(self, x: int, y: int, ys: int, z: List[Optional[int]]):
+    cur_x = EVOArm._pos_cache.setdefault(self.module, await self.report_x_param(0))
+    for module, pos in EVOArm._pos_cache.items():
+      if module == self.module:
+        continue
+      if cur_x < x and cur_x < pos < x:  # moving right
+        raise TecanError("Invalid command (collision)", self.module, 2)
+      if cur_x > x and cur_x > pos > x:
+        raise TecanError("Invalid command (collision)", self.module, 2)
+      if abs(pos - x) < 1500:
+        raise TecanError("Invalid command (collision)", self.module, 2)
+
+    await self.backend.send_command(module=self.module, command="PAA", params=list([x, y, ys] + z))
+
+    EVOArm._pos_cache[self.module] = x
+
+  async def position_valve_logical(self, param: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="PVL", params=param)
+
+  async def set_end_speed_plunger(self, speed: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SEP", params=speed)
+
+  async def move_plunger_relative(self, rel: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="PPR", params=rel)
+
+  async def set_detection_mode(self, proc: int, sense: int):
+    await self.backend.send_command(module=self.module, command="SDM", params=[proc, sense])
+
+  async def set_search_speed(self, speed: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SSL", params=speed)
+
+  async def set_search_retract_distance(self, dist: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SDL", params=dist)
+
+  async def set_search_submerge(self, dist: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SBL", params=dist)
+
+  async def set_search_z_start(self, z: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="STL", params=z)
+
+  async def set_search_z_max(self, z: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SML", params=z)
+
+  async def set_z_travel_height(self, z: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SHZ", params=z)
+
+  async def move_detect_liquid(self, channels: int, zadd: List[Optional[int]]):
+    await self.backend.send_command(
+      module=self.module,
+      command="MDT",
+      params=[channels] + [None] * 3 + zadd,
+    )
+
+  async def set_slow_speed_z(self, speed: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SSZ", params=speed)
+
+  async def set_tracking_distance_z(self, rel: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="STZ", params=rel)
+
+  async def move_tracking_relative(self, rel: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="MTR", params=rel)
+
+  async def move_absolute_z(self, z: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="MAZ", params=z)
+
+  async def set_stop_speed_plunger(self, speed: List[Optional[int]]):
+    await self.backend.send_command(module=self.module, command="SPP", params=speed)
+
+  async def get_disposable_tip(self, tips, z_start, z_search):
+    await self.backend.send_command(
+      module=self.module,
+      command="AGT",
+      params=[tips, z_start, z_search, 0],
+    )
+
+  async def _drop_disposable_tip(self, tips, discard_height):
+    await self.backend.send_command(
+      module=self.module, command="AST", params=[tips, discard_height]
+    )
+
+  async def discard_disposable_tip_high(self, tips):
+    """Drops tips at the Z-axes initialization height (ADT).
+
+    Args:
+      tips: binary coded tip select
+    """
+    await self.backend.send_command(module=self.module, command="ADT", params=[tips])
+
+  # ============== Setup ==============
+
+  async def setup(self) -> bool:
+    """Bring the ZaapMotion controllers out of boot mode before PIA: they
+    reject axis init while in the bootloader.
+    """
+    await self.zaapmotion.pre_init()
+    connected = await super().setup()
+    if connected:
+      await self.position_initialization_x()
+    return connected
+
+  async def initialize(self) -> None:
+    """Initialize plungers. Assumes wash station assigned at rail 1."""
+    backend = self.backend
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(45, 1031, 90, [1200] * backend.num_channels)
+    await self.backend.send_command(
+      module=self.module,
+      command="PID",
+      params=[backend._bin_use_channels(list(range(backend.num_channels)))],
+    )
+    await self.position_valve_logical([1] * backend.num_channels)
+    await self.move_plunger_relative([100] * backend.num_channels)
+    await self.position_valve_logical([0] * backend.num_channels)
+    await self.set_end_speed_plunger([1800] * backend.num_channels)
+    await self.move_plunger_relative([-100] * backend.num_channels)
+    await self.position_absolute_all_axis(45, 1031, 90, [backend._z_range] * backend.num_channels)
+
+  async def position_plunger_absolute(self, positions: List[Optional[int]]) -> None:
+    """Move plunger to absolute position (PPA).
+
+    Args:
+      positions: absolute plunger position in full steps per channel (0-3150).
+                 0 = fully dispensed, 3150 = fully aspirated.
+    """
+    await self.backend.send_command(module=self.module, command="PPA", params=positions)
+
+  async def set_disposable_tip_params(self, mode: int, z_discard: int, z_retract: int) -> None:
+    """Set disposable tip discard parameters (SDT).
+
+    Args:
+      mode: 0 = discard above rack, 1 = discard in rack
+      z_discard: Z discard distance in 1/10 mm
+      z_retract: Z retract distance in 1/10 mm
+    """
+    await self.backend.send_command(
+      module=self.module, command="SDT", params=[mode, z_discard, z_retract]
+    )
+
+  async def _perform_mix(
+    self,
+    ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense]],
+    use_channels: List[int],
+  ) -> None:
+    """Perform mix cycles at the current tip position, using each channel's
+    own Mix parameters (volume, repetitions, flow_rate).
+    """
+    backend = self.backend
+    pvl: List[Optional[int]] = [None] * backend.num_channels
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    steps: List[Optional[int]] = [None] * backend.num_channels
+    repetitions: List[int] = [0] * backend.num_channels
+    has_mix = False
+
+    for i, channel in enumerate(use_channels):
+      mix = ops[i].mix
+      if mix is None:
+        continue
+      has_mix = True
+      pvl[channel] = 0  # outlet
+      sep[channel] = int(mix.flow_rate * self.SPEED_FACTOR)
+      steps[channel] = int(mix.volume * self.STEPS_PER_UL)
+      repetitions[channel] = mix.repetitions
+
+    if not has_mix:
+      return
+
+    await self.zaapmotion.force_on()
+    await self.position_valve_logical(pvl)
+    await self.set_end_speed_plunger(sep)
+    for rep in range(max(repetitions)):
+      ppr_asp = [steps[ch] if repetitions[ch] > rep else None for ch in range(backend.num_channels)]
+      ppr_disp = [-p if p is not None else None for p in ppr_asp]
+      await self.move_plunger_relative(ppr_asp)
+      await self.move_plunger_relative(ppr_disp)
+    await self.zaapmotion.force_off()
+
+  async def _perform_blow_out(
+    self, ops: List[SingleChannelDispense], use_channels: List[int]
+  ) -> None:
+    """Push extra air volume after dispense to expel remaining liquid."""
+    backend = self.backend
+    pvl: List[Optional[int]] = [None] * backend.num_channels
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    ppr: List[Optional[int]] = [None] * backend.num_channels
+    has_blowout = False
+
+    for i, channel in enumerate(use_channels):
+      bov = ops[i].blow_out_air_volume
+      if bov is not None and bov > 0:
+        has_blowout = True
+        pvl[channel] = 0
+        sep[channel] = int(100 * self.SPEED_FACTOR)
+        ppr[channel] = -int(bov * self.STEPS_PER_UL)
+
+    if not has_blowout:
+      return
+
+    await self.zaapmotion.force_on()
+    await self.position_valve_logical(pvl)
+    await self.set_end_speed_plunger(sep)
+    await self.move_plunger_relative(ppr)
+    await self.zaapmotion.force_off()
+
+  def _channel_spacing(
+    self, ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense]]
+  ) -> int:
+    """Y spacing of the channels in 1/10 mm: the plate's row pitch, or the well size for a
+    plate with a single row."""
+    plate = ops[0].resource.parent
+    if isinstance(plate, TecanPlate) and plate.num_items_y > 1:
+      return int(plate.item_dy * 10)
+    return int(ops[0].resource.get_absolute_size_y() * 10)
+
+  async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]):
+    backend = self.backend
+    x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
+
+    tecan_liquid_classes = [
+      get_liquid_class(
+        target_volume=op.volume,
+        liquid_class=Liquid.WATER,
+        tip_type=op.tip.tip_type,
+      )
+      if isinstance(op.tip, TecanTip)
+      else None
+      for op in ops
+    ]
+
+    ys = self._channel_spacing(ops)
+    zadd: List[Optional[int]] = [0] * backend.num_channels
+    for i, channel in enumerate(use_channels):
+      par = ops[i].resource.parent
+      if par is None:
+        continue
+      if not isinstance(par, TecanPlate):
+        raise ValueError(f"Operation is not supported by resource {par}.")
+      zadd[channel] = round(ops[i].volume / par.area * 10)  # type: ignore[call-overload]
+
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+
+    z_travel: List[Optional[int]] = [backend._z_range] * backend.num_channels
+    z_aspirate = z_positions["start"]
+    z_asp_max = z_positions["max"]
+
+    await self.set_z_travel_height(z_travel)
+    await self.position_absolute_all_axis(x, y - yi * ys, ys, z_travel)
+
+    # Aspirate leading airgap (with force mode)
+    pvl, sep, ppr = self._aspirate_airgap(use_channels, tecan_liquid_classes, "lag")
+    if any(ppr):
+      await self.zaapmotion.force_on()
+      await self.position_valve_logical(pvl)
+      await self.set_end_speed_plunger(sep)
+      await self.move_plunger_relative(ppr)
+      await self.zaapmotion.force_off()
+
+    # Liquid level detection
+    if any(tlc.aspirate_lld if tlc is not None else None for tlc in tecan_liquid_classes):
+      tlc, _ = backend._first_valid(tecan_liquid_classes)
+      assert tlc is not None
+      detproc = tlc.lld_mode
+      sense = tlc.lld_conductivity
+      await self.set_detection_mode(detproc, sense)
+      ssl, sdl, sbl = self._liquid_detection(use_channels, tecan_liquid_classes)
+      await self.set_search_speed(ssl)
+      await self.set_search_retract_distance(sdl)
+      await self.set_search_z_start([z if z is not None else backend._z_range for z in z_aspirate])
+      await self.set_search_z_max([z if z is not None else backend._z_range for z in z_asp_max])
+      await self.set_search_submerge(sbl)
+      shz: List[Optional[int]] = [min(z for z in z_travel if z)] * backend.num_channels
+      await self.set_z_travel_height(shz)
+      await self.move_detect_liquid(backend._bin_use_channels(use_channels), zadd)
+      await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+
+    # Aspirate + retract (with force mode)
+    zadd = [min(z, 32) if z else None for z in zadd]
+    ssz, sep, stz, mtr, ssz_r = self._aspirate_action(ops, use_channels, tecan_liquid_classes, zadd)
+    await self.set_slow_speed_z(ssz)
+    await self.zaapmotion.force_on()
+    await self.set_end_speed_plunger(sep)
+    await self.set_tracking_distance_z(stz)
+    await self.move_tracking_relative(mtr)
+    await self.zaapmotion.force_off()
+    await self.set_slow_speed_z(ssz_r)
+    await self.move_absolute_z(z_aspirate)  # retract to aspirate start height
+
+    # Aspirate trailing airgap (with force mode)
+    pvl, sep, ppr = self._aspirate_airgap(use_channels, tecan_liquid_classes, "tag")
+    await self.zaapmotion.force_on()
+    await self.position_valve_logical(pvl)
+    await self.set_end_speed_plunger(sep)
+    await self.move_plunger_relative(ppr)
+    await self.zaapmotion.force_off()
+
+    # Post-aspirate mix
+    await self._perform_mix(ops, use_channels)
+
+  async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]):
+    backend = self.backend
+    x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
+    ys = self._channel_spacing(ops)
+
+    tecan_liquid_classes = [
+      get_liquid_class(
+        target_volume=op.volume,
+        liquid_class=Liquid.WATER,
+        tip_type=op.tip.tip_type,
+      )
+      if isinstance(op.tip, TecanTip)
+      else None
+      for op in ops
+    ]
+
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+
+    z_disp: List[Optional[int]] = [z if z else backend._z_range for z in z_positions["dispense"]]
+
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(x, y - yi * ys, ys, z_disp)
+
+    sep, spp, stz, mtr = self._dispense_action(ops, use_channels, tecan_liquid_classes)
+    await self.zaapmotion.force_on()
+    await self.set_end_speed_plunger(sep)
+    await self.set_stop_speed_plunger(spp)
+    await self.set_tracking_distance_z(stz)
+    await self.move_tracking_relative(mtr)
+    await self.zaapmotion.force_off()
+
+    # Blow-out
+    await self._perform_blow_out(ops, use_channels)
+
+    # Post-dispense mix
+    await self._perform_mix(ops, use_channels)
+
+  async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]):
+    backend = self.backend
+    assert min(use_channels) >= backend.num_channels - backend.diti_count, (
+      f"DiTis can only be configured for the last {backend.diti_count} channels"
+    )
+
+    # No tip is mounted yet: the rack's z heights are reached by the bare cone.
+    x_positions, y_positions, z_positions = backend._liha_positions(
+      ops, use_channels, tip_z_offset=self.CONE_Z_OFFSET
+    )
+
+    ys = int(ops[0].resource.get_absolute_size_y() * 10)
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(
+      x, y - yi * ys, ys, [backend._z_range] * backend.num_channels
+    )
+
+    # AGT searches downwards from wherever the arm is, so descend to z_start
+    # first rather than firing it from the travel height.
+    first_z_start, _ = backend._first_valid(z_positions["start"])
+    first_z_max, _ = backend._first_valid(z_positions["max"])
+    assert first_z_start is not None and first_z_max is not None
+    agt_z_start = first_z_start
+    agt_z_search = min(first_z_start - first_z_max, first_z_start)
+    await self.move_absolute_z([agt_z_start] * backend.num_channels)
+    logger.info("AGT z_start=%d, z_search=%d", agt_z_start, agt_z_search)
+    await self.get_disposable_tip(
+      backend._bin_use_channels(use_channels), agt_z_start, agt_z_search
+    )
+
+    # Aspirate a small air gap once the tip is mounted.
+    pvl: List[Optional[int]] = [None] * backend.num_channels
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    ppr: List[Optional[int]] = [None] * backend.num_channels
+    for channel in use_channels:
+      pvl[channel] = 0
+      sep[channel] = int(70 * self.SPEED_FACTOR)
+      ppr[channel] = int(10 * self.STEPS_PER_UL)
+    await self.zaapmotion.force_on()
+    await self.position_valve_logical(pvl)
+    await self.set_end_speed_plunger(sep)
+    await self.move_plunger_relative(ppr)
+    await self.zaapmotion.force_off()
+
+  async def drop_tips(self, ops: List[Drop], use_channels: List[int]):
+    backend = self.backend
+    assert min(use_channels) >= backend.num_channels - backend.diti_count, (
+      f"DiTis can only be configured for the last {backend.diti_count} channels"
+    )
+    assert all(isinstance(op.resource, (Trash, TipSpot)) for op in ops), (
+      "Must drop in waste container or tip rack"
+    )
+
+    # The cone returns to where it picked the tips up.
+    x_positions, y_positions, z_positions = backend._liha_positions(
+      ops, use_channels, tip_z_offset=self.CONE_Z_OFFSET
+    )
+
+    ys = int(ops[0].resource.get_absolute_size_y() * 10)
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(
+      x, y - yi * ys, ys, [backend._z_range] * backend.num_channels
+    )
+
+    # Empty plunger before discard (PPA0 = absolute position 0)
+    await self.position_valve_logical([0] * backend.num_channels)
+    await self.zaapmotion.force_on()
+    sep_vals: List[Optional[int]] = [int(600 * self.SPEED_FACTOR)] * backend.num_channels
+    await self.set_end_speed_plunger(sep_vals)
+    await self.position_plunger_absolute([0] * backend.num_channels)
+    await self.zaapmotion.force_off()
+
+    # Eject with mode=0 (above rack) at the current Z. Mode=1 (in rack) pushes
+    # a further z_discard down, which crashes on taller tip racks.
+    first_z_start, _ = backend._first_valid(z_positions["start"])
+    assert first_z_start is not None
+    await self.move_absolute_z([first_z_start] * backend.num_channels)
+    await self.set_disposable_tip_params(mode=0, z_discard=50, z_retract=200)
+    await self._drop_disposable_tip(backend._bin_use_channels(use_channels), discard_height=0)
+
+  # ============== Private math helpers ==============
+
+  def _aspirate_airgap(self, use_channels, tecan_liquid_classes, airgap: str):
+    backend = self.backend
+    pvl: List[Optional[int]] = [None] * backend.num_channels
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    ppr: List[Optional[int]] = [None] * backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc: TecanLiquidClass = tecan_liquid_classes[i]
+      assert tlc is not None
+      pvl[channel] = 0
+      if airgap == "lag":
+        sep[channel] = int(tlc.aspirate_lag_speed * self.SPEED_FACTOR)
+        ppr[channel] = int(tlc.aspirate_lag_volume * self.STEPS_PER_UL)
+      elif airgap == "tag":
+        sep[channel] = int(tlc.aspirate_tag_speed * self.SPEED_FACTOR)
+        ppr[channel] = int(tlc.aspirate_tag_volume * self.STEPS_PER_UL)
+
+    return pvl, sep, ppr
+
+  def _liquid_detection(self, use_channels, tecan_liquid_classes):
+    backend = self.backend
+    ssl: List[Optional[int]] = [None] * backend.num_channels
+    sdl: List[Optional[int]] = [None] * backend.num_channels
+    sbl: List[Optional[int]] = [None] * backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc: TecanLiquidClass = tecan_liquid_classes[i]
+      assert tlc is not None
+      ssl[channel] = int(tlc.lld_speed * 10)
+      sdl[channel] = int(tlc.lld_distance * 10)
+      sbl[channel] = int(tlc.aspirate_lld_offset * 10)
+
+    return ssl, sdl, sbl
+
+  def _aspirate_action(self, ops, use_channels, tecan_liquid_classes, zadd):
+    backend = self.backend
+    ssz: List[Optional[int]] = [None] * backend.num_channels
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    stz: List[Optional[int]] = [-z if z else None for z in zadd]
+    mtr: List[Optional[int]] = [None] * backend.num_channels
+    ssz_r: List[Optional[int]] = [None] * backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc: TecanLiquidClass = tecan_liquid_classes[i]
+      z = zadd[channel]
+      assert tlc is not None and z is not None
+      flow_rate = ops[i].flow_rate or tlc.aspirate_speed
+      sep[channel] = int(flow_rate * self.SPEED_FACTOR)
+      ssz[channel] = round(z * flow_rate / ops[i].volume)
+      volume = tlc.compute_corrected_volume(ops[i].volume)
+      mtr[channel] = round(volume * self.STEPS_PER_UL)
+      ssz_r[channel] = int(tlc.aspirate_retract_speed * 10)
+
+    return ssz, sep, stz, mtr, ssz_r
+
+  def _dispense_action(self, ops, use_channels, tecan_liquid_classes):
+    backend = self.backend
+    sep: List[Optional[int]] = [None] * backend.num_channels
+    spp: List[Optional[int]] = [None] * backend.num_channels
+    stz: List[Optional[int]] = [None] * backend.num_channels
+    mtr: List[Optional[int]] = [None] * backend.num_channels
+
+    for i, channel in enumerate(use_channels):
+      tlc: TecanLiquidClass = tecan_liquid_classes[i]
       assert tlc is not None
       flow_rate = ops[i].flow_rate or tlc.dispense_speed
       sep[channel] = int(flow_rate * self.SPEED_FACTOR)
