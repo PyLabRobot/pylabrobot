@@ -1,5 +1,12 @@
+"""Tecan tip definitions.
+
+LiHa DiTi diameters are the top (collar) diameter from the dimension drawings in
+Tecan's "LiHa Disposable Tips" data sheet, doc. 399504 V2.0 (2020-10), linked from
+https://web.archive.org/web/20260831040641/https://lifesciences.tecan.com/liquid-handling-disposable-tips
+Other Tecan tips have no published diameter and raise NotImplementedError.
+"""
+
 import enum
-import warnings
 from typing import Optional, Union
 
 from pylabrobot.resources.coordinate import Coordinate
@@ -18,7 +25,14 @@ class TipType(enum.Enum):
 
 
 class TecanTip(Tip):
-  """Represents a single tip for Tecan instruments."""
+  """Represents a single tip for Tecan instruments.
+
+  `size_z` is Tecan's DiTi offset (EVOware Carrier.cfg): how far this tip reaches
+  past the reference tip that labware z heights are defined for, in mm. It is
+  not the tip's physical length and is negative for tips shorter than the
+  reference, e.g. -5.0 for the 58.5 mm 200 ul LiHa DiTi. `EVOBackend` adds it to
+  every z it sends with the tip mounted.
+  """
 
   def __init__(
     self,
@@ -41,12 +55,6 @@ class TecanTip(Tip):
       raise NotImplementedError(f"Tip diameter is not defined for {model or name}.")
     if isinstance(tip_type, str):
       tip_type = TipType[tip_type]
-    if size_z <= 0:
-      warnings.warn(
-        "WARNING: size_z <= 0. Please get in touch at https://discuss.pylabrobot.org",
-        UserWarning,
-        stacklevel=3,
-      )
 
     super().__init__(
       diameter=diameter,
@@ -441,7 +449,7 @@ def DiTi_Nested_Waste_MCA384_tip(name: str) -> TecanTip:
 def DiTi_1000ul_SBS_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_1000ul_SBS_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_1000ul_SBS_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -454,7 +462,7 @@ def DiTi_1000ul_SBS_LiHa_tip(name: str) -> TecanTip:
 def DiTi_200ul_SBS_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_200ul_SBS_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_200ul_SBS_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -467,7 +475,7 @@ def DiTi_200ul_SBS_LiHa_tip(name: str) -> TecanTip:
 def DiTi_50ul_SBS_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_50ul_SBS_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_50ul_SBS_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -480,7 +488,7 @@ def DiTi_50ul_SBS_LiHa_tip(name: str) -> TecanTip:
 def DiTi_5000ul_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_5000ul_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=16.0,  # from spec
     model=DiTi_5000ul_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -493,7 +501,7 @@ def DiTi_5000ul_LiHa_tip(name: str) -> TecanTip:
 def DiTi_5000ul_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_5000ul_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=16.0,  # from spec
     model=DiTi_5000ul_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -584,7 +592,7 @@ def DiTi_50ul_MCA384_tip(name: str) -> TecanTip:
 def DiTi_1000ul_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_1000ul_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_1000ul_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -597,7 +605,7 @@ def DiTi_1000ul_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_1000ul_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_1000ul_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_1000ul_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -610,7 +618,7 @@ def DiTi_1000ul_LiHa_tip(name: str) -> TecanTip:
 def DiTi_10ul_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -623,7 +631,7 @@ def DiTi_10ul_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_10ul_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -636,7 +644,7 @@ def DiTi_10ul_LiHa_tip(name: str) -> TecanTip:
 def DiTi_200ul_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_200ul_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_200ul_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -649,7 +657,7 @@ def DiTi_200ul_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_200ul_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_200ul_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_200ul_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -662,7 +670,7 @@ def DiTi_200ul_LiHa_tip(name: str) -> TecanTip:
 def DiTi_50ul_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_50ul_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_50ul_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -675,7 +683,7 @@ def DiTi_50ul_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_50ul_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_50ul_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_50ul_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -688,7 +696,7 @@ def DiTi_50ul_LiHa_tip(name: str) -> TecanTip:
 def DiTi_350ul_Nested_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_350ul_Nested_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_350ul_Nested_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -701,7 +709,7 @@ def DiTi_350ul_Nested_LiHa_tip(name: str) -> TecanTip:
 def DiTi_10ul_Filter_LiHa_L_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_Filter_LiHa_L"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_Filter_LiHa_L_tip.__name__,
     name=name,
     has_filter=False,
@@ -714,7 +722,7 @@ def DiTi_10ul_Filter_LiHa_L_tip(name: str) -> TecanTip:
 def DiTi_10ul_Filter_Nested_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_Filter_Nested_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_Filter_Nested_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -727,7 +735,7 @@ def DiTi_10ul_Filter_Nested_LiHa_tip(name: str) -> TecanTip:
 def DiTi_10ul_LiHa_L_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_LiHa_L"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_LiHa_L_tip.__name__,
     name=name,
     has_filter=False,
@@ -740,7 +748,7 @@ def DiTi_10ul_LiHa_L_tip(name: str) -> TecanTip:
 def DiTi_10ul_Nested_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_Nested_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_Nested_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -753,7 +761,7 @@ def DiTi_10ul_Nested_LiHa_tip(name: str) -> TecanTip:
 def DiTi_10ul_SBS_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_SBS_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_SBS_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -766,7 +774,7 @@ def DiTi_10ul_SBS_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_10ul_SBS_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_10ul_SBS_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_10ul_SBS_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -779,7 +787,7 @@ def DiTi_10ul_SBS_LiHa_tip(name: str) -> TecanTip:
 def DiTi_1000ul_W_B_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_1000ul_W_B_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_1000ul_W_B_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -792,7 +800,7 @@ def DiTi_1000ul_W_B_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_1000ul_CL_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_1000ul_CL_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_1000ul_CL_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -805,7 +813,7 @@ def DiTi_1000ul_CL_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_1000ul_CL_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_1000ul_CL_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_1000ul_CL_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -818,7 +826,7 @@ def DiTi_1000ul_CL_LiHa_tip(name: str) -> TecanTip:
 def DiTi_200ul_CL_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_200ul_CL_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_200ul_CL_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -831,7 +839,7 @@ def DiTi_200ul_CL_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_200ul_CL_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_200ul_CL_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_200ul_CL_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -844,7 +852,7 @@ def DiTi_200ul_CL_LiHa_tip(name: str) -> TecanTip:
 def DiTi_50ul_CL_Filter_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_50ul_CL_Filter_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_50ul_CL_Filter_LiHa_tip.__name__,
     name=name,
     has_filter=False,
@@ -857,7 +865,7 @@ def DiTi_50ul_CL_Filter_LiHa_tip(name: str) -> TecanTip:
 def DiTi_50ul_CL_LiHa_tip(name: str) -> TecanTip:
   """Tip for DiTi_50ul_CL_LiHa"""
   return TecanTip(
-    diameter=None,
+    diameter=7.9,  # from spec
     model=DiTi_50ul_CL_LiHa_tip.__name__,
     name=name,
     has_filter=False,
