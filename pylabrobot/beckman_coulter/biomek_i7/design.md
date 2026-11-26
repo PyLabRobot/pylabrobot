@@ -135,6 +135,30 @@ touch-off, for any PyLabRobot container from its height <-> volume function. A s
 does not build yet is refused, never run without it. The Span-8's tips are checked by its tip
 sensor; it cannot drop tips into a rack, only discard them.
 
+**I16. The Span-8 senses the liquid as Biomek does, with STAR's arguments.** With
+`lld_mode=LLDMode.CAPACITIVE` and conductive tips, an `aspirate` or `dispense` searches before its
+first move measured from the liquid, as Biomek's logs show (2026-11-25, 2026-11-30): the sensors'
+sensitivity (`SS`), the probes to the search's start (0 mm from the top by default) at the
+operation's Z speed, then down at `search_speed` with the LLS/CD sensor armed, each probe stopping
+where it meets the liquid, at most to the minimum height above the bottom. A stop is answered in
+target counts (the drive's position less the channel's hysteresis), the axis's position read back
+before the next move, as the Master Controller does; a probe that met nothing reports so with no
+position. With `LiquidSearch.retries`, such a probe searches again alone, from 10 mm above its
+container's top (Biomek's "Retry"). Each container's contents are set from what its probes found,
+and the template goes on `immersion_depths` under each probe's own surface; a dispense then blows
+out where it dispensed, as for contents Biomek was not told.
+
+What Biomek then asks the operator (search again, pipette from the bottom, pipette air, abort) is
+the caller's: a probe that still met no liquid, an aspirate of more than was found or a dispense
+that would overfill raises one `ChannelizedError`, per channel `TooLittleLiquidError` or
+`TooLittleVolumeError` (as STAR's "no liquid level found" is `TooLittleLiquidError`), once the probes
+are lifted to where a finished operation leaves them. Nothing of that batch is drawn or dispensed and
+no contents are set; a caller retries those channels its own way (`lld_mode=OFF` from the bottom,
+say). The driver does not book a container it could not sense as full, as Biomek's "Pipette From
+Bottom" does. `probe_liquid_heights` / `probe_liquid_volumes` search without pipetting.
+`LiquidSearch` carries Biomek's own settings: where the search starts, repeated searches judged by
+the volume they find, with accept and fail tolerances, and the retries.
+
 `head96` is the Multichannel pod's. Its tips are loaded force-limited by the MC's `LT`
 (`driver/recipes/tip_load.py`, its arguments from the configuration) and ejected by the plunger's
 shuck. It has no tip sensor, so `setup` ejects over its trash even with no tips recorded
@@ -176,9 +200,10 @@ guard (I7) and the move check (I12).
 ## Not in this driver
 
 The deck's devices (shakers, Peltiers, the tilting ALP, the washer, the camera) are separate
-devices, or chassis features once their protocol is known. Liquid-level sensing, prewetting, clot
-detection and Biomek's volume calibration are not built: the Span-8 refuses liquid-level sensing,
-and a Biomek technique that turns any of them on is refused (`techniques.py`).
+devices, or chassis features once their protocol is known. Prewetting, clot detection (a
+step of its own, for fixed tips) and Biomek's volume calibration are not built: a Biomek technique
+that turns prewetting or calibration on is refused (`techniques.py`). Biomek's recovery after a
+failed search's retries (pipetting from the bottom or air, its prompt) is the caller's (I16).
 
 ## Rules the operations keep that are not PyLabRobot's own
 
