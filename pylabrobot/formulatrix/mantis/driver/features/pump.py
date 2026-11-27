@@ -875,11 +875,12 @@ class Pump:
     The drops are ``volume`` as small then large drops; with ``drop_detection`` (a v4 only), the
     prime pump one cycle at a time until the drop sensor saw a drop in ``consecutive_drops``
     cycles in a row. A v3 primes from idle only, whole large drops along a waste path at Z's flag,
-    as captured (``V3_CHIP_CHANGER_ROUTE`` back). Every check runs before anything moves.
+    as captured (``V3_CHIP_CHANGER_ROUTE`` back). Every check runs before anything moves but a
+    carousel, turned to read its slot's tag (a v3's head first goes to idle from (15, 30)).
 
     Args:
-      chip_number: the chip slot; its chip is picked up first (``Arm.pick_up_chip``), a no-op when
-        it is on the head, a swap when another is.
+      chip_number: the chip slot, or a carousel's slot; its chip is picked up first
+        (``Arm.pick_up_chip``), a no-op when it is on the head, a swap when another is.
       volume: uL, more than 0, as whole small and large drops (``_get_pump_cycle``); None the
         default (``_get_default_volume``). None with ``drop_detection``.
       liquid_class: its prime pressures, drop delays and drop-detection waits; None the chip
@@ -925,7 +926,7 @@ class Pump:
         f"{self._driver.name}: no drop sensor; a v4 whose board 12 answers has one"
       )
     is_v3 = self._driver.configuration.generation == "v3"
-    # Every check runs before anything moves: the chip from its slot's tag unless on the head.
+    # Every check runs before anything moves but a carousel, turned to read its slot's tag.
     if arm.current_chip == chip_number:
       chip = self._check_chip_type(chip=arm.attached_chip, operation="prime")
       if is_v3 and not await arm.request_is_parked():
@@ -934,8 +935,8 @@ class Pump:
           "stands at (15, 30): place the chip back first; nothing moves"
         )
     else:
-      arm._get_chip_slot_path(slot=chip_number)
-      tag = await arm._check_chip_slot_tag(slot=chip_number, action="pick_up_chip")
+      arm._get_chip_path(chip_number=chip_number)
+      tag = await arm._check_chip_tag(chip_number=chip_number, action="pick_up_chip")
       chip = self._check_chip_type(
         chip=arm._get_chip(chip_number=chip_number, tag=tag), operation="prime"
       )

@@ -1632,6 +1632,32 @@ class PrimeAndRecoveryTests(ArmTestCase):
     )
     self.assertTrue(driver.pump.is_primed)
 
+  async def test_a_v3_prime_picks_a_carousel_chip_up_first(self):
+    """The chip's type read at the carousel, the chip picked up by its number, then the prime."""
+    driver = await self.set_up_v3_chip()
+    chip, driver.arm._attached_chip, driver.arm._current_chip = (
+      driver.arm._attached_chip,
+      None,
+      None,
+    )
+
+    async def pick_up_chip(*, chip_number: int) -> None:
+      driver.arm._current_chip, driver.arm._attached_chip = chip_number, chip
+
+    driver.arm._get_chip_path = mock.Mock()  # type: ignore[method-assign]
+    driver.arm._check_chip_tag = mock.AsyncMock(  # type: ignore[method-assign]
+      return_value={"chip_type": "high_volume"}
+    )
+    driver.arm.pick_up_chip = mock.AsyncMock(side_effect=pick_up_chip)  # type: ignore[method-assign]
+    await driver.pump.prime_chip(chip_number=7, volume=10.0)
+    driver.arm._check_chip_tag.assert_awaited_once_with(chip_number=7, action="pick_up_chip")
+    driver.arm.pick_up_chip.assert_awaited_once_with(chip_number=7)
+    self.assert_frames(
+      sent=self.sent_frames(link=self.link),
+      captured=expand_captured(captured=CAPTURED_V3_PRIME_HIGH_VOLUME)
+      + expand_captured(captured=CAPTURED_V3_PUMP_OFF),
+    )
+
   async def test_a_v3_prime_not_captured_moves_nothing(self):
     # From where a prime left the head, with small drops, along the unit folder's waste path.
     driver = await self.set_up_v3_chip()

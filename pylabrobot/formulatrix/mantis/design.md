@@ -64,7 +64,8 @@ chip slots'), then, holding the carousel's lock, reads back that it stands there
 (`_check_at_position`) and reads its tag as `Rfid.request_tag` does (`describe_tag`). Only a read
 that ends in a whole tag or an empty field counts: one that times out or is malformed raises, so a
 slot is never taken as empty from it. The Mantis's `stop` stops each carousel in place and closes
-its links.
+its links. The arm picks a chip up from a carousel and places it back through the chip
+calls (below).
 
 **M1. One driver. Features hang off it.** (STAR P1.) A feature is a plain class holding `_driver`
 and sending through it. No per-feature backend or frontend.
@@ -83,8 +84,8 @@ is the exception: `discover` builds it when it answers its ping on interface A, 
 of the link. Each feature is an `Optional` attribute of the driver, `None` until built:
 `plate_clamp` from the unit's `plate_clamp` block, its `controller` key matching the boards (a
 pressure-board output and board 10, or levels and board 12); `pump` when board 10 answered; `arm` on
-every unit; `led_bar` and `drop_sensor` only on a v4 whose board 12 answered; `left_carousel` and `right_carousel`
-from their declared blocks, once the LC3 answers its firmware and limit reads (one that does not is
+every unit; `led_bar` and `drop_sensor` only on a v4 whose board 12 answered; `left_carousel` and
+`right_carousel` from their declared blocks, once the LC3 answers its firmware and limit reads (one that does not is
 left out, logged), set up again after every opening of the link. Every feature is one class on both
 generations, with the same public methods. The generation selects only private plumbing, in the fork
 points listed in M6, each written `== "v3"` / `== "v4"` and refusing any other value. Where a v3
@@ -131,7 +132,8 @@ prime and recovery volumes, by input source (`"tube"`, `"pipette_tip"`) and chip
 `Input<n>.config`, chip slot n's (its `Type` `ACC`, as `ChipChanger.config` and `RFID.config`
 name the chip racks). `left_carousel` and `right_carousel` come from the declared file
 only: `CarouselConfiguration`'s fields (`CarouselConfiguration.from_oem_database` reads them from the
-vendor's `data.db`).
+vendor's `data.db`), with `pick_up_path`, the head's path into the slot at the head, measured on
+the unit, as the vendor's LC3 route missed the chip on one.
 
 **M4d. Motion calibration never comes from a recording.** A block that calibrates motion
 (`MOTION_CALIBRATION_BLOCKS`: `arm`, `zones`, `approach_paths`, `stage`, `left_carousel`,
@@ -314,7 +316,7 @@ start, every argument checked before; a move of Z alone there is refused.
 
 `pick_up_chip` and `place_chip` go around the slot's path to (15, 30) at the safe height
 (`_get_chip_changer_route`): `CHIP_CHANGER_ROUTE` on a v4, `V3_CHIP_CHANGER_ROUTE`, at Z's flag, on
-a v3, each as its generation sent it. They wait, as captured, at a chip slot's attach line: the last
+a v3, each as its generation sent it; around a carousel's slot `CHIP_CHANGER_ROUTE`, as a v3 ran it. They wait, as captured, at a chip slot's attach line: the last
 line before the head first moves sideways below the generation's safe height, the head lowered in
 the slot. By the path's shape the sideways move after it takes the chip on, and played backwards the
 sideways move before it leaves the chip in the slot (not yet watched on a device). So
@@ -333,6 +335,24 @@ that slot's tag shows a chip, it places the head's chip back first. A v3 picks u
 idle only. `place_chip` without a chip on the head logs a warning and sends nothing.
 `place_chip(..., recover_liquid=True)` is refused: no capture shows a placement that recovers the
 liquid (open point 54). `Mantis.pick_up_chip` and `Mantis.place_chip` pass to the arm's.
+
+A chip number after the chip slots (`CHIP_SLOT_RACKS`) names a carousel's slot by the declared
+blocks, whether or not each carousel answered at setup: the `left_carousel` block's capacity from
+7, then the `right_carousel` block's (`Arm._get_carousel_slot`; open point 73). A declared
+carousel that did not answer leaves its numbers refused (`MantisConfigurationError`, nothing
+moves), never shifted to the other's. The chip on the head is taken for its chip number too. A
+carousel's chip is picked up and placed as a chip slot's, along the carousel's `pick_up_path` (its
+attach line found the same way), with these checks, in order: the path exists and every line is
+within the motor limits; a v4 is refused (none has run it); a v3 must stand at idle
+or (15, 30), where its prime or dispense leaves it (`_check_v3_at_idle`), and from there first moves
+to idle, by the first two moves of the captured placement after a prime; the carousel is homed and the slot turned over the LC3's reader, each only
+with the head read at idle, and the tag, read whole, must show a chip for a pick-up, none for a
+placement; then the slot is turned to the head (`_hold_at_slot`) and the carousel must read homed,
+still, without faults and at the slot's calibrated angle (`_check_at_position`), or nothing moves
+into it. The carousel's lock is held from that read until the head is back at idle, so no turn
+starts while the head is in or below the slot; a turn asked for meanwhile waits for it, then
+checks the head as above. The chip is built from the tag's type: a carousel's chip has no spot in
+the resource model.
 
 `park`, `move_to_waste` and `move_to_wash` take `with_model_updates` (False by
 default). True: each queued item is played on its own (61, 62, 68) and each route step moved, then
@@ -833,3 +853,15 @@ where a colour took a release from 0.21 s to 0.34 s on the recorded v4.
     one for the declared file, but setup does not read `data.db` itself.
 71. **A Mantis input slot's tag not read whole counts as empty.** `Rfid.request_tag` returns None
     for it, so a chip slot placement can go ahead on an incomplete read; an LC3's read refuses it.
+72. **The carousel pick-up and placement have run on one v3 and its LC3, not captured here.** The
+    path in the tests is the one measured on that unit; the LC3's turns the tests pin are captured
+    moves, the arm's queued moves are those a chip slot's path queues, around it `CHIP_CHANGER_ROUTE`
+    at -1.57 mm, where that v3 ran it. The move to idle from (15, 30) before the carousel turns has
+    not run there. A v4 refuses them.
+73. **The chip numbers of carousel slots are ours.** Every install's `ChipChanger.config` numbers
+    the six chip slots 1 to 6 (`Type` 0) and then one position per LC3 location, 7 to 10
+    (`LC3_LB`, `LC3_LF`, `LC3_RB`, `LC3_RF`, `Type` 1), not per carousel slot; the vendor's
+    software names a carousel slot `L1` to `L24` or `R1` to `R24`. Counting the slots from 7, left
+    carousel first, is this driver's.
+74. **The carousel and the arm are taken to be driven from one task.** A turn checks the head at
+    idle, then turns; another task moving the arm in between is not locked out.
