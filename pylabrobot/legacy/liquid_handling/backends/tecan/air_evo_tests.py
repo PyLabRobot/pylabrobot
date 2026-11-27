@@ -2,6 +2,7 @@
 
 import unittest
 import unittest.mock
+from typing import List
 from unittest.mock import AsyncMock, call
 
 from pylabrobot.legacy.liquid_handling.backends.tecan.errors import TecanError
@@ -12,6 +13,7 @@ from pylabrobot.legacy.liquid_handling.backends.tecan.EVO_backend import (
   LiHa,
   ZaapMotion,
 )
+from pylabrobot.legacy.liquid_handling.liquid_handler import compute_channel_offsets
 from pylabrobot.legacy.liquid_handling.standard import (
   Drop,
   Pickup,
@@ -27,6 +29,7 @@ from pylabrobot.resources.tecan.plates import Microplate_96_Well
 from pylabrobot.resources.tecan.tip_carriers import DiTi_3Pos
 from pylabrobot.resources.tecan.tip_creators import TecanTip, TipType
 from pylabrobot.resources.tecan.tip_racks import TecanTipRack
+from pylabrobot.resources.tecan.trash import Trash_Container
 from pylabrobot.resources.tip_rack import TipSpot
 from pylabrobot.resources.utils import create_ordered_items_2d
 
@@ -514,3 +517,53 @@ class LiHaOffsetDirectionTests(AirLiHaTestBase):
     )
     assert x_plain is not None and x_right is not None
     self.assertEqual(x_right, x_plain + 100)
+
+
+class DropTipsInTrashTests(AirLiHaTestBase):
+  """Tips dropped on a trash are ejected with ADT over it, at travel height, not set into a rack."""
+
+  def setUp(self):
+    super().setUp()
+    self.trash = Trash_Container(name="trash")
+    self.deck.assign_child_resource(self.trash, rails=40)
+    # _pos_cache is shared by all EVOArm instances, including other tests'.
+    EVOArm._pos_cache.clear()
+    self.mock_send.reset_mock()
+
+  def _drop_ops(self) -> List[Drop]:
+    offsets = compute_channel_offsets(self.trash, num_channels=8, spread="tight")
+    return [
+      Drop(resource=self.trash, offset=o, tip=ts.make_tip())
+      for o, ts in zip(offsets, self.tip_rack["A1:H1"])
+    ]
+
+  def _commands(self) -> List[str]:
+    return [str(c.kwargs.get("command")) for c in self.mock_send.call_args_list]
+
+  async def test_moves_over_the_trash_at_travel_height(self):
+    await self.air_liha.drop_tips(self._drop_ops(), list(range(8)))
+
+    paa = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PAA"]
+    self.assertEqual(len(paa), 1)
+    x, y, ys, *z = paa[0].kwargs["params"]
+    center = self.trash.get_location_wrt(self.deck) + self.trash.center()
+    self.assertEqual(x, int((center.x - 100) * 10))
+    self.assertEqual(ys, 90)
+    self.assertEqual(y + 3.5 * ys, (346.5 - center.y) * 10)
+    self.assertEqual(z, [self.evo._z_range] * 8)
+
+  async def test_empties_plungers_then_ejects_with_adt(self):
+    await self.air_liha.drop_tips(self._drop_ops(), list(range(8)))
+
+    commands = self._commands()
+    self.assertIn("ADT", commands)
+    self.assertLess(commands.index("PPA"), commands.index("ADT"))
+    self.mock_send.assert_any_call(module="C5", command="ADT", params=[255])
+    for rack_only in ("AST", "SDT", "MAZ"):
+      self.assertNotIn(rack_only, commands)
+
+  async def test_rejects_a_mix_of_trash_and_rack(self):
+    ops = self._drop_ops()
+    ops[1] = Drop(resource=self.tip_rack.get_item("B1"), offset=Coordinate.zero(), tip=ops[1].tip)
+    with self.assertRaises(AssertionError):
+      await self.air_liha.drop_tips(ops, list(range(8)))

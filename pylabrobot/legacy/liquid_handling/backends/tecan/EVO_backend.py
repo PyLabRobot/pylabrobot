@@ -513,6 +513,21 @@ class EVOBackend(TecanLiquidHandler):
       b += 1 << channel
     return b
 
+  def _liha_xy(
+    self,
+    ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense, Pickup, Drop]],
+    use_channels: List[int],
+  ) -> Tuple[List[Optional[int]], List[Optional[int]]]:
+    """Firmware x and y of each channel for LiHa ops, in 1/10 mm."""
+    x_positions: List[Optional[int]] = [None] * self.num_channels
+    y_positions: List[Optional[int]] = [None] * self.num_channels
+    for op, channel in zip(ops, use_channels):
+      location = op.resource.get_location_wrt(self.deck) + op.resource.center()
+      x_positions[channel] = int((location.x - 100 + op.offset.x) * 10)
+      # Firmware y grows towards the front, deck y towards the back.
+      y_positions[channel] = int((346.5 - (location.y + op.offset.y)) * 10)
+    return x_positions, y_positions
+
   def _liha_positions(
     self,
     ops: Sequence[Union[SingleChannelAspiration, SingleChannelDispense, Pickup, Drop]],
@@ -530,8 +545,7 @@ class EVOBackend(TecanLiquidHandler):
         with something other than the op's tip on the channel.
     """
 
-    x_positions: List[Optional[int]] = [None] * self.num_channels
-    y_positions: List[Optional[int]] = [None] * self.num_channels
+    x_positions, y_positions = self._liha_xy(ops, use_channels)
     z_positions: Dict[str, List[Optional[int]]] = {
       "travel": [None] * self.num_channels,
       "start": [None] * self.num_channels,
@@ -544,11 +558,6 @@ class EVOBackend(TecanLiquidHandler):
       return int(self._z_range - z + z_off * 10 + tip_length)  # TODO: verify z formula
 
     for i, (op, channel) in enumerate(zip(ops, use_channels)):
-      location = ops[i].resource.get_location_wrt(self.deck) + op.resource.center()
-      x_positions[channel] = int((location.x - 100 + op.offset.x) * 10)
-      # Firmware y grows towards the front, deck y towards the back.
-      y_positions[channel] = int((346.5 - (location.y + op.offset.y)) * 10)
-
       par = ops[i].resource.parent
       if not isinstance(par, (TecanPlate, TecanTipRack)):
         raise ValueError(f"Operation is not supported by resource {par}.")
@@ -1905,13 +1914,46 @@ class AirLiHa(EVOArm):
     await self.move_plunger_relative(ppr)
     await self.zaapmotion.force_off()
 
+  async def _empty_plungers(self) -> None:
+    """Move every plunger to 0 (PPA0), pushing out any air left in the tips."""
+    backend = self.backend
+    await self.position_valve_logical([0] * backend.num_channels)
+    await self.zaapmotion.force_on()
+    sep_vals: List[Optional[int]] = [int(600 * self.SPEED_FACTOR)] * backend.num_channels
+    await self.set_end_speed_plunger(sep_vals)
+    await self.position_plunger_absolute([0] * backend.num_channels)
+    await self.zaapmotion.force_off()
+
+  async def _discard_tips_in_trash(self, ops: List[Drop], use_channels: List[int]) -> None:
+    """Move over the trash at travel height and eject at the Z-axes initialization height (ADT)."""
+    backend = self.backend
+    x_positions, y_positions = backend._liha_xy(ops, use_channels)
+    x, _ = backend._first_valid(x_positions)
+    y, yi = backend._first_valid(y_positions)
+    assert x is not None and y is not None
+    ys = 90
+    if len(use_channels) > 1:
+      first, last = min(use_channels), max(use_channels)
+      y_first, y_last = y_positions[first], y_positions[last]
+      assert y_first is not None and y_last is not None
+      ys = max(90, min(380, round((y_last - y_first) / (last - first))))
+    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
+    await self.position_absolute_all_axis(
+      x, y - yi * ys, ys, [backend._z_range] * backend.num_channels
+    )
+    await self._empty_plungers()
+    await self.discard_disposable_tip_high(backend._bin_use_channels(use_channels))
+
   async def drop_tips(self, ops: List[Drop], use_channels: List[int]):
     backend = self.backend
     assert min(use_channels) >= backend.num_channels - backend.diti_count, (
       f"DiTis can only be configured for the last {backend.diti_count} channels"
     )
-    assert all(isinstance(op.resource, (Trash, TipSpot)) for op in ops), (
-      "Must drop in waste container or tip rack"
+    if all(isinstance(op.resource, Trash) for op in ops):
+      await self._discard_tips_in_trash(ops, use_channels)
+      return
+    assert all(isinstance(op.resource, TipSpot) for op in ops), (
+      "Must drop all tips in a waste container or all in a tip rack"
     )
 
     # The cone returns to where it picked the tips up.
@@ -1927,14 +1969,7 @@ class AirLiHa(EVOArm):
     await self.position_absolute_all_axis(
       x, y - yi * ys, ys, [backend._z_range] * backend.num_channels
     )
-
-    # Empty plunger before discard (PPA0 = absolute position 0)
-    await self.position_valve_logical([0] * backend.num_channels)
-    await self.zaapmotion.force_on()
-    sep_vals: List[Optional[int]] = [int(600 * self.SPEED_FACTOR)] * backend.num_channels
-    await self.set_end_speed_plunger(sep_vals)
-    await self.position_plunger_absolute([0] * backend.num_channels)
-    await self.zaapmotion.force_off()
+    await self._empty_plungers()
 
     # Eject with mode=0 (above rack) at the current Z. Mode=1 (in rack) pushes
     # a further z_discard down, which crashes on taller tip racks.
