@@ -15,7 +15,7 @@ import unittest
 from typing import Dict, List, Mapping, Optional, Tuple, Union
 from unittest import mock
 
-from pylabrobot.formulatrix.mantis.device import RECORDING_MANTIS_V4
+from pylabrobot.formulatrix.mantis.device import RECORDING_MANTIS_V4, Mantis
 from pylabrobot.formulatrix.mantis.driver import master as master_module
 from pylabrobot.formulatrix.mantis.driver.arm_kinematics import (
   MantisArmCoordinate,
@@ -33,6 +33,7 @@ from pylabrobot.formulatrix.mantis.driver.errors import (
 )
 from pylabrobot.formulatrix.mantis.driver.features import arm as arm_module
 from pylabrobot.formulatrix.mantis.driver.features.arm import (
+  PITCH_HEIGHT,
   POST_HOMING_POSITION,
   Arm,
   MantisArmConfiguration,
@@ -72,9 +73,10 @@ from pylabrobot.formulatrix.mantis.driver.oem_config_tests import (
 from pylabrobot.formulatrix.mantis.driver.v3_arm_configuration import V3ArmConfiguration
 from pylabrobot.formulatrix.mantis.resource_model import (
   PLATE_HOLDER_LOCATION,
+  PLATE_HOLDER_SIZE_X,
   PLATE_HOLDER_SIZE_Y,
 )
-from pylabrobot.resources import Coordinate
+from pylabrobot.resources import Coordinate, Lid, Plate, ResourceHolder, Well
 
 with open(RECORDING_MANTIS_V4, encoding="utf-8") as f:
   RECORDING = json.load(f)
@@ -2330,22 +2332,26 @@ class V3ArmTests(DriverTestCase):
     with open(saved, encoding="utf-8") as file:
       self.assertEqual(json.load(file)["arm"], SYNTHETIC_V3_ARM_BLOCK)
 
-  def declare_chip_slots(self) -> None:
-    """Declare chip slot 1's path and the stage beside the v3 arm block."""
+  def declare_chip_slots(self, *, path: Optional[List[List[Optional[float]]]] = None) -> None:
+    """Declare chip slot 1's path (``CHIP_SLOT_1_PATH`` when None) and the stage beside the v3 arm
+    block."""
     with open(self.path, "w", encoding="utf-8") as file:
       json.dump(
         {
           "arm": SYNTHETIC_V3_ARM_BLOCK,
-          "approach_paths": {"chip_slot_1": CHIP_SLOT_1_PATH},
+          "approach_paths": {"chip_slot_1": CHIP_SLOT_1_PATH if path is None else path},
           "stage": SYNTHETIC_STAGE_BLOCK,
           "rfid": RECORDING["rfid"],
         },
         file,
       )
 
-  async def set_up_chip_slots(self, *, parked: bool = True):
-    """Bring the v3 arm up with chip slot 1, the sequencer's queue taken as played at once."""
-    self.declare_chip_slots()
+  async def set_up_chip_slots(
+    self, *, parked: bool = True, path: Optional[List[List[Optional[float]]]] = None
+  ):
+    """Bring the v3 arm up with chip slot 1 (``declare_chip_slots``), the sequencer's queue taken
+    as played at once."""
+    self.declare_chip_slots(path=path)
     driver, link = await self.set_up_arm()
     # A v3 answers the antenna switch empty, as a v4 does; the v3 bring-up capture has none.
     link.answers[CHIP_SLOT_1_TAG_READ] = [b""]
@@ -2382,21 +2388,35 @@ class V3ArmTests(DriverTestCase):
     self.assertEqual(configuration.stage_origin, (-50.0, 40.0, 51.0))
     self.assertIsNone(configuration.zone_rectangles)
 
-  async def test_a_v3_picks_up_and_places_a_chip_from_idle(self):
-    """Run on two v3 units, every chip slot: the slot's whole route queued, the chip kept."""
-    driver, queued = await self.set_up_chip_slots()
-    route_length = 2 * (2 + len(arm_module.CHIP_CHANGER_ROUTE)) + len(CHIP_SLOT_1_PATH)
-    await driver.arm.pick_up_chip(chip_number=1)
-    self.assertEqual(len(queued), route_length)
-    self.assertEqual(driver.arm.current_chip, 1)
-    self.assertEqual(self.tag_reads(), 1)
-    queued.clear()
-    self.link.reader.tags = {}  # the chip is on the head
-    self.sent_before = len(self.link.written)
-    await driver.arm.place_chip(chip_number=1)
-    self.assertEqual(len(queued), route_length)
-    self.assertIsNone(driver.arm.current_chip)
-    self.assertEqual(self.tag_reads(), 1)
+  async def test_a_v3_picks_up_and_places_a_chip_as_captured(self):
+    """The captured v3's slot path, declared as slot 1: every queued move as it sent them, the
+    chip changer route at Z's flag, the waits at the attach line and before idle."""
+    driver, queued = await self.set_up_chip_slots(path=V3_CHIP_SLOT_PATH)
+    for action, captured, waits in (
+      ("pick_up_chip", CAPTURED_V3_CHIP_SLOT_PICK_UP, (10, 18, 20)),
+      ("place_chip", CAPTURED_V3_CHIP_SLOT_PLACE, (10, 18, 20)),
+    ):
+      with self.subTest(action=action):
+        queued.clear()
+        driver._wait_for_queue_item.reset_mock()
+        self.sent_before = len(self.link.written)
+        if action == "pick_up_chip":
+          await driver.arm.pick_up_chip(chip_number=1)
+          self.assertEqual(driver.arm.current_chip, 1)
+        else:
+          self.link.reader.tags = {}  # the chip is on the head
+          await driver.arm.place_chip(chip_number=1)
+          self.assertIsNone(driver.arm.current_chip)
+        self.assertEqual(self.tag_reads(), 1)
+        expected = parse_captured_moves(captured=captured)
+        self.assertEqual(len(queued), len(expected))
+        for index, (targets, move) in enumerate(zip(queued, expected)):
+          for motor in range(3):
+            self.assertEqual(targets[motor][1] != 0, motor in move, (index, motor))
+            if motor in move:
+              self.assertAlmostEqual(targets[motor][0], move[motor], places=9)
+        waited = [call.kwargs["item"] - 1 for call in driver._wait_for_queue_item.await_args_list]
+        self.assertEqual(tuple(waited), waits)
 
   async def test_a_v3_not_parked_refuses_a_chip_slot_before_moving(self):
     """A pick-up away from idle would park first, which no v3 has run; the other moves still
@@ -2433,6 +2453,66 @@ class V3ArmTests(DriverTestCase):
     self.assertIsNone(driver.arm.current_chip)
 
 
+# A v3 unit's path through its chip slot 3, in the arm frame, as its chip changer routes give it.
+V3_CHIP_SLOT_PATH: List[List[Optional[float]]] = [
+  [-44.967, 67.275, 0.0],
+  [-55.254, 77.627, -1.5],
+  [-67.254, 78.627, -1.5],
+  [-67.254, 78.627, 14.195],
+  [-67.254, 78.627, 14.195],
+  [-67.148, 76.005, 14.112],
+  [-67.148, 76.005, None],
+  [-67.148, 76.005, 0.0],
+  [-55.148, 75.005, -1.5],
+]
+# The moves a Mantis v3 with offsets 0 was sent to pick up that slot's chip and place it back:
+# each motor's target in device units, "-" held; around the path (15, 30) at Z's flag.
+CAPTURED_V3_CHIP_SLOT_PICK_UP = """
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-7.730986407348565,45.49343096048299,0.0
+-3.057174649272799,51.28694405209028,-59.055118110236215
+-2.6575877415134466,57.69848291732877,-59.055118110236215
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-3.985076962725569,57.361895824533306,555.5905511811023
+-3.985076962725569,57.361895824533306,-
+-3.985076962725569,57.361895824533306,0.0
+-4.400341882977199,51.01823148105031,-59.055118110236215
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+""".split()
+CAPTURED_V3_CHIP_SLOT_PLACE = """
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-4.400341882977199,51.01823148105031,-59.055118110236215
+-3.985076962725569,57.361895824533306,0.0
+-3.985076962725569,57.361895824533306,-
+-3.985076962725569,57.361895824533306,555.5905511811023
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-2.6575877415134466,57.69848291732877,-59.055118110236215
+-3.057174649272799,51.28694405209028,-59.055118110236215
+-7.730986407348565,45.49343096048299,0.0
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+""".split()
 # A unit's path through chip slot 1, in the arm frame, as its chip changer routes give it.
 CHIP_SLOT_1_PATH: List[List[Optional[float]]] = [
   [70.394, 63.965, -1.57],
@@ -2886,6 +2966,145 @@ class ChipSlotTests(ArmTestCase):
         self.assertEqual(place is not None, z > 0)
         if place is not None:
           self.assertEqual(place[0], "chip_slot_1")
+
+
+# A Mantis v4's stage block, as its unit's StageTuning and Device configs give it.
+UNIT_STAGE_BLOCK = {
+  "origin": [-48.818, 40.153, 50.986],
+  "transformation_matrix": [
+    [1.0013871616678054, 0.0010116594650536603, -0.08239099100919134],
+    [-0.0038610249656808, 0.9995449422400997, 0.09063785228667598],
+    [-1.7453568158535004e-05, -2.7554790473336907e-05, 1.0044308229632322],
+  ],
+  "offset_x": [0.0, -0.002, -0.001],
+  "offset_y": [0.001, 0.0, -0.002],
+  "arm_type_rotation_degree": 0.0,
+  "arm_type_translation": [0.0, 0.0, 0.0],
+  "reference_height": 9.665,
+}
+# The wellplate its dispenses used, from its unit's wellplate definition: the height, mm, the well
+# diameter, mm, and each column's x and each row's y, mm from the holder's back-left corner.
+UNIT_WELLPLATE_SIZE_Z = 23.481
+UNIT_WELL_SIZE = 7.0
+UNIT_WELLPLATE_X = [14.160, 23.206, 32.251, 41.297, 50.343, 59.389]
+UNIT_WELLPLATE_X += [68.434, 77.480, 86.526, 95.571, 104.617, 113.663]
+UNIT_WELLPLATE_Y = [11.734, 20.783, 29.832, 38.881, 47.930, 56.979, 66.027, 75.076]
+# A second definition of that wellplate on the unit, which later dispenses used: its wells' height
+# 0.252 mm more (26.233 against 25.981, each its height and PITCH_HEIGHT).
+UNIT_SECOND_WELLPLATE_SIZE_Z = 23.733
+# Where its moves left the nozzle over a well, by well: each motor's target, device units.
+CAPTURED_WELL_TARGETS = {
+  "H12": "49.51462730725017,17.9653542069572,1354.574212598425",
+  "H11": "45.20860389210768,19.259672410425633,1354.9303543307083",
+  "H2": "19.0501512285211,45.45451375212855,1358.1355118110234",
+  "G2": "14.674956371274352,42.524324549384964,1358.8480314960627",
+  "F3": "12.518292367663554,36.14555371990426,1359.2043700787399",
+}
+
+
+def make_unit_wellplate(*, name: str, size_z: float = UNIT_WELLPLATE_SIZE_Z) -> Plate:
+  """The unit's wellplate, its wells centred where its definition puts them.
+
+  Args:
+    name: the wellplate's name.
+    size_z: its height, mm.
+  """
+  wells = {}
+  for row, y in enumerate(UNIT_WELLPLATE_Y):
+    for column, x in enumerate(UNIT_WELLPLATE_X):
+      identifier = f"{chr(ord('A') + row)}{column + 1}"
+      wells[identifier] = Well(
+        name=f"{name}_{identifier}",
+        size_x=UNIT_WELL_SIZE,
+        size_y=UNIT_WELL_SIZE,
+        size_z=size_z,
+      )
+      wells[identifier].location = Coordinate(
+        x=x - UNIT_WELL_SIZE / 2, y=PLATE_HOLDER_SIZE_Y - y - UNIT_WELL_SIZE / 2, z=0.0
+      )
+  return Plate(
+    name=name,
+    size_x=PLATE_HOLDER_SIZE_X,
+    size_y=PLATE_HOLDER_SIZE_Y,
+    size_z=size_z,
+    ordered_items=wells,
+  )
+
+
+class WellTests(ArmTestCase):
+  async def set_up_wellplate(self) -> Arm:
+    link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    driver = await self.set_up_arm(link=link, stage=UNIT_STAGE_BLOCK)
+    mantis = Mantis(simulation=True)
+    self.wellplate = make_unit_wellplate(name="wellplate")
+    mantis.plate_holder.assign_child_resource(self.wellplate)
+    self.deck = mantis.deck
+    arm: Arm = driver.arm
+    return arm
+
+  def get_well_targets(
+    self, *, arm: Arm, well: Well, offset: Coordinate = Coordinate.zero()
+  ) -> Dict[int, float]:
+    location = arm._get_well_arm_frame_location(well=well, offset=offset, height=PITCH_HEIGHT)
+    return arm._get_route_line_targets(route_line=location)
+
+  async def test_each_well_is_where_the_captured_moves_stood_the_nozzle(self):
+    arm = await self.set_up_wellplate()
+    for name, captured in CAPTURED_WELL_TARGETS.items():
+      with self.subTest(well=name):
+        targets = self.get_well_targets(arm=arm, well=self.wellplate.get_item(name))
+        (expected,) = parse_captured_moves(captured=[captured])
+        for motor, value in expected.items():
+          self.assertAlmostEqual(targets[motor], value, places=9)
+
+  async def test_wells_above_the_frame_raise_the_nozzle(self):
+    arm = await self.set_up_wellplate()
+    # Wells reaching the second definition's height on the first's frame: its captured dispenses'.
+    raised = UNIT_SECOND_WELLPLATE_SIZE_Z - UNIT_WELLPLATE_SIZE_Z
+    for well in self.wellplate.get_all_items():
+      assert well.location is not None
+      well.location = well.location + Coordinate(x=0.0, y=0.0, z=raised)
+    targets = self.get_well_targets(arm=arm, well=self.wellplate.get_item("H12"))
+    plate_holder = self.wellplate.parent
+    assert isinstance(plate_holder, ResourceHolder)
+    self.wellplate.unassign()
+    taller = make_unit_wellplate(name="taller", size_z=UNIT_SECOND_WELLPLATE_SIZE_Z)
+    plate_holder.assign_child_resource(taller)
+    self.assertEqual(targets, self.get_well_targets(arm=arm, well=taller.get_item("H12")))
+
+  async def test_a_well_off_the_plate_holder_under_a_lid_or_below_its_height_is_refused(self):
+    arm = await self.set_up_wellplate()
+    elsewhere = make_unit_wellplate(name="elsewhere")
+    self.deck.assign_child_resource(elsewhere, location=Coordinate(x=200.0, y=15.0, z=0.0))
+    with self.assertRaisesRegex(ValueError, "not over the plate holder"):
+      self.get_well_targets(arm=arm, well=elsewhere.get_item("A1"))
+    loose = make_unit_wellplate(name="loose")
+    with self.assertRaisesRegex(ValueError, "not on a deck"):
+      self.get_well_targets(arm=arm, well=loose.get_item("A1"))
+    with self.assertRaisesRegex(ValueError, "not over the plate holder"):
+      self.get_well_targets(
+        arm=arm,
+        well=self.wellplate.get_item("A1"),
+        offset=Coordinate(x=-20.0, y=0.0, z=0.0),
+      )
+    with self.assertRaisesRegex(ValueError, "below the wellplate's highest point"):
+      self.get_well_targets(
+        arm=arm,
+        well=self.wellplate.get_item("A1"),
+        offset=Coordinate(x=0.0, y=0.0, z=-2.6),
+      )
+    self.wellplate.assign_child_resource(
+      Lid(
+        name="lid",
+        size_x=PLATE_HOLDER_SIZE_X,
+        size_y=PLATE_HOLDER_SIZE_Y,
+        size_z=8.0,
+        nesting_z_height=6.0,
+      ),
+      location=Coordinate(x=0.0, y=0.0, z=UNIT_WELLPLATE_SIZE_Z - 6.0),
+    )
+    with self.assertRaisesRegex(ValueError, "has a lid"):
+      self.get_well_targets(arm=arm, well=self.wellplate.get_item("A1"))
 
 
 if __name__ == "__main__":
