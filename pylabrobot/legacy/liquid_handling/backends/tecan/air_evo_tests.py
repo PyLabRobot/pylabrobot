@@ -486,3 +486,31 @@ class ZPositionTests(AirLiHaTestBase):
     await self.air_liha.dispense(disp, list(range(8)))
     paa = self._sent("PAA")[0].kwargs["params"]
     self.assertEqual(paa[3:], [expected(self.plate.z_dispense)] * 8)
+
+
+class LiHaOffsetDirectionTests(AirLiHaTestBase):
+  """An op offset moves the channel the same way on the deck as it would move the resource."""
+
+  def test_y_offset_towards_the_back_lowers_firmware_y(self):
+    spot = self.tip_rack.get_item("A1")
+    tip = spot.make_tip()
+    _, (y_plain, *_), _ = self.evo._liha_positions(
+      [Pickup(resource=spot, offset=Coordinate.zero(), tip=tip)], [0]
+    )
+    _, (y_back, *_), _ = self.evo._liha_positions(
+      [Pickup(resource=spot, offset=Coordinate(0, 10, 0), tip=tip)], [0]
+    )
+    assert y_plain is not None and y_back is not None
+    self.assertEqual(y_back, y_plain - 100)
+
+  def test_x_offset_to_the_right_raises_firmware_x(self):
+    spot = self.tip_rack.get_item("A1")
+    tip = spot.make_tip()
+    (x_plain, *_), _, _ = self.evo._liha_positions(
+      [Pickup(resource=spot, offset=Coordinate.zero(), tip=tip)], [0]
+    )
+    (x_right, *_), _, _ = self.evo._liha_positions(
+      [Pickup(resource=spot, offset=Coordinate(10, 0, 0), tip=tip)], [0]
+    )
+    assert x_plain is not None and x_right is not None
+    self.assertEqual(x_right, x_plain + 100)

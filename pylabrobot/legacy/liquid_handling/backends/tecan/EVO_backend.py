@@ -546,7 +546,8 @@ class EVOBackend(TecanLiquidHandler):
     for i, (op, channel) in enumerate(zip(ops, use_channels)):
       location = ops[i].resource.get_location_wrt(self.deck) + op.resource.center()
       x_positions[channel] = int((location.x - 100 + op.offset.x) * 10)
-      y_positions[channel] = int((346.5 - location.y + op.offset.y) * 10)  # TODO: verify
+      # Firmware y grows towards the front, deck y towards the back.
+      y_positions[channel] = int((346.5 - (location.y + op.offset.y)) * 10)
 
       par = ops[i].resource.parent
       if not isinstance(par, (TecanPlate, TecanTipRack)):
