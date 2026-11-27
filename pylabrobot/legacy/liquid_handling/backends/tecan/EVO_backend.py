@@ -188,7 +188,6 @@ class LiHaDriver(Protocol):
     self, x: int, y: int, ys: int, z: List[Optional[int]]
   ) -> None: ...
   async def setup(self) -> bool: ...
-  async def initialize(self) -> None: ...
   async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]) -> None: ...
   async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]) -> None: ...
   async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]) -> None: ...
@@ -312,7 +311,8 @@ class EVOBackend(TecanLiquidHandler):
     """Setup
 
     Creates a USB connection and finds read/write interfaces, then brings up
-    each arm. Each arm owns its own bring-up sequence; see `EVOArm.setup`.
+    each arm. Each arm owns its own bring-up sequence and skips it when its
+    axes are already initialized; see `EVOArm.setup`.
     """
 
     await super().setup()
@@ -334,8 +334,6 @@ class EVOBackend(TecanLiquidHandler):
     self._x_range = await self.liha.report_x_param(5)
     self._y_range = (await self.liha.report_y_param(5))[0]
     self._z_range = (await self.liha.report_z_param(5))[0]
-
-    await self.liha.initialize()
 
   async def _park_liha(self):
     await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
@@ -621,26 +619,49 @@ class EVOArm:
     self.backend = backend
     self.module = module
 
-  async def setup(self) -> bool:
-    """Bring up this arm: PIA, then BMX. Returns False if the arm answers
-    with Tecan error code 5, which means it is not present. Subclasses
-    compose their own pre- and post-PIA steps around a `super().setup()`
-    call.
-    """
+  async def read_error_register(self) -> str:
+    """Read the error register (REE): one character per axis, `@` for no
+    error, `A` for initialization failed, `G` for not initialized."""
 
-    try:
-      await self.backend.send_command(self.module, command="PIA")
-    except TecanError as e:
-      if e.error_code == 5:
-        return False
-      raise
-    await self.backend.send_command(self.module, command="BMX", params=[2])
-    return True
+    resp = await self.backend.send_command(self.module, command="REE", params=[0])
+    data = resp["data"] if resp else None
+    return str(data[0]) if data else ""
+
+  async def is_initialized(self) -> bool:
+    """Whether every axis of this arm reports itself initialized."""
+
+    errors = await self.read_error_register()
+    return errors != "" and not any(c in "AG" for c in errors)
 
   async def position_initialization_x(self):
     """Reinitializes X-axis of the arm."""
 
     await self.backend.send_command(module=self.module, command="PIX")
+
+  async def _initialize(self) -> None:
+    """Initialize all axes (PIA), then BMX. Subclasses add their own steps
+    around a `super()._initialize()` call."""
+
+    await self.backend.send_command(self.module, command="PIA")
+    await self.backend.send_command(self.module, command="BMX", params=[2])
+
+  async def setup(self) -> bool:
+    """Bring up this arm, or return False if it is not present.
+
+    An arm whose axes all report initialized is left as it is, so connecting to
+    an instrument that is already running does not home it again. Otherwise
+    `_initialize` runs the arm's full bring-up.
+    """
+
+    try:
+      initialized = await self.is_initialized()
+    except TecanError as e:
+      if e.error_code == 5:  # device not implemented: no such arm
+        return False
+      raise
+    if not initialized:
+      await self._initialize()
+    return True
 
   async def report_x_param(self, param: int) -> int:
     """Report current parameter for x-axis.
@@ -675,12 +696,6 @@ class LiHa(EVOArm):
   # Syringe/dilutor plunger conversion factors.
   STEPS_PER_UL = 3.0
   SPEED_FACTOR = 6.0
-
-  async def setup(self) -> bool:
-    connected = await super().setup()
-    if connected:
-      await self.position_initialization_x()
-    return connected
 
   async def initialize_plunger(self, tips):
     """Initializes plunger and valve drive
@@ -951,18 +966,24 @@ class LiHa(EVOArm):
 
   # ============== LiHaDriver methods ==============
 
-  async def initialize(self) -> None:
-    """Initialize plungers. Assumes wash station assigned at rail 1."""
-    backend = self.backend
-    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
-    await self.position_absolute_all_axis(45, 1031, 90, [1200] * backend.num_channels)
-    await self.initialize_plunger(backend._bin_use_channels(list(range(backend.num_channels))))
-    await self.position_valve_logical([1] * backend.num_channels)
-    await self.move_plunger_relative([100] * backend.num_channels)
-    await self.position_valve_logical([0] * backend.num_channels)
-    await self.set_end_speed_plunger([1800] * backend.num_channels)
-    await self.move_plunger_relative([-100] * backend.num_channels)
-    await self.position_absolute_all_axis(45, 1031, 90, [backend._z_range] * backend.num_channels)
+  async def _prime_plungers(self) -> None:
+    """Initialize the plungers. Assumes wash station assigned at rail 1."""
+    n = await self.report_number_tips()
+    z_range = (await self.report_z_param(5))[0]
+    await self.set_z_travel_height([z_range] * n)
+    await self.position_absolute_all_axis(45, 1031, 90, [1200] * n)
+    await self.initialize_plunger(self.backend._bin_use_channels(list(range(n))))
+    await self.position_valve_logical([1] * n)
+    await self.move_plunger_relative([100] * n)
+    await self.position_valve_logical([0] * n)
+    await self.set_end_speed_plunger([1800] * n)
+    await self.move_plunger_relative([-100] * n)
+    await self.position_absolute_all_axis(45, 1031, 90, [z_range] * n)
+
+  async def _initialize(self) -> None:
+    await super()._initialize()
+    await self.position_initialization_x()
+    await self._prime_plungers()
 
   async def aspirate(
     self, ops: List[SingleChannelAspiration], use_channels: List[int]
@@ -1619,32 +1640,31 @@ class AirLiHa(EVOArm):
 
   # ============== Setup ==============
 
-  async def setup(self) -> bool:
-    """Bring the ZaapMotion controllers out of boot mode before PIA: they
-    reject axis init while in the bootloader.
-    """
-    await self.zaapmotion.pre_init()
-    connected = await super().setup()
-    if connected:
-      await self.position_initialization_x()
-    return connected
-
-  async def initialize(self) -> None:
-    """Initialize plungers. Assumes wash station assigned at rail 1."""
-    backend = self.backend
-    await self.set_z_travel_height([backend._z_range] * backend.num_channels)
-    await self.position_absolute_all_axis(45, 1031, 90, [1200] * backend.num_channels)
+  async def _prime_plungers(self) -> None:
+    """Initialize the plungers. Assumes wash station assigned at rail 1."""
+    n = await self.report_number_tips()
+    z_range = (await self.report_z_param(5))[0]
+    await self.set_z_travel_height([z_range] * n)
+    await self.position_absolute_all_axis(45, 1031, 90, [1200] * n)
     await self.backend.send_command(
       module=self.module,
       command="PID",
-      params=[backend._bin_use_channels(list(range(backend.num_channels)))],
+      params=[self.backend._bin_use_channels(list(range(n)))],
     )
-    await self.position_valve_logical([1] * backend.num_channels)
-    await self.move_plunger_relative([100] * backend.num_channels)
-    await self.position_valve_logical([0] * backend.num_channels)
-    await self.set_end_speed_plunger([1800] * backend.num_channels)
-    await self.move_plunger_relative([-100] * backend.num_channels)
-    await self.position_absolute_all_axis(45, 1031, 90, [backend._z_range] * backend.num_channels)
+    await self.position_valve_logical([1] * n)
+    await self.move_plunger_relative([100] * n)
+    await self.position_valve_logical([0] * n)
+    await self.set_end_speed_plunger([1800] * n)
+    await self.move_plunger_relative([-100] * n)
+    await self.position_absolute_all_axis(45, 1031, 90, [z_range] * n)
+
+  async def _initialize(self) -> None:
+    """Bring the ZaapMotion controllers out of boot mode before PIA: they
+    reject axis init while in the bootloader."""
+    await self.zaapmotion.pre_init()
+    await super()._initialize()
+    await self.position_initialization_x()
+    await self._prime_plungers()
 
   async def position_plunger_absolute(self, positions: List[Optional[int]]) -> None:
     """Move plunger to absolute position (PPA).
@@ -2061,20 +2081,13 @@ class AirLiHa(EVOArm):
 
 
 class Mca(EVOArm):
-  async def setup(self) -> bool:
+  async def _initialize(self) -> None:
     """The MCA takes a bus init (PIB) before PIA and no BMX after, so it
-    replaces `EVOArm.setup` rather than composing around it.
-    """
+    replaces `EVOArm._initialize` rather than composing around it."""
 
-    try:
-      await self.backend.send_command(self.module, command="PIB")
-      await self.backend.send_command(self.module, command="PIA")
-    except TecanError as e:
-      if e.error_code == 5:
-        return False
-      raise
+    await self.backend.send_command(self.module, command="PIB")
+    await self.backend.send_command(self.module, command="PIA")
     await self.backend._park_mca()
-    return True
 
 
 class RoMa(EVOArm):
@@ -2082,12 +2095,10 @@ class RoMa(EVOArm):
   Provides firmware commands for the RoMa plate robot
   """
 
-  async def setup(self) -> bool:
-    connected = await super().setup()
-    if connected:
-      await self.position_initialization_x()
-      await self.backend._park_roma()
-    return connected
+  async def _initialize(self) -> None:
+    await super()._initialize()
+    await self.position_initialization_x()
+    await self.backend._park_roma()
 
   async def report_z_param(self, param: int) -> int:
     """Report current parameter for z-axis.

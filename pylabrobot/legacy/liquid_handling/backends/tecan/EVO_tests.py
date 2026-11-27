@@ -1,4 +1,5 @@
 import unittest
+from typing import List
 import unittest.mock
 from unittest.mock import call
 
@@ -508,9 +509,9 @@ class EVOTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
-  """`EVOArm.setup` and its `LiHa`/`Mca`/`RoMa` overrides. A Tecan error code
-  5 on any of an arm's bring-up commands means the arm is not present, and
-  must leave the rest of the arm's sequence unsent.
+  """`EVOArm.setup`: an arm answering Tecan error code 5 is not present and
+  gets nothing more sent; an arm whose axes are all initialized is left as
+  it is; any other arm gets its full bring-up (`_initialize`).
   """
 
   def setUp(self) -> None:
@@ -532,13 +533,38 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
 
     self.mock_send.side_effect = send_command
 
-  async def test_mca_not_present_on_pib_returns_false(self):
-    self._fail_on("PIB")
-    self.assertFalse(await self.evo.mca.setup())
+  def _report_errors(self, errors: str) -> None:
+    async def send_command(module, command, params=None):
+      if command == "REE":
+        return {"data": [errors]}
+      if command == "RPX":
+        return {"data": [9866]}
+      return {"data": []}
 
-  async def test_mca_not_present_on_pia_returns_false(self):
-    self._fail_on("PIA")
+    self.mock_send.side_effect = send_command
+
+  def _sent(self) -> List[str]:
+    return [str(c.kwargs.get("command")) for c in self.mock_send.call_args_list]
+
+  async def test_mca_not_present_returns_false(self):
+    self._fail_on("REE")
     self.assertFalse(await self.evo.mca.setup())
+    self.assertEqual(self._sent(), ["REE"])
+
+  async def test_initialized_arms_are_left_as_they_are(self):
+    for arm in (self.evo.roma, self.evo.mca):
+      with self.subTest(arm=type(arm).__name__):
+        self.mock_send.reset_mock()
+        self._report_errors("@@@@@")
+        self.assertTrue(await arm.setup())
+        self.assertEqual(self._sent(), ["REE"])
+
+  async def test_arm_with_an_uninitialized_axis_is_brought_up(self):
+    self._report_errors("@G@@@")
+    self.assertTrue(await self.evo.roma.setup())
+    sent = self._sent()
+    for command in ("PIA", "BMX", "PIX", "SAA"):
+      self.assertIn(command, sent)
 
   async def test_mca_present_sends_pib_then_pia_then_parks(self):
     async def send_command(module, command, params=None):
@@ -559,7 +585,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
     self.assertTrue([c for c in calls if c.kwargs.get("command") == "PAA"])
 
   async def test_liha_not_present_returns_false_without_pix(self):
-    self._fail_on("PIA")
+    self._fail_on("REE")
     connected = await self.evo.liha.setup()
 
     self.assertFalse(connected)
@@ -567,7 +593,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(len(pix_calls), 0)
 
   async def test_roma_not_present_returns_false_without_pix_or_park(self):
-    self._fail_on("PIA")
+    self._fail_on("REE")
     connected = await self.evo.roma.setup()
 
     self.assertFalse(connected)

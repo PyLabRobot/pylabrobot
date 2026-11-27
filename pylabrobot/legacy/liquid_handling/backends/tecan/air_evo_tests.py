@@ -286,30 +286,44 @@ class AirLiHaSetupTests(AirLiHaTestBase):
     self.assertLess(calls.index(pia_call), calls.index(pix_call))
 
   async def test_tolerates_sdo_failure(self):
+    base = self.mock_send.side_effect
+
     async def send_cmd(module, command, params=None, **kwargs):
       if command.startswith("T23SDO"):
         raise TecanError("already in app mode", module, 1)
-      if command.startswith("T2") and "RCS" in command:
-        return {"data": []}
-      return {"data": []}
+      return await base(module, command, params, **kwargs)
 
     self.mock_send.side_effect = send_cmd
     await self.air_liha.setup()  # must not raise
 
-  async def test_not_present_returns_false_without_pix(self):
+  async def test_not_present_returns_false_without_anything_else(self):
     async def send_cmd(module, command, params=None, **kwargs):
-      if command == "PIA":
+      if command == "REE":
         raise TecanError("not present", module, 5)
-      if command.startswith("T2") and "RCS" in command:
-        return {"data": []}
       return {"data": []}
 
     self.mock_send.side_effect = send_cmd
     connected = await self.air_liha.setup()
 
     self.assertFalse(connected)
-    pix_calls = [c for c in self.mock_send.call_args_list if "PIX" in str(c)]
-    self.assertEqual(len(pix_calls), 0)
+    self.assertEqual([c.kwargs.get("command") for c in self.mock_send.call_args_list], ["REE"])
+
+  async def test_initialized_liha_skips_zaapmotion_homing_and_plungers(self):
+    base = self.mock_send.side_effect
+
+    async def send_cmd(module, command, params=None, **kwargs):
+      if command == "REE":
+        return {"data": ["@@@@@@@@@@@"]}
+      return await base(module, command, params, **kwargs)
+
+    self.mock_send.side_effect = send_cmd
+    self.assertTrue(await self.air_liha.setup())
+    self.assertEqual([c.kwargs.get("command") for c in self.mock_send.call_args_list], ["REE"])
+
+  async def test_full_bring_up_primes_the_plungers_after_homing(self):
+    await self.air_liha.setup()
+    sent = [str(c.kwargs.get("command")) for c in self.mock_send.call_args_list]
+    self.assertLess(sent.index("PIX"), sent.index("PID"))
 
 
 class PositionInitializationXTests(AirLiHaTestBase):
