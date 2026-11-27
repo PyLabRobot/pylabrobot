@@ -412,10 +412,6 @@ class ZPositionTests(AirLiHaTestBase):
     self.assertGreater(self.tip_rack.z_max, self.tip_rack.z_start)
     self.assertGreater(self.plate.z_max, self.plate.z_start)
 
-  def test_cone_offset_is_reference_tip_minus_fitting_depth(self):
-    # A DiTi's offset is its length - 63.5 mm; 11.0 mm of the DiTi sits on the cone.
-    self.assertEqual(AirLiHa.CONE_Z_OFFSET, -round((63.5 - 11.0) * 10))
-
   async def test_pick_up_tips_descends_to_z_start_for_the_bare_cone(self):
     await self.air_liha.pick_up_tips(self._ops(Pickup), list(range(8)))
 

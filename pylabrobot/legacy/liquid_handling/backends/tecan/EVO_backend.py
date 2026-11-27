@@ -1527,10 +1527,10 @@ class AirLiHa(EVOArm):
   STEPS_PER_UL = 106.4
   SPEED_FACTOR = 213.0
 
-  # Z of the bare tip cone relative to the reference tip that resource z heights and DiTi
-  # offsets are given for, in 1/10 mm. A DiTi's offset is its length - 63.5 mm, of which
-  # 11.0 mm sits on the cone.
-  CONE_Z_OFFSET = -525
+  # Z of the bare tip cone (Tecan's "DiTi adapter") relative to the reference tip that
+  # resource z heights and DiTi offsets are given for, in 1/10 mm: -50.0 mm in the Instrument
+  # Software Manual (doc 392888, Air LiHa tip types, Tab. 8-23).
+  CONE_Z_OFFSET = -500
 
   def __init__(self, backend: EVOBackend, module: str = EVOBackend.LIHA):
     super().__init__(backend, module)
