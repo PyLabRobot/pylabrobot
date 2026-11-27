@@ -11,6 +11,7 @@ from pylabrobot.legacy.liquid_handling.backends.tecan.EVO_backend import (
   Mca,
   RoMa,
 )
+from pylabrobot.legacy.liquid_handling.liquid_handler import LiquidHandler
 from pylabrobot.legacy.liquid_handling.standard import (
   GripDirection,
   Pickup,
@@ -601,6 +602,38 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
     saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
     self.assertEqual(len(pix_calls), 0)
     self.assertEqual(len(saa_calls), 0)
+
+
+class RoMaAsArmTests(unittest.IsolatedAsyncioTestCase):
+  """A connected RoMa is the robotic arm `LiquidHandler` moves resources with."""
+
+  def _evo(self, roma_answers: str) -> EVOBackend:
+    evo = EVOBackend(diti_count=8)
+
+    async def send_command(module, command, params=None):
+      if command == "REE":
+        if module == EVOBackend.ROMA and roma_answers == "absent":
+          raise TecanError("Device not implemented", module, 5)
+        if module == EVOBackend.MCA:
+          raise TecanError("Device not implemented", module, 5)
+        return {"data": ["@@@@@"]}
+      return {"data": [8] if command == "RNT" else [2100]}
+
+    evo.send_command = send_command  # type: ignore[method-assign,assignment]
+    evo.io.setup = unittest.mock.AsyncMock()  # type: ignore[method-assign]
+    return evo
+
+  async def test_connected_roma_is_one_arm(self):
+    lh = LiquidHandler(backend=self._evo("present"), deck=EVO150Deck())
+    await lh.setup()
+    self.assertEqual(lh.backend.num_arms, 1)
+
+  async def test_without_roma_there_is_no_arm(self):
+    lh = LiquidHandler(backend=self._evo("absent"), deck=EVO150Deck())
+    await lh.setup()
+    self.assertEqual(lh.backend.num_arms, 0)
+    with self.assertRaisesRegex(RuntimeError, "No robotic arm"):
+      await lh.pick_up_resource(lh.deck.get_resource("wash_station"))
 
 
 class ParkPositionGeneralizationTests(unittest.IsolatedAsyncioTestCase):

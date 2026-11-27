@@ -289,6 +289,11 @@ class EVOBackend(TecanLiquidHandler):
     return self._roma_connected
 
   @property
+  def num_arms(self) -> int:
+    """The RoMa, when it is connected."""
+    return 1 if self._roma_connected else 0
+
+  @property
   def pnp_connected(self) -> bool:
     """Whether PnP arm is present on the robot."""
 
