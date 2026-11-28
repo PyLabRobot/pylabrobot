@@ -745,7 +745,8 @@ class Pump:
     the pump was off, also after a failed start, else only the chip and vacuum lines, so a pump
     already running for the clamp stays on. Each release is tried; the first failure is raised. If
     ``queue`` fails or is cancelled, the sequencer is aborted and every motor stopped first, as
-    ``Arm._play_queued_moves`` does, and a failed release is only logged.
+    ``Arm._play_queued_moves`` does, and a failed release is only logged. A v4's next pump start
+    then queues every valve closed, as its first one does.
 
     Args:
       arm: the arm whose motors are stopped on a failure.
@@ -789,6 +790,7 @@ class Pump:
         await self._start_pump(pump_on=plate_clamp is not None and await self.request_pump_on())
       await queue()
     except BaseException:
+      self._valves_closed = False  # the abort leaves the valves between two steps
       try:
         await self._driver._unchecked_fw_abort_sequencer()
       except Exception:
@@ -1467,6 +1469,7 @@ class Pump:
       await self._set_pressures(
         chip_pressure=liquid_class.chip_pressure, vacuum=liquid_class.vacuum
       )
+      self._primed_chip = None  # until every drop has played
       if pre_dispense_volume > 0:
         await self._pre_dispense(
           arm=arm,
@@ -1519,6 +1522,7 @@ class Pump:
       for _ in range(2):
         item = await arm._queue_moves(moves=to_idle)
         await self._driver._wait_for_queue_item(item=item, timeout=MOVE_TIMEOUT * len(to_idle))
+      self._primed_chip = chip_number
 
     await self._play_queued_operation(arm=arm, queue=queue, plate_clamp=plate_clamp)
     logger.info(

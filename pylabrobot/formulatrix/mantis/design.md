@@ -385,13 +385,15 @@ and empty delays (`LIQUID_CLASS_DELAYS`) and the safe state's hold. Both release
 whole pressure if they started the pump, else only the chip and vacuum lines, so a pump already
 running for the clamp stays on; a failure or cancellation first aborts the sequencer and stops every
 motor (M10), and the head stays where it stopped, maybe in the waste (`recover_from_fault` brings it
-back). Each setup's tare starts the pump's state over. The chip stays on the head. An operation
+back); a v4's next pump start queues every valve closed again. Each setup's tare starts the pump's
+state over. The chip stays on the head. An operation
 leaves the chip line pressurised, as a v4 does: it holds the chip's valves shut. `stop` then vents a
 v4's, after the bottle, as the tare does, and warns if a line still reads above `VENT_TOLERANCE`; a
 v4 does not, and a session would end with the line at about 12 psi. With a chip left on the head it
 is not vented, so the chip's valves stay held shut. `is_primed` is whether the chip on the head was
 primed since it was picked up: a prime clears it when it starts and sets it only when it completes;
-a recovery and a placement clear it.
+a dispense clears it once its pressures are set and sets it again when every drop has played; a
+recovery and a placement clear it.
 
 Choices made where the captures leave a choice:
 

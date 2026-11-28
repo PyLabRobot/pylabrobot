@@ -2289,6 +2289,18 @@ class DispenseTests(ArmTestCase):
     self.assert_stopped_and_released()
     sent = self.sent(self.link)
     self.assertEqual(sent[sent.index(HALT[-1]) :].count(RELEASE), 1)
+    # Drops may have played: the next dispense primes, its pump start queues the valves closed.
+    self.assertFalse(driver.pump.is_primed)
+    self.sent_before = len(self.link.written)
+    await driver.pump._start_pump()
+    self.assertEqual(self.sent_frames(link=self.link)[0], "65 40 31 10")
+
+  async def test_a_dispense_that_fails_before_its_drops_stays_primed(self):
+    driver = await self.set_up_wellplate(chip_type="low_volume_hi_fi")
+    driver.pump._set_pressures = mock.AsyncMock(side_effect=MantisPressureError("not settled"))
+    with self.assertRaises(MantisPressureError):
+      await driver.pump.dispense(resource=[self.wellplate.get_item("A1")], volume=1.0)
+    self.assertTrue(driver.pump.is_primed)
 
 
 if __name__ == "__main__":
