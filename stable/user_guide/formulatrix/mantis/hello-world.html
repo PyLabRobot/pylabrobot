@@ -1298,6 +1298,33 @@ On a v3, setup seats the arms against their stops, backs off relative to their l
 </div>
 </div>
 </div>
+<p><code class="docutils literal notranslate"><span class="pre">move_to_well(well=...)</span></code> moves as every captured dispense does before its drops: from idle, Z goes down to the well’s height at (15, 30), behind the wellplate’s back edge, then the arms across, with nothing guarding them below the safe height; from a well at that height, the arms and Z together to the next. The nozzle stands over the well’s centre 2.5 mm above the wellplate’s top; <code class="docutils literal notranslate"><span class="pre">offset</span></code> moves it, here 10 mm higher, but never below the top. From anywhere else the head parks first; <code class="docutils literal notranslate"><span class="pre">park()</span></code> takes it back to idle, rising first. The wellplate must sit in the plate holder without a lid.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pylabrobot.resources</span><span class="w"> </span><span class="kn">import</span> <span class="n">Coordinate</span>
+
+<span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"A1"</span><span class="p">,</span> <span class="s2">"A2"</span><span class="p">,</span> <span class="s2">"B2"</span><span class="p">):</span>
+  <span class="k">await</span> <span class="n">mantis</span><span class="o">.</span><span class="n">arm</span><span class="o">.</span><span class="n">move_to_well</span><span class="p">(</span>
+    <span class="n">well</span><span class="o">=</span><span class="n">wellplate</span><span class="o">.</span><span class="n">get_item</span><span class="p">(</span><span class="n">name</span><span class="p">),</span> <span class="n">offset</span><span class="o">=</span><span class="n">Coordinate</span><span class="p">(</span><span class="n">x</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">y</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">z</span><span class="o">=</span><span class="mf">10.0</span><span class="p">)</span>
+  <span class="p">)</span>
+<span class="k">await</span> <span class="n">mantis</span><span class="o">.</span><span class="n">arm</span><span class="o">.</span><span class="n">park</span><span class="p">()</span>
+</pre></div>
+</div>
+</div>
+</div>
+</section>
+<section id="dispensing-v4-and-v3">
+<h3>Dispensing (v4 and v3)<a class="headerlink" href="#dispensing-v4-and-v3" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">pump.dispense(resource=...,</span> <span class="pre">volume=...,</span> <span class="pre">chip=...)</span></code> dispenses into a wellplate’s wells, or a list of them, one volume for all or one per well, from the chip in slot <code class="docutils literal notranslate"><span class="pre">chip</span></code> (the chip on the head when None): a chip not primed since its pick-up is primed first with <code class="docutils literal notranslate"><span class="pre">prime_chip</span></code>. It locks the clamp, starts the pump, plays the chip’s pre-dispense at the waste, goes onto the first well as <code class="docutils literal notranslate"><span class="pre">move_to_well</span></code> does and well to well, each well’s small drops before its large ones; after the last well the arms go back to (15, 30) at the wells’ height, then Z rises there, before it releases the clamp and the pressure. It starts from idle or from where a prime leaves the head; elsewhere a v4 parks first and a v3 refuses. <code class="docutils literal notranslate"><span class="pre">minimum_small_diaphragm_pumps</span></code> gives each well that many small drops first; <code class="docutils literal notranslate"><span class="pre">precise=True</span></code> dispenses every well’s small drops first, then the large ones (a low volume Hi-Fi chip on a v4 only); <code class="docutils literal notranslate"><span class="pre">place_chip_after=True</span></code> places the chip back at the end. The cell below runs on both generations; on a v3, put the chip’s slot and the wellplate the unit holds.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">wells</span> <span class="o">=</span> <span class="p">[</span><span class="n">wellplate</span><span class="o">.</span><span class="n">get_item</span><span class="p">(</span><span class="n">name</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"A1"</span><span class="p">,</span> <span class="s2">"A2"</span><span class="p">,</span> <span class="s2">"A3"</span><span class="p">)]</span>
+<span class="k">await</span> <span class="n">mantis</span><span class="o">.</span><span class="n">pump</span><span class="o">.</span><span class="n">dispense</span><span class="p">(</span><span class="n">resource</span><span class="o">=</span><span class="n">wells</span><span class="p">,</span> <span class="n">volume</span><span class="o">=</span><span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.1</span><span class="p">],</span> <span class="n">chip</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="k">await</span> <span class="n">mantis</span><span class="o">.</span><span class="n">pump</span><span class="o">.</span><span class="n">dispense</span><span class="p">(</span><span class="n">resource</span><span class="o">=</span><span class="n">wellplate</span><span class="p">,</span> <span class="n">volume</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">chip</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">place_chip_after</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</div>
 <p>Release the plate. A pneumatic clamp turns off a pump it started; a pump already running before clamping stays on. Repeating a pneumatic lock or release leaves the requested state in place.</p>
 <div class="cell docutils container">
 <div class="cell_input docutils container">
@@ -1583,6 +1610,7 @@ On a v3, setup seats the arms against their stops, backs off relative to their l
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pressure">Pressure</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#plate-clamp">Plate clamp</a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#moving-over-a-wellplate-v4">Moving over a wellplate (v4)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#dispensing-v4-and-v3">Dispensing (v4 and v3)</a></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lc3-carousel">LC3 carousel</a></li>

@@ -1,0 +1,6 @@
+pylabrobot.formulatrix.mantis.driver.features.pump.Pump.dispense
+================================================================
+
+.. currentmodule:: pylabrobot.formulatrix.mantis.driver.features.pump
+
+.. automethod:: Pump.dispense
