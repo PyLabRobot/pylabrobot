@@ -3,8 +3,10 @@ import unittest.mock
 from unittest.mock import call
 
 from pylabrobot.legacy.liquid_handling.backends.tecan.EVO_backend import (
+  EVOArm,
   EVOBackend,
   LiHa,
+  Mca,
   RoMa,
 )
 from pylabrobot.legacy.liquid_handling.standard import (
@@ -502,3 +504,68 @@ class EVOTests(unittest.IsolatedAsyncioTestCase):
         call(module="C1", command="SFR", params=[2000, 600]),
       ]
     )
+
+
+class ParkPositionGeneralizationTests(unittest.IsolatedAsyncioTestCase):
+  """`_park_roma`/`_park_mca` derive their park X from the firmware-reported
+  axis range, so they hold across deck sizes with different rail travel.
+  """
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.evo = EVOBackend(diti_count=8)
+    self.mock_send = unittest.mock.AsyncMock()
+    self.evo.send_command = self.mock_send  # type: ignore[method-assign]
+    self.evo._num_channels = 8
+    self.evo.liha = LiHa(self.evo, EVOBackend.LIHA)
+    self.evo.roma = RoMa(self.evo, EVOBackend.ROMA)
+    self.evo.mca = Mca(self.evo, EVOBackend.MCA)
+    # _pos_cache is shared by all EVOArm instances, including other tests'.
+    EVOArm._pos_cache.clear()
+
+  def _mock_rpx(self, value: int) -> None:
+    async def send_command(module, command, params=None):
+      if command == "RPX":
+        return {"data": [value]}
+      return {"data": None}
+
+    self.mock_send.side_effect = send_command
+
+  async def test_park_roma_x_scales_with_firmware_range(self):
+    for simulated_range in (4000, 9866, 19000):
+      with self.subTest(simulated_range=simulated_range):
+        self._mock_rpx(simulated_range)
+        self.mock_send.reset_mock()
+        await self.evo._park_roma()
+
+        saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
+        self.assertEqual(len(saa_calls), 1)
+        park_x = saa_calls[0].kwargs["params"][1]
+        self.assertEqual(park_x, simulated_range - self.evo._roma_park_x_margin)
+
+  async def test_park_mca_x_scales_with_firmware_range(self):
+    for simulated_range in (4000, 9866, 19000):
+      with self.subTest(simulated_range=simulated_range):
+        self._mock_rpx(simulated_range)
+        self.mock_send.reset_mock()
+        await self.evo._park_mca()
+
+        paa_calls = [
+          c
+          for c in self.mock_send.call_args_list
+          if c.args == (EVOBackend.MCA,) and c.kwargs.get("command") == "PAA"
+        ]
+        # second PAA call is the parking move (first raises the Z-axis)
+        park_x = paa_calls[1].kwargs["params"][0]
+        self.assertEqual(park_x, simulated_range - self.evo._mca_park_x_margin)
+
+  async def test_roma_park_x_margin_is_configurable(self):
+    self._mock_rpx(9866)
+    evo = EVOBackend(diti_count=8, roma_park_x_margin=500)
+    evo.send_command = self.mock_send  # type: ignore[method-assign]
+    evo.roma = RoMa(evo, EVOBackend.ROMA)
+    await evo._park_roma()
+
+    saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
+    park_x = saa_calls[-1].kwargs["params"][1]
+    self.assertEqual(park_x, 9866 - 500)
