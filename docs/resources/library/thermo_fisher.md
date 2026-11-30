@@ -58,6 +58,19 @@ openings are represented by rectangular bounds. Height-volume calibration, stack
 and lid geometry are not defined. Verify the physical fit and calibrate liquid heights before
 using this starter definition in a liquid-handling workflow.
 
+## Tubes
+
+| Description | Image | PLR definition |
+|-------------|-------|----------------|
+| Low DNA Binding Snap Cap Microcentrifuge Tube, 1.5 mL<br>Polypropylene, graduated, V-bottom<br>[3404-DLB (standard)](https://www.thermofisher.com/order/catalog/product/3404-DLB) · [3401-DLB (Sustain Series)](https://www.thermofisher.com/order/catalog/product/3401-DLB) | ![Thermo Scientific 1.5 mL low DNA binding tube](img/thermo_fisher/thermo_TS_low_dna_binding_tube_1500uL_Vb.webp) | `thermo_TS_low_dna_binding_tube_1500uL_Vb` |
+
+The model uses the uncapped height of **39.6 mm** and the metric table's nominal
+body diameter of **10.4 mm**. The imperial table lists the diameter as 0.43 in
+(10.92 mm). For clearance, the outer rim spans **12.78 mm** (0.503 in × 25.4 mm/in),
+and the tube stands **41.1 mm** tall with the cap closed. Bottom thickness and
+liquid height–volume calibration are unknown. See page 4 of the
+{download}`Thermo Fisher specification sheet <../../../pylabrobot/resources/thermo_fisher/engineering_diagrams/thermo_TS_low_dna_binding_tube_1500uL_Vb.pdf>`.
+
 ## Troughs
 
 | Description               | Image              | PLR definition |
