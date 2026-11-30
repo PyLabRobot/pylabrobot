@@ -24,6 +24,7 @@ from pylabrobot.resources import (
   MP_3Pos_PCR,
 )
 from pylabrobot.resources.rotation import Rotation
+from pylabrobot.resources.tecan.tip_creators import TecanTip, TipType
 
 
 class EVOTests(unittest.IsolatedAsyncioTestCase):
@@ -502,3 +503,51 @@ class EVOTests(unittest.IsolatedAsyncioTestCase):
         call(module="C1", command="SFR", params=[2000, 600]),
       ]
     )
+
+
+class LiHaOffsetDirectionTests(unittest.TestCase):
+  """An op offset moves the channel the same way on the deck as it would move the resource."""
+
+  def setUp(self) -> None:
+    self.evo = EVOBackend(diti_count=8)
+    self.evo._num_channels = 8
+    self.evo._z_range = 2000
+    deck = EVO150Deck()
+    self.evo.set_deck(deck)
+    carrier = MP_3Pos_PCR(name="plate_carrier")
+    deck.assign_child_resource(carrier, rails=16)
+    carrier[0] = self.plate = DeepWell_96_Well(name="plate")
+    self.tip = TecanTip(
+      name="tip",
+      diameter=7.9,
+      has_filter=False,
+      size_z=-5.0,
+      maximal_volume=210.0,
+      tip_type=TipType.DITI,
+    )
+
+  def _position(self, offset: Coordinate):
+    op = SingleChannelAspiration(
+      resource=self.plate.get_item("A1"),
+      offset=offset,
+      tip=self.tip,
+      volume=10,
+      flow_rate=None,
+      liquid_height=None,
+      blow_out_air_volume=None,
+      mix=None,
+    )
+    xs, ys, _ = self.evo._liha_positions([op], [0])
+    return xs[0], ys[0]
+
+  def test_y_offset_towards_the_back_lowers_firmware_y(self):
+    _, y_plain = self._position(Coordinate.zero())
+    _, y_back = self._position(Coordinate(0, 10, 0))
+    assert y_plain is not None and y_back is not None
+    self.assertEqual(y_back, y_plain - 100)
+
+  def test_x_offset_to_the_right_raises_firmware_x(self):
+    x_plain, _ = self._position(Coordinate.zero())
+    x_right, _ = self._position(Coordinate(10, 0, 0))
+    assert x_plain is not None and x_right is not None
+    self.assertEqual(x_right, x_plain + 100)
