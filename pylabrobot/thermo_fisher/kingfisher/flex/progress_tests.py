@@ -11,6 +11,38 @@ from .test_helpers import bdz_bytes
 class ProgressTests(unittest.TestCase):
   """Keep protocol labels and motion evidence separate from inferred presentation."""
 
+  def test_segment_parameters_follow_mixing_speeds_loops_and_collection(self) -> None:
+    """Each matched motion keeps its own Flex preset and substep position."""
+    steps = STEPS.replace(
+      '<Shake duration="PT1S" speed="medium" />',
+      '<Shake duration="PT10S" speed="563b24fa-2eb7-4497-928b-5e91b740a01e" />'
+      '<Shake duration="PT5S" speed="2e7c9f99-d2c0-4baf-b04c-979e0ee3de00" />',
+    )
+    mix_commands = "MOH 640 200 0 1000 0\nMOH 640 20 0 500 0\n"
+    script = f'TXT 8 "Arbitrary_step_42"\n{mix_commands * 2}{COLLECT}\n{COLLECT}\n'
+    protocol = read_flex_bdz(bdz_bytes(script, steps=steps))
+    spans = [s for s in progress_spans(protocol, protocol.preflight()) if s.operation != "step"]
+    self.assertEqual([s.details["segment_index"] for s in spans], [1, 2, 3, 4, 5, 6])
+    mixes = [s for s in spans if s.operation == "mix"]
+    self.assertEqual([s.details["mixing_speed"] for s in mixes], ["medium", "slow"] * 2)
+    self.assertEqual([s.details["duration"] for s in mixes], [10, 5] * 2)
+    self.assertEqual([s.details["iteration"] for s in mixes], [1, 1, 2, 2])
+    self.assertEqual(
+      mixes[1].details["mixing_speed_preset"], "2e7c9f99-d2c0-4baf-b04c-979e0ee3de00"
+    )
+    collections = [s for s in spans if s.operation == "collect_beads"]
+    self.assertEqual([s.details["cycle_index"] for s in collections], [1, 2])
+    self.assertEqual([s.details["duration"] for s in collections], [5, 5])
+
+  def test_unknown_speed_presets_are_preserved_without_inventing_names(self) -> None:
+    """An unrecognized preset remains auditable and never borrows another speed's label."""
+    protocol = read_flex_bdz(
+      bdz_bytes(SCRIPT, steps=STEPS.replace('speed="medium"', 'speed="custom"'))
+    )
+    mixes = [s for s in progress_spans(protocol, protocol.preflight()) if s.operation == "mix"]
+    self.assertTrue(all(s.details["mixing_speed"] is None for s in mixes))
+    self.assertTrue(all(s.details["mixing_speed_preset"] == "custom" for s in mixes))
+
   def test_duplicate_names_keep_metadata_order(self) -> None:
     """Distinct steps may use identical names; their indices and loop phases remain distinct."""
     script = f'TXT 8 "Arbitrary_step_42"\n{MIX}\n{MIX}\n{COLLECT}\n{COLLECT}\n'
@@ -39,16 +71,18 @@ class ProgressTests(unittest.TestCase):
     )
     mix = next(s for s in spans if s.operation == "mix")
     self.assertEqual(mix.details["phase"], "unspecified")
+    self.assertIsNone(mix.details["mixing_speed"])
+    self.assertIsNone(mix.details["mixing_speed_preset"])
 
   def test_precollection_release_loops_and_postmix(self) -> None:
     """Actual motion segments identify release, repeated mixing and postmix independently."""
     steps = """<Mix name="Elution with spaces">
       <Precollect enabled="true" />
-      <ReleaseBeads enabled="true"><Duration>PT2S</Duration></ReleaseBeads>
+      <ReleaseBeads enabled="true"><Duration>PT2S</Duration><Speed>slow</Speed></ReleaseBeads>
       <Mixing><Shakes><Shake duration="PT1S" speed="medium" />
       <Shake duration="PT3S" speed="ffffffff-ffff-ffff-ffff-ffffffffffff" />
       </Shakes><LoopCount>2</LoopCount></Mixing>
-      <Postmix enabled="true"><Duration>PT4S</Duration></Postmix>
+      <Postmix enabled="true"><Duration>PT4S</Duration><Speed>fast</Speed></Postmix>
       <Plates><Plate id="plate" /></Plates></Mix>"""
     script = (
       'TXT 6 "Elution_with_spaces"\nMOM 460\nMOH 650 8\nMOH 627 100\n'
@@ -63,6 +97,12 @@ class ProgressTests(unittest.TestCase):
     )
     collection = next(s for s in spans if s.operation == "collect_beads")
     self.assertEqual(collection.details["phase"], "precollection")
+    self.assertEqual(collection.details["segment_index"], 1)
+    mixes = [s for s in spans if s.operation == "mix"]
+    self.assertEqual([s.details["segment_index"] for s in mixes], [2, 3, 4, 5])
+    self.assertEqual(
+      [s.details["mixing_speed"] for s in mixes], ["slow", "medium", "medium", "fast"]
+    )
     self.assertFalse(spans[0].details["unmapped_features"])
 
   def test_standalone_collection_and_release(self) -> None:

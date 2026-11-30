@@ -38,16 +38,29 @@ def _duration(text: str) -> Optional[int]:
   return int(ticks) if ticks == int(ticks) else None
 
 
-def _mix_phases(step: ET.Element, limit: int) -> list[tuple[str, int, Optional[int]]]:
+def _mixing_speed_name(preset: Optional[str]) -> Optional[str]:
+  """Name known Flex presets without borrowing another instrument's speed mapping."""
+  return {
+    "563b24fa-2eb7-4497-928b-5e91b740a01e": "medium",
+    "2e7c9f99-d2c0-4baf-b04c-979e0ee3de00": "slow",
+    "medium": "medium",
+    "slow": "slow",
+    "fast": "fast",
+  }.get(preset or "")
+
+
+def _mix_phases(
+  step: ET.Element, limit: int
+) -> list[tuple[str, int, Optional[int], Optional[str]]]:
   """Describe timed motion phases; pause presets are waits rather than mixing."""
-  phases: list[tuple[str, int, Optional[int]]] = []
+  phases: list[tuple[str, int, Optional[int], Optional[str]]] = []
 
   def add(element: Optional[ET.Element], phase: str) -> None:
     """Include a positive, explicitly enabled release or postmix duration."""
     if element is not None and element.get("enabled", "true") == "true":
       ticks = _duration(element.findtext("Duration", ""))
       if ticks:
-        phases.append((phase, ticks, None))
+        phases.append((phase, ticks, None, element.findtext("Speed")))
 
   if step.tag == "ReleaseBeads":
     add(step, "release")
@@ -61,11 +74,11 @@ def _mix_phases(step: ET.Element, limit: int) -> list[tuple[str, int, Optional[i
     for shake in step.findall("Mixing/Shakes/Shake"):
       ticks = _duration(shake.get("duration", ""))
       if ticks and shake.get("speed") != "ffffffff-ffff-ffff-ffff-ffffffffffff":
-        shakes.append(ticks)
+        shakes.append((ticks, shake.get("speed")))
     if len(phases) + len(shakes) * int(count) > limit:
       return []
     for iteration in range(1, int(count) + 1):
-      phases.extend(("mixing", ticks, iteration) for ticks in shakes)
+      phases.extend(("mixing", ticks, iteration, speed) for ticks, speed in shakes)
     add(step.find("Postmix"), "postmix")
   return phases
 
@@ -80,7 +93,7 @@ def _substeps(
   matched = [int(c.text.split()[4]) for c in timed] == [p[1] for p in phases]
   unmapped = [] if matched else ["mix_phases"]
   for index, command in enumerate(timed):
-    phase, _, iteration = phases[index] if matched else ("unspecified", 0, None)
+    phase, _, iteration, speed = phases[index] if matched else ("unspecified", 0, None, None)
     spans.append(
       ProgressSpan(
         "mix",
@@ -91,8 +104,9 @@ def _substeps(
           **details,
           "phase": phase,
           "iteration": iteration,
-          "segment_index": index + 1,
           "duration": int(command.text.split()[4]) / 100,
+          "mixing_speed": _mixing_speed_name(speed),
+          "mixing_speed_preset": speed,
         },
       )
     )
@@ -151,6 +165,10 @@ def _substeps(
     else:
       unmapped.append("precollection")
   details["unmapped_features"] = unmapped
+  # Number all recognized substeps in execution order, including collection phases.
+  spans.sort(key=lambda span: span.first_line)
+  for index, span in enumerate(spans, 1):
+    span.details["segment_index"] = index
   return spans
 
 

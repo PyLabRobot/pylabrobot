@@ -118,9 +118,14 @@ class FlexEventTests(HIDTestCase):
     self.assertEqual(self.named("setup.completed")[0].data["serial_number"], "fixture")
     mixes = self.named("mix.started")
     self.assertEqual([e.data["iteration"] for e in mixes], [1, 2])
+    self.assertEqual([e.data["mixing_speed"] for e in mixes], ["medium", "medium"])
+    self.assertEqual([e.data["segment_index"] for e in mixes], [1, 2])
     self.assertEqual(mixes[0].data["step_name"], "Arbitrary step 42")
     self.assertEqual(mixes[0].data["resources"][0]["name"], "fixture_plate")
     self.assertEqual([e.data["cycle_index"] for e in self.named("collect_beads.completed")], [1, 2])
+    self.assertEqual(
+      [e.data["segment_index"] for e in self.named("collect_beads.completed")], [3, 4]
+    )
     self.assertIsNone(self.named("load.started")[0].data["plate_location"])
     loaded = self.named("load.completed")[0]
     self.assertEqual(loaded.data["plate_location"]["name"], "flex_left_tray_1")
