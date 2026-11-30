@@ -15,7 +15,7 @@ import unittest
 from typing import Dict, List, Mapping, Optional, Tuple, Union
 from unittest import mock
 
-from pylabrobot.formulatrix.mantis.device import RECORDING_MANTIS_V4
+from pylabrobot.formulatrix.mantis.device import RECORDING_MANTIS_V4, Mantis
 from pylabrobot.formulatrix.mantis.driver import master as master_module
 from pylabrobot.formulatrix.mantis.driver.arm_kinematics import (
   MantisArmCoordinate,
@@ -33,6 +33,7 @@ from pylabrobot.formulatrix.mantis.driver.errors import (
 )
 from pylabrobot.formulatrix.mantis.driver.features import arm as arm_module
 from pylabrobot.formulatrix.mantis.driver.features.arm import (
+  PITCH_HEIGHT,
   POST_HOMING_POSITION,
   Arm,
   MantisArmConfiguration,
@@ -72,9 +73,10 @@ from pylabrobot.formulatrix.mantis.driver.oem_config_tests import (
 from pylabrobot.formulatrix.mantis.driver.v3_arm_configuration import V3ArmConfiguration
 from pylabrobot.formulatrix.mantis.resource_model import (
   PLATE_HOLDER_LOCATION,
+  PLATE_HOLDER_SIZE_X,
   PLATE_HOLDER_SIZE_Y,
 )
-from pylabrobot.resources import Coordinate
+from pylabrobot.resources import Coordinate, Lid, Plate, ResourceHolder, Well
 
 with open(RECORDING_MANTIS_V4, encoding="utf-8") as f:
   RECORDING = json.load(f)
@@ -634,7 +636,7 @@ class StopTests(ArmTestCase):
     link = self.close_link()
     driver = await self.set_up_arm(link=link)
     driver.arm._initialized = True
-    driver.arm._attached_chip = 1
+    driver.arm._current_chip = 1
     driver._next_item = 14  # numbered as in the recorded close
     with self.assertRaisesRegex(MantisMotionError, "a chip is still on the head"):
       await driver.stop()
@@ -1813,13 +1815,13 @@ class RouteDiscoveryTests(ArmTestCase):
 # words are the captured cold start's, in its order, one per read of each phase.
 CAPTURED_STATUS_RUNS = {
   0: [
-    ("0000", 1),
+    ("0000", 3),
     ("0100", 2),
     ("0001", 1),
     ("0100", 2),
     ("0001", 1),
     ("0100", 2),
-    ("0000", 2),
+    ("0000", 4),
     ("0100", 2),
     ("0001", 1),
     ("0100", 2),
@@ -1837,13 +1839,13 @@ CAPTURED_STATUS_RUNS = {
     ("0400", 2),
   ],
   1: [
-    ("0000", 1),
+    ("0000", 3),
     ("0100", 2),
     ("0000", 1),
     ("0100", 2),
     ("0000", 1),
     ("0100", 2),
-    ("0000", 2),
+    ("0000", 4),
     ("0100", 2),
     ("0000", 1),
     ("0100", 2),
@@ -1860,7 +1862,7 @@ CAPTURED_STATUS_RUNS = {
     ("0500", 2),
     ("0400", 2),
   ],
-  2: [("0000", 8), ("0400", 13), ("0500", 1), ("0400", 12)],
+  2: [("0000", 10), ("0400", 15), ("0500", 1), ("0400", 12)],
 }
 # board, command, request payload, reply payload; "-" is an empty payload. Each following-error
 # configuration read (command 82) answers as captured: enabled, at most 4.0. Last, the captured
@@ -2127,22 +2129,28 @@ class V3ArmTests(DriverTestCase):
       else:
         self.assertEqual((sent_command, payload), (expected_command, request))
     self.assertFalse(driver.arm.is_initialized)
-    # Each Z home follows a following-error check of every motor, as captured.
-    homes = [
+    # Each seat checks every motor twice after clearing the arms' faults, and each Z home once
+    # before its search, as captured.
+    checks = [
       (command, payload[:2].hex())
       for _, board, command, payload in (parse_frame(frame=frame) for frame in link.written)
-      if board == 0 and command in (82, 21)
+      if board == 0 and command in (17, 82, 20, 21)
     ]
-    precheck = [(82, "0000"), (82, "0100"), (82, "0200")]
-    self.assertEqual(
-      homes,
-      precheck
-      + [(21, "0200")]  # Z first, before the arms move
-      + precheck
-      + [(21, "0200")]
-      + precheck
-      + [(21, "0200"), (21, "0100"), (21, "0000")],
-    )
+    precheck = [(82, "0000"), (20, "0000"), (82, "0100"), (20, "0100"), (82, "0200"), (20, "0200")]
+    seat = [(17, "0000"), (17, "0100")] + precheck * 2
+    z_home = precheck + [(17, "0200"), (21, "0200")]
+    seat_starts = [
+      index for index in range(len(checks)) if checks[index : index + len(seat)] == seat
+    ]
+    z_home_starts = [
+      index for index in range(len(checks)) if checks[index : index + len(z_home)] == z_home
+    ]
+    self.assertEqual(len(seat_starts), 2)
+    self.assertEqual(len(z_home_starts), 3)
+    self.assertLess(z_home_starts[0], seat_starts[0])  # Z first, before the arms move
+    self.assertLess(seat_starts[0], z_home_starts[1])
+    self.assertLess(z_home_starts[1], seat_starts[1])
+    self.assertLess(seat_starts[1], z_home_starts[2])
 
   async def test_an_arm_fault_before_the_bring_up_is_logged_before_it_is_cleared(self):
     """The opening read finds motor 0 slipped, a status word captured after a seat."""
@@ -2167,6 +2175,15 @@ class V3ArmTests(DriverTestCase):
     self.assertNotIn(
       22, [command for _, _, command, _ in map(lambda f: parse_frame(frame=f), link.written[sent:])]
     )
+
+  async def test_a_stop_refused_for_a_chip_on_the_head_leaves_the_arm_brought_up(self):
+    driver, _ = await self.set_up_arm()
+    self.assertTrue(driver.arm.is_initialized)
+    driver.arm._current_chip = 1
+    self.addCleanup(setattr, driver.arm, "_current_chip", None)
+    with self.assertRaisesRegex(MantisMotionError, "a chip is still on the head"):
+      await driver.stop()
+    self.assertTrue(driver.arm.is_initialized)  # so the chip can be placed back
 
   async def test_missing_calibration_refuses_motion_and_pose(self):
     """Discovery remains usable without another unit's calibration being substituted."""
@@ -2315,7 +2332,187 @@ class V3ArmTests(DriverTestCase):
     with open(saved, encoding="utf-8") as file:
       self.assertEqual(json.load(file)["arm"], SYNTHETIC_V3_ARM_BLOCK)
 
+  def declare_chip_slots(self, *, path: Optional[List[List[Optional[float]]]] = None) -> None:
+    """Declare chip slot 1's path (``CHIP_SLOT_1_PATH`` when None) and the stage beside the v3 arm
+    block."""
+    with open(self.path, "w", encoding="utf-8") as file:
+      json.dump(
+        {
+          "arm": SYNTHETIC_V3_ARM_BLOCK,
+          "approach_paths": {"chip_slot_1": CHIP_SLOT_1_PATH if path is None else path},
+          "stage": SYNTHETIC_STAGE_BLOCK,
+          "rfid": RECORDING["rfid"],
+        },
+        file,
+      )
 
+  async def set_up_chip_slots(
+    self, *, parked: bool = True, path: Optional[List[List[Optional[float]]]] = None
+  ):
+    """Bring the v3 arm up with chip slot 1 (``declare_chip_slots``), the sequencer's queue taken
+    as played at once."""
+    self.declare_chip_slots(path=path)
+    driver, link = await self.set_up_arm()
+    # A v3 answers the antenna switch empty, as a v4 does; the v3 bring-up capture has none.
+    link.answers[CHIP_SLOT_1_TAG_READ] = [b""]
+    link.reader.tags = {0: LOW_VOLUME_HI_FI_TAG_REPLY}  # slot 1's antenna
+    self.link = link
+    self.sent_before = len(link.written)
+    arm = driver.arm
+    queued: List[List[Tuple[float, float, float]]] = []
+
+    async def queue_move_item(*, targets):
+      queued.append(targets)
+      return len(queued)
+
+    driver._queue_move_item = queue_move_item  # type: ignore[method-assign]
+    driver._unchecked_fw_clear_sequencer = mock.AsyncMock()  # type: ignore[method-assign]
+    driver._unchecked_fw_start_sequencer = mock.AsyncMock()  # type: ignore[method-assign]
+    driver._wait_for_queue_item = mock.AsyncMock()  # type: ignore[method-assign]
+    arm.request_is_parked = mock.AsyncMock(return_value=parked)  # type: ignore[method-assign]
+    arm._report_pose = mock.AsyncMock()  # type: ignore[method-assign]
+    return driver, queued
+
+  def tag_reads(self) -> int:
+    """How often chip slot 1's tag was read since ``sent_before``."""
+    written = self.link.written[self.sent_before :]
+    return [parse_frame(frame=frame)[1:] for frame in written].count(CHIP_SLOT_1_TAG_READ)
+
+  async def test_a_declared_v3_gets_its_chip_slot_paths_and_stage(self):
+    """A v3's arm takes the approach paths and the stage as a v4's does; it has no zones."""
+    self.declare_chip_slots()
+    driver, _ = await self.make_arm()
+    configuration = driver.arm.configuration
+    self.assertEqual(sorted(configuration.approach_paths or {}), ["chip_slot_1"])
+    self.assertEqual(len(configuration.approach_paths["chip_slot_1"]), len(CHIP_SLOT_1_PATH))
+    self.assertEqual(configuration.stage_origin, (-50.0, 40.0, 51.0))
+    self.assertIsNone(configuration.zone_rectangles)
+
+  async def test_a_v3_picks_up_and_places_a_chip_as_captured(self):
+    """The captured v3's slot path, declared as slot 1: every queued move as it sent them, the
+    chip changer route at Z's flag, the waits at the attach line and before idle."""
+    driver, queued = await self.set_up_chip_slots(path=V3_CHIP_SLOT_PATH)
+    for action, captured, waits in (
+      ("pick_up_chip", CAPTURED_V3_CHIP_SLOT_PICK_UP, (10, 18, 20)),
+      ("place_chip", CAPTURED_V3_CHIP_SLOT_PLACE, (10, 18, 20)),
+    ):
+      with self.subTest(action=action):
+        queued.clear()
+        driver._wait_for_queue_item.reset_mock()
+        self.sent_before = len(self.link.written)
+        if action == "pick_up_chip":
+          await driver.arm.pick_up_chip(chip_number=1)
+          self.assertEqual(driver.arm.current_chip, 1)
+        else:
+          self.link.reader.tags = {}  # the chip is on the head
+          await driver.arm.place_chip(chip_number=1)
+          self.assertIsNone(driver.arm.current_chip)
+        self.assertEqual(self.tag_reads(), 1)
+        expected = parse_captured_moves(captured=captured)
+        self.assertEqual(len(queued), len(expected))
+        for index, (targets, move) in enumerate(zip(queued, expected)):
+          for motor in range(3):
+            self.assertEqual(targets[motor][1] != 0, motor in move, (index, motor))
+            if motor in move:
+              self.assertAlmostEqual(targets[motor][0], move[motor], places=9)
+        waited = [call.kwargs["item"] - 1 for call in driver._wait_for_queue_item.await_args_list]
+        self.assertEqual(tuple(waited), waits)
+
+  async def test_a_v3_not_parked_refuses_a_chip_slot_before_moving(self):
+    """A pick-up away from idle would park first, which no v3 has run; the other moves still
+    refuse."""
+    driver, queued = await self.set_up_chip_slots(parked=False)
+    with self.assertRaisesRegex(NotImplementedError, "a chip only from idle"):
+      await driver.arm.pick_up_chip(chip_number=1)
+    self.assertEqual(queued, [])
+    self.assertEqual(self.tag_reads(), 0)
+    self.assertIsNone(driver.arm.current_chip)
+    driver.arm._current_chip = 1
+    with self.assertRaisesRegex(NotImplementedError, "a chip only from idle"):
+      await driver.arm.place_chip(chip_number=1)
+    self.assertEqual(queued, [])
+    self.assertEqual(self.tag_reads(), 0)
+    with self.assertRaisesRegex(NotImplementedError, "only in its bring-up"):
+      await driver.arm.move_to_z_position(z=1.0)
+
+  async def test_a_v3_places_its_chip_from_where_its_prime_left_the_head(self):
+    """A v3 placed its chip back from the end of its prime's way out (260528_primeall), the head
+    at (15, 30) at Z's flag: the whole route queued from there, as from idle."""
+    driver, queued = await self.set_up_chip_slots(parked=False)
+    targets = driver.arm._get_arm_targets(location=arm_module.V3_CHIP_CHANGER_ROUTE[-1])
+    for motor in (0, 1):  # the position read's first field, the demand position, there
+      reply = self.link.answers[(0, 27, struct.pack("<h", motor))][-1]
+      self.link.answers[(0, 27, struct.pack("<h", motor))] = [
+        struct.pack("<d", targets[motor]) + reply[8:]
+      ]
+    driver.arm._current_chip = 1
+    self.link.reader.tags = {}  # the chip is on the head
+    await driver.arm.place_chip(chip_number=1)
+    route_length = 2 * (2 + len(arm_module.CHIP_CHANGER_ROUTE)) + len(CHIP_SLOT_1_PATH)
+    self.assertEqual(len(queued), route_length)
+    self.assertIsNone(driver.arm.current_chip)
+
+
+# A v3 unit's path through its chip slot 3, in the arm frame, as its chip changer routes give it.
+V3_CHIP_SLOT_PATH: List[List[Optional[float]]] = [
+  [-44.967, 67.275, 0.0],
+  [-55.254, 77.627, -1.5],
+  [-67.254, 78.627, -1.5],
+  [-67.254, 78.627, 14.195],
+  [-67.254, 78.627, 14.195],
+  [-67.148, 76.005, 14.112],
+  [-67.148, 76.005, None],
+  [-67.148, 76.005, 0.0],
+  [-55.148, 75.005, -1.5],
+]
+# The moves a Mantis v3 with offsets 0 was sent to pick up that slot's chip and place it back:
+# each motor's target in device units, "-" held; around the path (15, 30) at Z's flag.
+CAPTURED_V3_CHIP_SLOT_PICK_UP = """
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-7.730986407348565,45.49343096048299,0.0
+-3.057174649272799,51.28694405209028,-59.055118110236215
+-2.6575877415134466,57.69848291732877,-59.055118110236215
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-3.985076962725569,57.361895824533306,555.5905511811023
+-3.985076962725569,57.361895824533306,-
+-3.985076962725569,57.361895824533306,0.0
+-4.400341882977199,51.01823148105031,-59.055118110236215
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+""".split()
+CAPTURED_V3_CHIP_SLOT_PLACE = """
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-4.400341882977199,51.01823148105031,-59.055118110236215
+-3.985076962725569,57.361895824533306,0.0
+-3.985076962725569,57.361895824533306,-
+-3.985076962725569,57.361895824533306,555.5905511811023
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-2.6575877415134466,57.69848291732877,558.8582677165355
+-2.6575877415134466,57.69848291732877,-59.055118110236215
+-3.057174649272799,51.28694405209028,-59.055118110236215
+-7.730986407348565,45.49343096048299,0.0
+-,-,-
+-0.6092570076955263,-0.6092570076955263,-
+-,-,0.0
+-0.6092570076955263,-0.6092570076955263,0.0
+-,-,0.0
+4.3180815265170873e-05,4.3180815265170873e-05,0.0
+""".split()
 # A unit's path through chip slot 1, in the arm frame, as its chip changer routes give it.
 CHIP_SLOT_1_PATH: List[List[Optional[float]]] = [
   [70.394, 63.965, -1.57],
@@ -2553,7 +2750,7 @@ class ChipSlotTests(ArmTestCase):
   async def test_a_pick_up_and_a_placement_queue_the_recorded_moves(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
-    await driver.arm.pick_up_chip(slot=1)
+    await driver.arm.pick_up_chip(chip_number=1)
     self.assertEqual(self.sent(link)[0], CHIP_SLOT_1_TAG_READ)
     self.assertEqual(self.sent(link).count(CHIP_SLOT_1_TAG_READ), 1)
     self.assert_captured(
@@ -2562,12 +2759,12 @@ class ChipSlotTests(ArmTestCase):
       captured=CAPTURED_CHIP_SLOT_1_PICK_UP,
       waits=CAPTURED_CHIP_SLOT_WAITS["pick_up"],
     )
-    self.assertEqual(driver.arm.attached_chip, 1)
+    self.assertEqual(driver.arm.current_chip, 1)
     self.sent_before = len(link.written)
     driver._next_item = 1
     driver._wait_for_queue_item.reset_mock()
     link.reader.tags = {}  # the chip is on the head
-    await driver.arm.place_chip(slot=1)
+    await driver.arm.place_chip(chip_number=1)
     self.assertEqual(self.sent(link)[0], CHIP_SLOT_1_TAG_READ)
     self.assertEqual(self.sent(link).count(CHIP_SLOT_1_TAG_READ), 1)
     self.assert_captured(
@@ -2576,92 +2773,183 @@ class ChipSlotTests(ArmTestCase):
       captured=CAPTURED_CHIP_SLOT_1_PLACE,
       waits=CAPTURED_CHIP_SLOT_WAITS["place"],
     )
-    self.assertIsNone(driver.arm.attached_chip)
+    self.assertIsNone(driver.arm.current_chip)
 
   async def test_the_led_bar_shows_cyan_for_a_pick_up_and_violet_for_a_placement(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
-    await driver.arm.pick_up_chip(slot=1)
+    await driver.arm.pick_up_chip(chip_number=1)
     link.reader.tags = {}  # the chip is on the head
-    await driver.arm.return_chip()
+    await driver.arm.place_chip(chip_number=1)
     written = link.written[self.sent_before :]
     self.assertEqual(bar_states(written=written), [CYAN, "idle", VIOLET, "idle"])
 
-  async def test_return_chip_without_a_chip_and_a_second_pick_up_are_refused(self):
+  async def test_a_pick_up_from_another_slot_places_the_chip_on_the_head_back_first(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
-    with self.assertRaisesRegex(MantisMotionError, "no chip is on the head"):
-      await driver.arm.return_chip()
-    await driver.arm.pick_up_chip(slot=1)
-    with self.assertRaisesRegex(MantisMotionError, "the chip from slot 1 is on the head"):
-      await driver.arm.pick_up_chip(slot=1)
+    assert driver.arm.configuration.approach_paths is not None
+    assert driver.rfid is not None and driver.rfid.slot_to_antenna is not None
+    paths = driver.arm.configuration.approach_paths
+    paths["chip_slot_2"] = paths["chip_slot_1"]
+    await driver.arm.pick_up_chip(chip_number=1)
+    link.reader.tags = {}  # slot 1's chip on the head, slot 2 empty: nothing is placed back
+    self.sent_before = len(link.written)
+    with self.assertRaisesRegex(MantisMotionError, "chip slot 2 holds no chip"):
+      await driver.arm.pick_up_chip(chip_number=2)
+    self.assertNotIn(68, [command for _, command, _ in self.sent(link)])
+    self.assertEqual(driver.arm.current_chip, 1)
+    link.reader.tags = {driver.rfid.slot_to_antenna[2]: LOW_VOLUME_HI_FI_TAG_REPLY}
+    self.sent_before = len(link.written)
+    await driver.arm.pick_up_chip(chip_number=2)
+    written = link.written[self.sent_before :]
+    self.assertEqual(bar_states(written=written), [VIOLET, "idle", CYAN, "idle"])
+    self.assertEqual(driver.arm.current_chip, 2)
+
+  async def test_a_chip_type_without_a_definition_is_picked_up_without_a_chip_resource(self):
+    link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    driver = await self.set_up_chip_slots(link=link)
+    with mock.patch.dict(arm_module.MANTIS_CHIP_FACTORIES, clear=True):
+      await driver.arm.pick_up_chip(chip_number=1)
+    self.assertEqual(driver.arm.current_chip, 1)
+    self.assertIsNone(driver.arm.attached_chip)
+
+  async def test_a_placement_without_a_chip_and_a_second_pick_up_send_nothing(self):
+    link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    driver = await self.set_up_chip_slots(link=link)
+    with self.assertLogs(arm_module.logger, level="WARNING"):
+      await driver.arm.place_chip(chip_number=1)
+    with self.assertRaisesRegex(NotImplementedError, "recovers the liquid"):
+      await driver.arm.place_chip(chip_number=1, recover_liquid=True)
+    self.assertEqual(self.sent(link), [])
+    await driver.arm.pick_up_chip(chip_number=1)
+    self.sent_before = len(link.written)
+    await driver.arm.pick_up_chip(chip_number=1)
+    self.assertEqual(self.sent(link), [])
+    self.assertEqual(driver.arm.current_chip, 1)
 
   async def test_after_a_refused_stop_the_chip_returns_then_stop_runs(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
-    await driver.arm.pick_up_chip(slot=1)
+    await driver.arm.pick_up_chip(chip_number=1)
     link.reader.tags = {}  # the chip is on the head
     with self.assertRaisesRegex(MantisMotionError, "a chip is still on the head"):
       await driver.stop()
     driver._next_item = 1
     driver._wait_for_queue_item.reset_mock()
     self.sent_before = len(link.written)
-    await driver.arm.return_chip()
+    await driver.arm.place_chip(chip_number=1)
     self.assert_captured(
       link=link,
       driver=driver,
       captured=CAPTURED_CHIP_SLOT_1_PLACE,
       waits=CAPTURED_CHIP_SLOT_WAITS["place"],
     )
-    self.assertIsNone(driver.arm.attached_chip)
+    self.assertIsNone(driver.arm.current_chip)
+
+  async def test_a_pick_up_failing_after_the_attach_line_leaves_the_chip_on_the_head(self):
+    # The pick-up's first wait is at the attach line; the wait after it fails.
+    attach_line = CAPTURED_CHIP_SLOT_WAITS["pick_up"][0]
+    for with_model_updates, played in ((False, 1), (True, attach_line + 1)):
+      with self.subTest(with_model_updates=with_model_updates):
+        link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+        driver = await self.set_up_chip_slots(link=link)
+        driver._wait_for_queue_item.side_effect = [None] * played + [MantisTimeoutError("late")]
+        with self.assertRaises(MantisTimeoutError):
+          await driver.arm.pick_up_chip(chip_number=1, with_model_updates=with_model_updates)
+        self.assertEqual(driver.arm.current_chip, 1)
+        self.sent_before = len(link.written)
+        with self.assertRaisesRegex(MantisMotionError, "a chip is still on the head"):
+          await driver.stop()
+        sent = self.sent(link)
+        self.assertEqual(sent[:4], HALT)
+        self.assertEqual([frame for frame in sent if frame[1] in (22, 68)], [])  # Z not lowered
+
+  async def test_a_pick_up_failing_before_the_attach_line_leaves_no_chip_on_the_head(self):
+    attach_line = CAPTURED_CHIP_SLOT_WAITS["pick_up"][0]
+    for with_model_updates, played in ((False, 0), (True, attach_line)):
+      with self.subTest(with_model_updates=with_model_updates):
+        link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+        driver = await self.set_up_chip_slots(link=link)
+        driver._wait_for_queue_item.side_effect = [None] * played + [MantisTimeoutError("late")]
+        with self.assertRaises(MantisTimeoutError):
+          await driver.arm.pick_up_chip(chip_number=1, with_model_updates=with_model_updates)
+        self.assertIsNone(driver.arm.current_chip)
+
+  async def test_a_placement_failing_after_the_attach_line_leaves_no_chip_on_the_head(self):
+    link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    driver = await self.set_up_chip_slots(link=link)
+    await driver.arm.pick_up_chip(chip_number=1)
+    link.reader.tags = {}  # the chip is on the head
+    driver._wait_for_queue_item.side_effect = [None, MantisTimeoutError("late")]
+    with self.assertRaises(MantisTimeoutError):
+      await driver.arm.place_chip(chip_number=1)
+    self.assertIsNone(driver.arm.current_chip)
+
+  async def test_the_chip_observer_is_told_once_the_attach_line_has_played(self):
+    link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    driver = await self.set_up_chip_slots(link=link)
+    driver.arm._chip_observer = observer = mock.Mock()
+    # The first wait is at the attach line: failing there tells nothing, after it the chip's move.
+    for played in (0, 1):
+      driver._wait_for_queue_item.side_effect = [None] * played + [MantisTimeoutError("late")]
+      with self.assertRaises(MantisTimeoutError):
+        await driver.arm.pick_up_chip(chip_number=1)
+    self.assertEqual(observer.call_args_list, [mock.call(slot=1, on_head=True)])
+    link.reader.tags = {}  # the chip is on the head
+    driver._wait_for_queue_item.side_effect = [None, MantisTimeoutError("late")]
+    with self.assertRaises(MantisTimeoutError):
+      await driver.arm.place_chip(chip_number=1)
+    self.assertEqual(
+      observer.call_args_list, [mock.call(slot=1, on_head=True), mock.call(slot=1, on_head=False)]
+    )
 
   async def test_a_placement_into_another_slot_is_refused_and_nothing_moves(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
-    await driver.arm.pick_up_chip(slot=1)
+    await driver.arm.pick_up_chip(chip_number=1)
     self.sent_before = len(link.written)
     with self.assertRaisesRegex(MantisMotionError, "from slot 1, not 2"):
-      await driver.arm.place_chip(slot=2)
+      await driver.arm.place_chip(chip_number=2)
     self.assertEqual(self.sent(link), [])
-    self.assertEqual(driver.arm.attached_chip, 1)
+    self.assertEqual(driver.arm.current_chip, 1)
 
   async def test_without_a_slot_path_nothing_moves(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
     with self.assertRaisesRegex(MantisConfigurationError, "no path into chip slot 2"):
-      await driver.arm.pick_up_chip(slot=2)
+      await driver.arm.pick_up_chip(chip_number=2)
     self.assertEqual(self.sent(link), [])
-    self.assertIsNone(driver.arm.attached_chip)
+    self.assertIsNone(driver.arm.current_chip)
 
   async def test_a_pick_up_from_an_empty_slot_is_refused_after_the_tag_read(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
     link.reader.tags = {}
     with self.assertRaisesRegex(MantisMotionError, "chip slot 1 holds no chip by its tag"):
-      await driver.arm.pick_up_chip(slot=1)
+      await driver.arm.pick_up_chip(chip_number=1)
     self.assertEqual(self.sent(link), [CHIP_SLOT_1_TAG_READ])
-    self.assertIsNone(driver.arm.attached_chip)
+    self.assertIsNone(driver.arm.current_chip)
 
   async def test_a_placement_into_a_slot_that_holds_a_chip_is_refused_after_the_tag_read(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
-    await driver.arm.pick_up_chip(slot=1)
+    await driver.arm.pick_up_chip(chip_number=1)
     self.sent_before = len(link.written)
     with self.assertRaisesRegex(
       MantisMotionError, "chip slot 1 already holds a low_volume_hi_fi chip by its tag"
     ):
-      await driver.arm.place_chip(slot=1)
+      await driver.arm.place_chip(chip_number=1)
     self.assertEqual(self.sent(link), [CHIP_SLOT_1_TAG_READ])
-    self.assertEqual(driver.arm.attached_chip, 1)
+    self.assertEqual(driver.arm.current_chip, 1)
 
   async def test_without_an_rfid_reader_nothing_is_sent(self):
     link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_chip_slots(link=link)
     driver.rfid = None
     with self.assertRaisesRegex(MantisConfigurationError, "no RFID reader answered at setup"):
-      await driver.arm.pick_up_chip(slot=1)
+      await driver.arm.pick_up_chip(chip_number=1)
     self.assertEqual(self.sent(link), [])
-    self.assertIsNone(driver.arm.attached_chip)
+    self.assertIsNone(driver.arm.current_chip)
 
   async def test_a_head_stopped_inside_a_slot_is_on_its_path(self):
     # Below the safe height, inside the slot; at it, before and after, in the open.
@@ -2678,6 +2966,145 @@ class ChipSlotTests(ArmTestCase):
         self.assertEqual(place is not None, z > 0)
         if place is not None:
           self.assertEqual(place[0], "chip_slot_1")
+
+
+# A Mantis v4's stage block, as its unit's StageTuning and Device configs give it.
+UNIT_STAGE_BLOCK = {
+  "origin": [-48.818, 40.153, 50.986],
+  "transformation_matrix": [
+    [1.0013871616678054, 0.0010116594650536603, -0.08239099100919134],
+    [-0.0038610249656808, 0.9995449422400997, 0.09063785228667598],
+    [-1.7453568158535004e-05, -2.7554790473336907e-05, 1.0044308229632322],
+  ],
+  "offset_x": [0.0, -0.002, -0.001],
+  "offset_y": [0.001, 0.0, -0.002],
+  "arm_type_rotation_degree": 0.0,
+  "arm_type_translation": [0.0, 0.0, 0.0],
+  "reference_height": 9.665,
+}
+# The wellplate its dispenses used, from its unit's wellplate definition: the height, mm, the well
+# diameter, mm, and each column's x and each row's y, mm from the holder's back-left corner.
+UNIT_WELLPLATE_SIZE_Z = 23.481
+UNIT_WELL_SIZE = 7.0
+UNIT_WELLPLATE_X = [14.160, 23.206, 32.251, 41.297, 50.343, 59.389]
+UNIT_WELLPLATE_X += [68.434, 77.480, 86.526, 95.571, 104.617, 113.663]
+UNIT_WELLPLATE_Y = [11.734, 20.783, 29.832, 38.881, 47.930, 56.979, 66.027, 75.076]
+# A second definition of that wellplate on the unit, which later dispenses used: its wells' height
+# 0.252 mm more (26.233 against 25.981, each its height and PITCH_HEIGHT).
+UNIT_SECOND_WELLPLATE_SIZE_Z = 23.733
+# Where its moves left the nozzle over a well, by well: each motor's target, device units.
+CAPTURED_WELL_TARGETS = {
+  "H12": "49.51462730725017,17.9653542069572,1354.574212598425",
+  "H11": "45.20860389210768,19.259672410425633,1354.9303543307083",
+  "H2": "19.0501512285211,45.45451375212855,1358.1355118110234",
+  "G2": "14.674956371274352,42.524324549384964,1358.8480314960627",
+  "F3": "12.518292367663554,36.14555371990426,1359.2043700787399",
+}
+
+
+def make_unit_wellplate(*, name: str, size_z: float = UNIT_WELLPLATE_SIZE_Z) -> Plate:
+  """The unit's wellplate, its wells centred where its definition puts them.
+
+  Args:
+    name: the wellplate's name.
+    size_z: its height, mm.
+  """
+  wells = {}
+  for row, y in enumerate(UNIT_WELLPLATE_Y):
+    for column, x in enumerate(UNIT_WELLPLATE_X):
+      identifier = f"{chr(ord('A') + row)}{column + 1}"
+      wells[identifier] = Well(
+        name=f"{name}_{identifier}",
+        size_x=UNIT_WELL_SIZE,
+        size_y=UNIT_WELL_SIZE,
+        size_z=size_z,
+      )
+      wells[identifier].location = Coordinate(
+        x=x - UNIT_WELL_SIZE / 2, y=PLATE_HOLDER_SIZE_Y - y - UNIT_WELL_SIZE / 2, z=0.0
+      )
+  return Plate(
+    name=name,
+    size_x=PLATE_HOLDER_SIZE_X,
+    size_y=PLATE_HOLDER_SIZE_Y,
+    size_z=size_z,
+    ordered_items=wells,
+  )
+
+
+class WellTests(ArmTestCase):
+  async def set_up_wellplate(self) -> Arm:
+    link = RouteLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    driver = await self.set_up_arm(link=link, stage=UNIT_STAGE_BLOCK)
+    mantis = Mantis(simulation=True)
+    self.wellplate = make_unit_wellplate(name="wellplate")
+    mantis.plate_holder.assign_child_resource(self.wellplate)
+    self.deck = mantis.deck
+    arm: Arm = driver.arm
+    return arm
+
+  def get_well_targets(
+    self, *, arm: Arm, well: Well, offset: Coordinate = Coordinate.zero()
+  ) -> Dict[int, float]:
+    location = arm._get_well_arm_frame_location(well=well, offset=offset, height=PITCH_HEIGHT)
+    return arm._get_route_line_targets(route_line=location)
+
+  async def test_each_well_is_where_the_captured_moves_stood_the_nozzle(self):
+    arm = await self.set_up_wellplate()
+    for name, captured in CAPTURED_WELL_TARGETS.items():
+      with self.subTest(well=name):
+        targets = self.get_well_targets(arm=arm, well=self.wellplate.get_item(name))
+        (expected,) = parse_captured_moves(captured=[captured])
+        for motor, value in expected.items():
+          self.assertAlmostEqual(targets[motor], value, places=9)
+
+  async def test_wells_above_the_frame_raise_the_nozzle(self):
+    arm = await self.set_up_wellplate()
+    # Wells reaching the second definition's height on the first's frame: its captured dispenses'.
+    raised = UNIT_SECOND_WELLPLATE_SIZE_Z - UNIT_WELLPLATE_SIZE_Z
+    for well in self.wellplate.get_all_items():
+      assert well.location is not None
+      well.location = well.location + Coordinate(x=0.0, y=0.0, z=raised)
+    targets = self.get_well_targets(arm=arm, well=self.wellplate.get_item("H12"))
+    plate_holder = self.wellplate.parent
+    assert isinstance(plate_holder, ResourceHolder)
+    self.wellplate.unassign()
+    taller = make_unit_wellplate(name="taller", size_z=UNIT_SECOND_WELLPLATE_SIZE_Z)
+    plate_holder.assign_child_resource(taller)
+    self.assertEqual(targets, self.get_well_targets(arm=arm, well=taller.get_item("H12")))
+
+  async def test_a_well_off_the_plate_holder_under_a_lid_or_below_its_height_is_refused(self):
+    arm = await self.set_up_wellplate()
+    elsewhere = make_unit_wellplate(name="elsewhere")
+    self.deck.assign_child_resource(elsewhere, location=Coordinate(x=200.0, y=15.0, z=0.0))
+    with self.assertRaisesRegex(ValueError, "not over the plate holder"):
+      self.get_well_targets(arm=arm, well=elsewhere.get_item("A1"))
+    loose = make_unit_wellplate(name="loose")
+    with self.assertRaisesRegex(ValueError, "not on a deck"):
+      self.get_well_targets(arm=arm, well=loose.get_item("A1"))
+    with self.assertRaisesRegex(ValueError, "not over the plate holder"):
+      self.get_well_targets(
+        arm=arm,
+        well=self.wellplate.get_item("A1"),
+        offset=Coordinate(x=-20.0, y=0.0, z=0.0),
+      )
+    with self.assertRaisesRegex(ValueError, "below the wellplate's highest point"):
+      self.get_well_targets(
+        arm=arm,
+        well=self.wellplate.get_item("A1"),
+        offset=Coordinate(x=0.0, y=0.0, z=-2.6),
+      )
+    self.wellplate.assign_child_resource(
+      Lid(
+        name="lid",
+        size_x=PLATE_HOLDER_SIZE_X,
+        size_y=PLATE_HOLDER_SIZE_Y,
+        size_z=8.0,
+        nesting_z_height=6.0,
+      ),
+      location=Coordinate(x=0.0, y=0.0, z=UNIT_WELLPLATE_SIZE_Z - 6.0),
+    )
+    with self.assertRaisesRegex(ValueError, "has a lid"):
+      self.get_well_targets(arm=arm, well=self.wellplate.get_item("A1"))
 
 
 if __name__ == "__main__":
