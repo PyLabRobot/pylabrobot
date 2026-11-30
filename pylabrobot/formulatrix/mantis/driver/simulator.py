@@ -3,9 +3,10 @@
 import asyncio
 import dataclasses
 import logging
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
 from pylabrobot.io.ftdi import FTDI
+from pylabrobot.resources.formulatrix.mantis_chips import MantisChip
 
 from .arm_kinematics import compute_device_position, compute_device_rate
 from .configuration import (
@@ -16,7 +17,7 @@ from .configuration import (
   configuration_from_json,
   read_configuration,
 )
-from .errors import MantisConfigurationError, MantisTimeoutError
+from .errors import MantisConfigurationError, MantisMotionError, MantisTimeoutError
 from .features.arm import (
   ARM_MOTORS,
   MOTOR_HOMED,
@@ -26,6 +27,7 @@ from .features.arm import (
   Arm,
   MantisArmConfiguration,
 )
+from .features.drop_sensor import DropSensor
 from .features.led_bar import LedBar
 from .features.plate_clamp import CLAMPING_DONE, UNCLAMPING_DONE, PlateClamp
 from .features.pump import PressureController, Pump
@@ -85,17 +87,53 @@ class MantisSimulationPlateClamp(PlateClamp):
 class MantisSimulationPump(Pump):
   """A pump with no device behind it, answering from the declared configuration.
 
-  Off, its controllers off and disabled, every line at 0, with the recorded sensor calibration.
+  Off, its controllers disabled, every line at 0, with the recorded sensor calibration; a controller
+  enabled reads settled at once.
   """
 
   def __init__(self, *, driver: "MantisSimulationDriver"):
     """Start with the simulated air pump off."""
     super().__init__(driver=driver)
     self._on = False
+    self._enabled: Dict[PressureController, bool] = {}
 
   async def _unchecked_fw_set_pump_on(self, *, on: bool) -> None:
     """Set the simulated pump's control state at once."""
     self._on = on
+
+  async def _unchecked_fw_set_controller_enabled(
+    self, *, controller: PressureController, enabled: bool
+  ) -> None:
+    """Set the simulated controller's state at once."""
+    self._get_controller_index(controller=controller)
+    self._enabled[controller] = enabled
+
+  async def _unchecked_fw_set_target_pressure(
+    self, *, controller: PressureController, pressure: float
+  ) -> None:
+    """Set nothing: no line holds pressure."""
+    self._get_controller_index(controller=controller)
+
+  async def _unchecked_fw_set_proportional_valve(
+    self, *, controller: PressureController, value: int
+  ) -> None:
+    """Set nothing: no line holds pressure."""
+    self._get_controller_index(controller=controller)
+
+  async def _unchecked_fw_set_solenoid_valve(
+    self, *, controller: PressureController, value: int
+  ) -> None:
+    """Set nothing: no line holds pressure."""
+    self._get_controller_index(controller=controller)
+
+  async def _unchecked_fw_set_feedback_sensor_parameters(
+    self, *, controller: PressureController, scale: float, offset: float
+  ) -> None:
+    """Store nothing: the simulated calibration is the one in the configuration."""
+    self._get_controller_index(controller=controller)
+
+  async def _sleep(self, *, seconds: float) -> None:
+    """Return at once."""
 
   async def measure_pressure(self, *, controller: PressureController) -> float:
     """0: no line holds pressure."""
@@ -120,14 +158,14 @@ class MantisSimulationPump(Pump):
     return parameters
 
   async def request_controller_status(self, *, controller: PressureController) -> int:
-    """0: off."""
+    """1, settled, if the simulated controller is enabled; else 0, off."""
     self._get_controller_index(controller=controller)
-    return 0
+    return 1 if self._enabled.get(controller, False) else 0
 
   async def request_controller_enabled(self, *, controller: PressureController) -> bool:
-    """False: no controller regulates."""
+    """The simulated controller's state, as last set; disabled until then."""
     self._get_controller_index(controller=controller)
-    return False
+    return self._enabled.get(controller, False)
 
   async def request_pump_on(self) -> bool:
     """The simulated pump's control state."""
@@ -170,6 +208,19 @@ class MantisSimulationLedBar(LedBar):
     """Return at once: a simulated bar has nothing to show."""
 
 
+class MantisSimulationDropSensor(DropSensor):
+  """A drop sensor with no device behind it: enabling sends nothing, and each read of the count
+  finds one drop more, so a simulated drop-detection prime sees a drop every cycle."""
+
+  async def _unchecked_fw_enable_drop_detection(self) -> None:
+    """Send nothing."""
+
+  def _get_drop_count(self) -> int:
+    """One drop more than at the last read."""
+    self._drop_count += 1
+    return self._drop_count
+
+
 class MantisSimulationArm(Arm):
   """An arm with no device behind it: each command sets where its motors are, at once.
 
@@ -194,9 +245,40 @@ class MantisSimulationArm(Arm):
     self._absolute_positions: Dict[int, float] = self._get_idle_targets()
     self._statuses: Dict[int, int] = {0: 0, 1: 0, Z_MOTOR: 0}
     self._homed: Set[int] = set()
+    # Each motor's following-error check (enabled, maximum) once set; power-on's until then.
+    self._following_errors: Dict[int, Tuple[bool, float]] = {}
 
   def _check_calibrated(self) -> None:
     """Pass: a simulated arm needs only its offsets, which it always has."""
+
+  async def _check_chip_slot_tag(
+    self, *, slot: int, action: Literal["pick_up_chip", "place_chip"]
+  ) -> None:
+    """Check a chip slot against the device's chip spots instead of its tag: a pick-up needs a
+    ``MantisChip`` there, a placement none. The chip on the head counts as out of its spot.
+
+    Without chip spots (a driver used without its device), nothing is checked.
+    """
+    if self._chip_spots is None:
+      logger.info(
+        "[%s] simulated: no chip spots, so chip slot %d is not checked for %s",
+        self._driver.name,
+        slot,
+        action,
+      )
+      return
+    chip_spot = self._chip_spots.get(slot)
+    chip = chip_spot.resource if chip_spot is not None else None
+    held = isinstance(chip, MantisChip) and self._current_chip != slot
+    if action == "pick_up_chip" and not held:
+      raise MantisMotionError(
+        f"{self._driver.name}: chip slot {slot} holds no chip in the model; nothing moves"
+      )
+    if action == "place_chip" and held:
+      raise MantisMotionError(
+        f"{self._driver.name}: chip slot {slot} already holds chip "
+        f"{chip.name if chip is not None else ''} in the model; nothing moves"
+      )
 
   def _set_position(self, *, motor: int, position: float) -> None:
     """Move a motor: the controller holds it there, and an arm motor's encoder reads it."""
@@ -258,7 +340,8 @@ class MantisSimulationArm(Arm):
   async def _unchecked_fw_set_following_error_configuration(
     self, *, motor: int, enabled: bool, maximum: float
   ) -> None:
-    """Set nothing: a simulated motor does not slip."""
+    """Hold the check as set; a simulated motor never slips."""
+    self._following_errors[motor] = (enabled, maximum)
 
   async def _unchecked_fw_set_encoder_position(self, *, motor: int, position: float) -> None:
     """Set nothing: the controller's position is the one simulated."""
@@ -295,9 +378,10 @@ class MantisSimulationDriver(MantisDriver):
 
   Nothing reaches a wire. The configuration comes from ``declared_configuration_json``, and the
   reads answer from it; a board it leaves ``None`` does not answer. The plate clamp's state changes
-  at once, every RFID slot reads empty, and the LED bar takes every command and holds nothing. The
-  motors read idle at 0, as after power-on, and every awaited event comes at once. The device name and the motor reads the configuration
-  does not hold are not simulated.
+  at once, every RFID slot reads empty, the LED bar takes every command and holds nothing, and the
+  drop sensor sees a drop at every read. The motors read idle at 0, as after power-on, and every
+  awaited event comes at once. The device name and the motor reads the configuration does not hold
+  are not simulated.
 
   The sequencer holds ``SEQUENCER_QUEUE_SIZE`` items, stopped and empty after setup; started, it
   plays each item at once. Stop and abort keep what is queued, as on a v4; only a clear drops it.
@@ -407,9 +491,20 @@ class MantisSimulationDriver(MantisDriver):
     return 0.0
 
   async def request_following_error_configuration(self, *, motor: int) -> Tuple[bool, float]:
-    """Raise: the following-error check is not part of the configuration."""
+    """The simulated arm's following-error check for the motor, as last set or at power-on.
+
+    Raises:
+      NotImplementedError: without a simulated arm.
+    """
     self._check_index(name="motor", value=motor, allowed=MOTORS)
-    raise NotImplementedError(f"{self.name}: the following-error check is not simulated")
+    if not isinstance(self.arm, MantisSimulationArm):
+      raise NotImplementedError(f"{self.name}: the following-error check is not simulated")
+    if motor in self.arm._following_errors:
+      return self.arm._following_errors[motor]
+    # As captured at power-on: at most 4.0, but 100.0 for a v4's Z.
+    if motor == Z_MOTOR and self.arm._get_generation() == "v4":
+      return True, 100.0
+    return True, 4.0
 
   async def request_encoder_position(self, *, motor: int) -> float:
     """Where the simulated arm's motor is: where its controller holds it; 0 without one, as after
@@ -542,6 +637,10 @@ class MantisSimulationDriver(MantisDriver):
         number_of_leds=self.led_bar.number_of_leds,
         show_actions=self.led_bar.show_actions,
       )
+    if self.drop_sensor is not None and not isinstance(
+      self.drop_sensor, MantisSimulationDropSensor
+    ):
+      self.drop_sensor = MantisSimulationDropSensor(driver=self)
     if self.arm is not None and not isinstance(self.arm, MantisSimulationArm):
       self.arm = MantisSimulationArm(driver=self, configuration=self.arm.configuration)
     if self.rfid is None:

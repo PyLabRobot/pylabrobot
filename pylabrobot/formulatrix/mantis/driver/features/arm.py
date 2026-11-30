@@ -4,8 +4,8 @@ On a v4, board 11 reads each arm motor's absolute encoder, so where the arm stan
 power-on: the arms are declared there, never homed. Z homes on its flag. Every bring-up step and
 its order matches the recorded v4 startup.
 
-A v3 has no absolute encoders: its bring-up seats the arms against their stops, homes every motor
-on its flag and follows the unit's route to idle, as captured on a v3.
+A v3 has no absolute encoders: its bring-up homes Z first, then seats the arms against their stops,
+homes every motor on its flag and follows the unit's route to idle, as captured on a v3.
 
 The head goes to idle along the unit's routes: the zone it stands in names a route to a safe XY
 and one to idle. Without them, only from near idle. The nozzle moves in the deck frame, through
@@ -28,10 +28,16 @@ from typing import (
   Optional,
   Sequence,
   Tuple,
+  Union,
   cast,
 )
 
-from pylabrobot.resources import Coordinate
+from pylabrobot.resources import Coordinate, Deck, Plate, ResourceHolder, Well
+from pylabrobot.resources.formulatrix.mantis_chips import (
+  MANTIS_CHIP_FACTORIES,
+  MantisChip,
+  get_chip_factory,
+)
 from pylabrobot.resources.manipulator import LinkBody
 
 from ...resource_model import (
@@ -65,6 +71,7 @@ from ..errors import (
 from ..events import HOME_DONE_EVENT, decode_home_done
 from ..framing import MOTION_BOARD
 from ..oem_config import (
+  CHIP_SLOT_APPROACH_PATH,
   UNKNOWN_ZONE,
   WASH_APPROACH_PATH,
   WASH_POSITIONS,
@@ -75,6 +82,7 @@ from ..stage_transform import compute_arm_frame_position
 from ..v3_arm_configuration import V3ArmConfiguration
 
 if TYPE_CHECKING:
+  from ...liquid_classes import MantisLiquidClass
   from ..master import MantisDriver
 
 logger = logging.getLogger(__name__)
@@ -136,6 +144,9 @@ HOME_FRAME_DEVICE_SPEED = 500.0
 HOME_FRAME_DEVICE_ACCELERATION = 100.0
 # The safe height, mm above Z's flag: the routes' Z -1.570.
 SAFE_HEIGHT = 1.57
+# The nozzle's height above a wellplate's highest point over a well, mm: the unit's PitchHeight
+# (StageTuning.config), 2.5 on every unit seen; each captured dispense stood there.
+PITCH_HEIGHT = 2.5
 # PyLabRobot design choice: the plate holder is sampled every 5 mm to fit the deck frame to the arm
 # frame.
 DECK_FIT_SPACING = 5.0
@@ -145,6 +156,19 @@ HOLDER_EDGE_TOLERANCE = 1e-6
 # PyLabRobot design choice: how close, mm, the head must stand to a route line below the safe height on
 # an approach path, in x, y and Z, to count as on that path.
 APPROACH_PATH_TOLERANCE = 0.5
+# The head goes to (15, 30) at the safe height around each chip slot's path on a v4, and the first
+# two lines start each captured move onto a wellplate; the waste route's first four lines.
+CHIP_CHANGER_ROUTE: List[MantisArmCoordinate] = [
+  MantisArmCoordinate(x=None, y=None, z=None),
+  MantisArmCoordinate(x=15.0, y=30.0, z=None),
+  MantisArmCoordinate(x=None, y=None, z=0.0 - SAFE_HEIGHT),
+  MantisArmCoordinate(x=15.0, y=30.0, z=0.0 - SAFE_HEIGHT),
+]
+# A v3's safe height is Z's flag, its MoveToSafeHeight.seq.txt's Z 0: a v3 goes around each chip
+# slot's path and leaves the waste along these lines (260528_primeall, 260602_dispense).
+V3_CHIP_CHANGER_ROUTE: List[MantisArmCoordinate] = [
+  line if line.z is None else dataclasses.replace(line, z=0.0) for line in CHIP_CHANGER_ROUTE
+]
 
 JointState = Dict[int, float]
 """Where each motor is, by motor: 0 and 1 in degrees, 2 (Z) in mm down from its flag."""
@@ -220,7 +244,8 @@ class Arm:
   and encoder correction; on a v3 its homing settings, home frame and route to idle. Without it
   nothing is sent and ``initialize`` refuses; it never falls back to another unit's values. A v3
   has no absolute encoders: what needs them raises ``MantisConfigurationError``, and its moves
-  after the bring-up raise ``NotImplementedError`` until one has run on a v3.
+  after the bring-up raise ``NotImplementedError`` until one has run on a v3; the chip pick-up and
+  placement from idle have.
   The ``zones`` and ``approach_paths`` blocks give the routes; without them
   the head is moved to idle only from near it, and the waste and the washes refuse. Without the ``stage`` block the
   deck-frame moves and ``request_pose`` refuse. Routes (bring-up, park, the approach paths, stop) move at the
@@ -231,6 +256,8 @@ class Arm:
 
   After each move, and where a failed one stopped, the measured pose goes to ``_pose_observer`` if
   one is set: the two links' angles and Z's height, as keywords ``theta_1``, ``theta_2`` and ``z``.
+  Once a chip counts as on the head or off it, ``_chip_observer`` is told, if one is set: the chip
+  slot and whether the chip is on the head, as keywords ``slot`` and ``on_head``.
   """
 
   # Where the ``default_*`` properties start: the arms at the route profile (None), Z at the
@@ -264,11 +291,27 @@ class Arm:
     self.configuration = configuration
     self._initialized = False
     self._pose_observer: Optional[Callable[..., None]] = None
+    self._chip_observer: Optional[Callable[..., None]] = None
+    # The chip on the head, and the chip slot it came from; None without a chip.
+    self._attached_chip: Optional[MantisChip] = None
+    self._current_chip: Optional[int] = None
+    # The device's chip spots by slot, set by its setup; a picked-up chip is the one in its spot.
+    self._chip_spots: Optional[Dict[int, ResourceHolder]] = None
     # The two link angles last passed on, degrees, the geometry's own; None before any.
     self._link_angles: Optional[Tuple[float, float]] = None
     self._deck_to_arm_transform: Optional[Tuple[float, float, float]] = None
     if configuration.v3_arm_configuration is not None and self._get_generation() == "v4":
       raise MantisConfigurationError(f"{driver.name}: a v4 takes no v3 arm block")
+
+  @property
+  def attached_chip(self) -> Optional[MantisChip]:
+    """The chip on the head, or None; updated by ``pick_up_chip`` and ``place_chip``."""
+    return self._attached_chip
+
+  @property
+  def current_chip(self) -> Optional[int]:
+    """The chip slot the chip on the head came from, or None."""
+    return self._current_chip
 
   @property
   def is_initialized(self) -> bool:
@@ -453,16 +496,38 @@ class Arm:
         "(oem_config_directory) or a configuration saved with it, or set up with skip_arm=True"
       )
 
-  def _check_initialized(self) -> None:
+  def _check_initialized(self, *, run_on_v3: bool = False) -> None:
     """Raise ``MantisMotionError`` unless the arm was brought up: where it is is not known.
 
+    Args:
+      run_on_v3: the move has run on a v3 after its bring-up (the chip pick-up and placement).
+
     Raises:
-      NotImplementedError: on a v3 after its bring-up: no move after it has run on a v3.
+      NotImplementedError: on a v3 after its bring-up, unless ``run_on_v3``: no other move has run
+        on a v3.
     """
     if not self._initialized:
       raise MantisMotionError(f"{self._driver.name}: the arm is not brought up; call setup()")
-    if self._get_generation() == "v3":
-      raise NotImplementedError(f"{self._driver.name}: a v3 arm moves only in its bring-up for now")
+    if self._get_generation() == "v3" and not run_on_v3:
+      raise NotImplementedError(
+        f"{self._driver.name}: a v3 arm moves only in its bring-up and the chip pick-up and "
+        "placement from idle for now"
+      )
+
+  async def _check_v3_at_idle(self) -> None:
+    """On a v3, refuse a chip pick-up or placement away from idle: it would park first, and no v3
+    has run ``park``. The end of ``V3_CHIP_CHANGER_ROUTE``, where a v3's prime leaves the head,
+    counts as idle: a v3 placed its chip from there (260528_primeall). Only the head is read.
+
+    Raises:
+      NotImplementedError: on a v3 not parked.
+    """
+    if self._get_generation() != "v3" or await self.request_is_parked():
+      return
+    if not await self._request_is_at(location=V3_CHIP_CHANGER_ROUTE[-1], tolerance=0.5):
+      raise NotImplementedError(
+        f"{self._driver.name}: a v3 picks up and places a chip only from idle for now; nothing moves"
+      )
 
   # -- raw firmware calls ----------------------------------------------------
 
@@ -779,6 +844,13 @@ class Arm:
     )
     return self._deck_to_arm_transform
 
+  @staticmethod
+  def _is_over_plate_holder(*, x: float, y: float) -> bool:
+    """Whether a deck-frame (x, y), mm, is over the plate holder, its edges included."""
+    holder_x = x - PLATE_HOLDER_LOCATION.x
+    holder_y = PLATE_HOLDER_LOCATION.y + PLATE_HOLDER_SIZE_Y - y
+    return 0 <= holder_x <= PLATE_HOLDER_SIZE_X and 0 <= holder_y <= PLATE_HOLDER_SIZE_Y
+
   def _get_arm_frame_xy(self, *, x: float, y: float) -> Tuple[float, float]:
     """A deck-frame (x, y), mm, in the arm frame, unrounded: by the stage transform over the plate
     holder, by the fitted transform elsewhere.
@@ -786,10 +858,10 @@ class Arm:
     Raises:
       MantisConfigurationError: without the unit's ``stage`` block.
     """
-    holder_x = x - PLATE_HOLDER_LOCATION.x
-    holder_y = PLATE_HOLDER_LOCATION.y + PLATE_HOLDER_SIZE_Y - y
-    if 0 <= holder_x <= PLATE_HOLDER_SIZE_X and 0 <= holder_y <= PLATE_HOLDER_SIZE_Y:
-      stage = self._get_stage_position(x=holder_x, y=holder_y, z=0.0)
+    if self._is_over_plate_holder(x=x, y=y):
+      stage = self._get_stage_position(
+        x=x - PLATE_HOLDER_LOCATION.x, y=PLATE_HOLDER_LOCATION.y + PLATE_HOLDER_SIZE_Y - y, z=0.0
+      )
       return cast(float, stage.x), cast(float, stage.y)
     turn, shift_x, shift_y = self._get_deck_to_arm_transform()
     model_x, model_y = x - ARM_BASE_X, ARM_BASE_Y - y
@@ -946,6 +1018,24 @@ class Arm:
       joints=joints,
     )
 
+  async def _request_is_at(self, *, location: MantisArmCoordinate, tolerance: float) -> bool:
+    """Whether the head stands at ``location``'s x and y, each arm motor within ``tolerance``
+    degrees of its target, with Z at most ``tolerance`` mm below its flag (command 84).
+
+    Raises:
+      MantisConfigurationError: without the unit's ``arm`` block; nothing is sent.
+      MantisMotionError: on a v3 before this connection's bring-up; nothing is sent.
+    """
+    self._check_calibrated()
+    targets = self._get_arm_targets(location=location)
+    absolute = await self._request_arm_joint_state()
+    z = await self._request_measured_position(motor=Z_MOTOR)
+    return z <= tolerance and all(
+      abs(absolute[motor] - compute_position(motor=motor, device_position=targets[motor]))
+      <= tolerance
+      for motor in ARM_MOTORS
+    )
+
   async def request_is_parked(self, *, tolerance: float = 0.5) -> bool:
     """Whether the head is at idle: each arm motor at its idle target by its absolute encoder, and
     Z at or above its home flag by its encoder (command 84).
@@ -958,15 +1048,7 @@ class Arm:
       MantisConfigurationError: without the unit's ``arm`` block; nothing is sent.
       MantisMotionError: on a v3 before this connection's bring-up; nothing is sent.
     """
-    self._check_calibrated()
-    idle_targets = self._get_idle_targets()
-    absolute = await self._request_arm_joint_state()
-    z = await self._request_measured_position(motor=Z_MOTOR)
-    return z <= tolerance and all(
-      abs(absolute[motor] - compute_position(motor=motor, device_position=idle_targets[motor]))
-      <= tolerance
-      for motor in ARM_MOTORS
-    )
+    return await self._request_is_at(location=POST_HOMING_POSITION, tolerance=tolerance)
 
   # -- moves ------------------------------------------------------------------
 
@@ -985,6 +1067,21 @@ class Arm:
       self._pose_observer(theta_1=theta_1, theta_2=theta_2, z=0.0 - joint_state[Z_MOTOR])
     except Exception:
       logger.warning("[%s] the arm's pose was not passed on", self._driver.name, exc_info=True)
+
+  def _notify_chip(self, *, slot: int, on_head: bool) -> None:
+    """Tell ``_chip_observer``, if one is set, that a chip counts as on the head or off it; a
+    failure only warns.
+
+    Args:
+      slot: the chip slot picked up from or placed into.
+      on_head: True once a pick-up's attach line has played, False once a placement's has.
+    """
+    if self._chip_observer is None:
+      return
+    try:
+      self._chip_observer(slot=slot, on_head=on_head)
+    except Exception:
+      logger.warning("[%s] the chip's move was not passed on", self._driver.name, exc_info=True)
 
   def _get_five_bar(self, *, links: Dict[str, LinkBody]) -> Optional[Dict[str, Any]]:
     """The arm as a five-bar linkage, for a viewer to place the four links from the two driven
@@ -1246,11 +1343,38 @@ class Arm:
       for motor in (*ARM_MOTORS, Z_MOTOR)
     ]
 
+  def _get_route_moves(
+    self, *, route: List[MantisArmCoordinate]
+  ) -> List[List[Tuple[float, float, float]]]:
+    """A route's queued moves at the route profile, one per line, every line checked first.
+
+    Raises:
+      MantisKinematicsError, ValueError: as ``_get_route_line_targets``.
+    """
+    profiles = self._get_route_profiles()
+    return [
+      self._get_queued_move(targets=targets, profiles=profiles)
+      for targets in self._get_route_targets(route=route)
+    ]
+
+  async def _queue_moves(self, *, moves: List[List[Tuple[float, float, float]]]) -> int:
+    """Queue each move on the running sequencer and return the last one's item; the caller waits.
+
+    Args:
+      moves: each queued move, from ``_get_queued_move``; at least one.
+    """
+    item = 0
+    for targets in moves:
+      item = await self._driver._queue_move_item(targets=targets)
+    return item
+
   async def _play_queued_moves(
     self,
     *,
     moves: List[List[Tuple[float, float, float]]],
     with_model_updates: bool = False,
+    wait_after: Tuple[int, ...] = (),
+    wait_after_callback: Optional[Callable[[int], None]] = None,
   ) -> None:
     """Clear and start the sequencer, queue each move, then wait until the last is played.
 
@@ -1261,6 +1385,10 @@ class Arm:
       moves: each queued move, from ``_get_queued_move``.
       with_model_updates: play each move on its own, then read and pass on the pose, as
         ``_report_pose``; each item ends with every motor's move done, so the path is the same.
+      wait_after: indices of the moves after which queuing pauses until the device has played
+        them.
+      wait_after_callback: called with each ``wait_after`` index once the device has played that
+        move, before anything more is queued.
 
     Raises:
       MantisMotionError: if a motor reports an error first.
@@ -1269,16 +1397,23 @@ class Arm:
     if not moves:
       return
     if with_model_updates:
-      for move in moves:
+      for index, move in enumerate(moves):
         await self._play_queued_moves(moves=[move], with_model_updates=False)
+        if wait_after_callback is not None and index in wait_after:
+          wait_after_callback(index)
         await self._report_pose()
       return
     await self._driver._unchecked_fw_clear_sequencer()
     await self._driver._unchecked_fw_start_sequencer()
     try:
-      for targets in moves:
-        item = await self._driver._queue_move_item(targets=targets)
-      await self._driver._wait_for_queue_item(item=item, timeout=MOVE_TIMEOUT * len(moves))
+      start = 0
+      pauses = sorted({index for index in wait_after if 0 <= index < len(moves) - 1})
+      for end in [*pauses, len(moves) - 1]:
+        item = await self._queue_moves(moves=moves[start : end + 1])
+        await self._driver._wait_for_queue_item(item=item, timeout=MOVE_TIMEOUT * (end + 1 - start))
+        if wait_after_callback is not None and end in wait_after:
+          wait_after_callback(end)
+        start = end + 1
     except BaseException:
       try:
         await self._driver._unchecked_fw_abort_sequencer()
@@ -1501,6 +1636,13 @@ class Arm:
     }
     for motor in ARM_MOTORS:
       await self._unchecked_fw_clear_motor_faults(motor=motor)
+    # Every motor checked for a slip twice before the seat, as captured.
+    for _ in range(2):
+      for motor in (*ARM_MOTORS, Z_MOTOR):
+        enabled, _ = await self._driver.request_following_error_configuration(motor=motor)
+        if enabled:
+          status = await self._driver.request_motor_status(motor=motor)
+          self._check_status(motor=motor, status=status)
     seated_once = False
     for _ in range(SEAT_PASSES):
       for motor in ARM_MOTORS:
@@ -1602,8 +1744,8 @@ class Arm:
       )
 
   async def _initialize_v3(self) -> None:
-    """Bring a v3's arm and Z up, as captured: seat the arms and home Z twice, home the arms,
-    declare the home frame, then follow the unit's route to idle.
+    """Bring a v3's arm and Z up: home Z first, then as captured: seat the arms and home Z twice,
+    home the arms, declare the home frame, then follow the unit's route to idle.
 
     Every target is checked against its motor's limits before anything is sent. A failure or
     cancellation stops all three motors and logs where they stopped before it raises.
@@ -1631,7 +1773,26 @@ class Arm:
       for motor in (*ARM_MOTORS, Z_MOTOR)
     }
     try:
-      await self._wait_for_motors_idle(timeout=MOVE_TIMEOUT, expected_following_error=True)
+      statuses = await self._wait_for_motors_idle(
+        timeout=MOVE_TIMEOUT, expected_following_error=True
+      )
+      # Z first: a low head would be dragged over the deck by the seating. Arm faults are logged,
+      # then cleared so Z's check for a slipped motor passes; the seating finds the arms again.
+      logger.info("[%s] homing Z before the arms move", self._driver.name)
+      for motor in ARM_MOTORS:
+        faults = [
+          meaning for bit, meaning in MOTOR_STATUS_ERROR_BITS.items() if statuses[motor] & bit
+        ]
+        if faults:
+          logger.warning(
+            "[%s] motor %d reports %s (status 0x%04x) before the bring-up; cleared",
+            self._driver.name,
+            motor,
+            ", ".join(faults),
+            statuses[motor],
+          )
+        await self._unchecked_fw_clear_motor_faults(motor=motor)
+      await self._home_z(speed=homing[Z_MOTOR].speed, acceleration=homing[Z_MOTOR].acceleration)
       for pass_index in range(2):
         logger.info("[%s] seating the arms, pass %d", self._driver.name, pass_index + 1)
         await self._seat_arm_motors()
@@ -1789,10 +1950,12 @@ class Arm:
     return states
 
   def _get_place(self, *, joint_state: JointState) -> Optional[Tuple[str, int]]:
-    """The approach path, by name, and its line the head stands at, if it stands at a line of one's
-    descended part (after the path's last line at the safe height), within
-    ``APPROACH_PATH_TOLERANCE``; None in the open. Of lines the head matches on several paths, the
-    deepest along its path is taken.
+    """The approach path, by name, and the index of its line where the head stands; None in the
+    open.
+
+    Only lines below the safe height count, after the path's first line at the safe height. The head
+    must be within ``APPROACH_PATH_TOLERANCE`` of the line. If the head matches lines on several
+    paths, the line furthest along its path wins.
 
     Args:
       joint_state: where the motors stand, as ``request_joint_state`` reads them.
@@ -1802,8 +1965,15 @@ class Arm:
     place: Optional[Tuple[str, int]] = None
     for name, path in (self.configuration.approach_paths or {}).items():
       states = self._get_approach_path_states(path=path)
-      for index in range(self._get_descent_start(path=path), len(states)):
+      at_safe_height = [
+        cast(float, state.z) <= APPROACH_PATH_TOLERANCE - SAFE_HEIGHT for state in states
+      ]
+      if True not in at_safe_height:
+        continue
+      for index in range(at_safe_height.index(True) + 1, len(states)):
         state = states[index]
+        if at_safe_height[index]:
+          continue
         line_x, line_y = cast(float, state.x), cast(float, state.y)
         near = (
           math.hypot(x - line_x, y - line_y) <= APPROACH_PATH_TOLERANCE
@@ -1836,14 +2006,28 @@ class Arm:
       count += 1
     return count
 
+  def _get_approach_path(self, *, name: str) -> List[MantisArmCoordinate]:
+    """The unit's approach path by name.
+
+    Raises:
+      MantisConfigurationError: without it.
+    """
+    path = (self.configuration.approach_paths or {}).get(name)
+    if path is None:
+      raise MantisConfigurationError(
+        f"{self._driver.name}: no approach path to the {name} for this unit; give its "
+        "configuration folder (oem_config_directory) or a configuration saved with it"
+      )
+    return path
+
   async def _leave_approach_path(
     self, *, name: str, index: int, until: int, with_model_updates: bool = False
   ) -> None:
     """Move the head back along an approach path from the line it stands at to an earlier line:
-    the path's lines played backwards, one queued move each at the route profile.
+    the path's lines played backwards as written, one queued move each at the route profile.
 
-    A line that moves the arms and raises Z is preceded by the arms' move alone, Z held: the arms
-    go back at the depth the path took them across, then Z rises, never both at once.
+    Back to the path's start, the line the head stands at is sent first; back to an earlier line
+    between the washes, it is not. Both as captured.
 
     Args:
       name: the approach path's name.
@@ -1851,24 +2035,9 @@ class Arm:
       until: the line to stop at, 0 the path's start.
       with_model_updates: as ``_play_queued_moves``.
     """
-    assert self.configuration.approach_paths is not None
-    path = self.configuration.approach_paths[name]
-    empty = MantisArmCoordinate(x=None, y=None, z=None)
-    steps = [line for line in reversed(path[until:index]) if line != empty]
-    profiles = self._get_route_profiles()
-    here = self._get_approach_path_states(path=path)[index]
-    moves = []
-    for line, targets in zip(steps, self._get_route_targets(route=steps)):
-      arms = line.x is not None and line.y is not None
-      arms_move = arms and (line.x, line.y) != (here.x, here.y)
-      if arms_move and line.z is not None and line.z < cast(float, here.z):
-        arm_targets = {motor: targets[motor] for motor in ARM_MOTORS}
-        moves.append(self._get_queued_move(targets=arm_targets, profiles=profiles))
-      moves.append(self._get_queued_move(targets=targets, profiles=profiles))
-      if arms:
-        here = dataclasses.replace(here, x=line.x, y=line.y)
-      if line.z is not None:
-        here = dataclasses.replace(here, z=line.z)
+    path = self._get_approach_path(name=name)
+    last = index + 1 if until == 0 else index
+    moves = self._get_route_moves(route=list(reversed(path[until:last])))
     await self._play_queued_moves(moves=moves, with_model_updates=with_model_updates)
 
   async def _leave_approach_path_if_on_one(
@@ -2239,6 +2408,22 @@ class Arm:
     if not with_model_updates:  # else passed on after the route's last step
       await self._report_pose()
 
+  def _get_approach_path_moves(
+    self, *, name: str, reverse: bool
+  ) -> List[List[Tuple[float, float, float]]]:
+    """An approach path's queued moves at the route profile, every line checked: from its start
+    to its end, or back from its end to its start, every line as written.
+
+    Args:
+      name: the approach path's name.
+      reverse: back along it, from the line it ends at.
+
+    Raises:
+      MantisConfigurationError: without the path.
+    """
+    path = self._get_approach_path(name=name)
+    return self._get_route_moves(route=path[::-1] if reverse else path)
+
   async def _move_along_approach_path(self, *, name: str, with_model_updates: bool) -> None:
     """Move the head to the end of an approach path, from wherever it stands.
 
@@ -2261,13 +2446,7 @@ class Arm:
     """
     self._check_initialized()
     paths = self.configuration.approach_paths or {}
-    path = paths.get(name)
-    if path is None:
-      raise MantisConfigurationError(
-        f"{self._driver.name}: no approach path to the {name} for this unit; give its "
-        "configuration folder (oem_config_directory) or a configuration saved with it"
-      )
-    profiles = self._get_route_profiles()
+    path = self._get_approach_path(name=name)
     self._get_route_targets(route=path)  # every line checked before anything moves
     place = self._get_place(joint_state=await self.request_joint_state())
     if place is not None and place[0] == name:
@@ -2294,10 +2473,7 @@ class Arm:
       if not await self.request_is_parked():
         await self.park(with_model_updates=with_model_updates)
       start = 0
-    moves = [
-      self._get_queued_move(targets=targets, profiles=profiles)
-      for targets in self._get_route_targets(route=path[start:])
-    ]
+    moves = self._get_route_moves(route=path[start:])
     await self._play_queued_moves(moves=moves, with_model_updates=with_model_updates)
     if not (with_model_updates and moves):  # else passed on after the last move
       await self._report_pose()
@@ -2336,6 +2512,351 @@ class Arm:
     await self._move_along_approach_path(
       name=WASH_APPROACH_PATH.format(position=position), with_model_updates=with_model_updates
     )
+
+  @staticmethod
+  def _get_wellplate_top(*, well: Well) -> float:
+    """The highest point of a well's wellplate above its base, mm: its frame or its wells' tops.
+
+    Raises:
+      ValueError: if the well is not on a wellplate.
+    """
+    wellplate = well.parent
+    if not isinstance(wellplate, Plate):
+      raise ValueError(f"well {well.name} is not on a wellplate")
+    return max(
+      wellplate.get_size_z(),
+      *(item.get_location_wrt(wellplate, z="t").z for item in wellplate.get_all_items()),
+    )
+
+  def _get_well_arm_frame_location(
+    self, *, well: Well, offset: Coordinate, height: float
+  ) -> MantisArmCoordinate:
+    """Where the nozzle stands over a well's centre, ``height`` above its wellplate's highest point
+    (``_get_wellplate_top``), in the arm frame.
+
+    Args:
+      well: a well of a wellplate over the plate holder.
+      offset: added to the nozzle's location, mm.
+      height: the nozzle's height above the wellplate's highest point, mm.
+
+    Raises:
+      MantisConfigurationError: without the unit's ``stage`` block.
+      ValueError: if ``height`` and ``offset.z`` together are negative, the well is not on a
+        wellplate on a deck, the wellplate has a lid, or the location is not over the plate holder.
+    """
+    if height + offset.z < 0:
+      raise ValueError(
+        f"a height of {height} mm and offset.z {offset.z} mm would take the nozzle below the "
+        "wellplate's highest point; nothing moves"
+      )
+    top = self._get_wellplate_top(well=well)
+    wellplate = cast(Plate, well.parent)
+    if wellplate.has_lid():
+      raise ValueError(f"wellplate {wellplate.name} has a lid; nothing moves")
+    deck = wellplate.parent
+    while deck is not None and not isinstance(deck, Deck):
+      deck = deck.parent
+    if deck is None:
+      raise ValueError(f"wellplate {wellplate.name} is not on a deck")
+    center = well.get_location_wrt(deck, x="c", y="c")
+    location = Coordinate(
+      x=center.x + offset.x,
+      y=center.y + offset.y,
+      z=wellplate.get_location_wrt(deck).z + top + height + offset.z,
+    )
+    if not self._is_over_plate_holder(x=location.x, y=location.y):
+      raise ValueError(
+        f"well {well.name} at ({location.x:.2f}, {location.y:.2f}) mm is not over the plate "
+        "holder; nothing moves"
+      )
+    return self._get_arm_frame_location(location=location)
+
+  def _get_chip_slot_path(self, *, slot: int) -> List[MantisArmCoordinate]:
+    """A chip slot's path from its safe start into the slot and back out, with every line checked.
+
+    Raises:
+      MantisConfigurationError: without the slot's path; nothing moves.
+      MantisKinematicsError, ValueError: as ``_get_route_line_targets``.
+    """
+    name = CHIP_SLOT_APPROACH_PATH.format(slot=slot)
+    path = (self.configuration.approach_paths or {}).get(name)
+    if path is None:
+      raise MantisConfigurationError(
+        f"{self._driver.name}: no path into chip slot {slot} for this unit; give its "
+        "configuration folder (oem_config_directory) or a configuration saved with it"
+      )
+    self._get_route_targets(route=path)
+    return path
+
+  def _get_chip_changer_route(self) -> List[MantisArmCoordinate]:
+    """The lines to (15, 30) at the safe height around each chip slot's path, as the generation
+    sends them: ``CHIP_CHANGER_ROUTE`` on a v4, ``V3_CHIP_CHANGER_ROUTE`` on a v3."""
+    return V3_CHIP_CHANGER_ROUTE if self._get_generation() == "v3" else CHIP_CHANGER_ROUTE
+
+  @staticmethod
+  def _get_attach_line(
+    *, path: List[MantisArmCoordinate], chip_changer_route: List[MantisArmCoordinate]
+  ) -> int:
+    """The index of the line where a chip slot's descent ends: the last line before the head first
+    moves sideways below the safe height. Every recorded pick-up and placement waits at this line
+    until the device has played it.
+
+    Args:
+      path: the slot's path, in the order played.
+      chip_changer_route: the generation's lines around it (``_get_chip_changer_route``), whose
+        last line's Z is the safe height.
+
+    Raises:
+      MantisConfigurationError: if the path never moves sideways below the safe height.
+    """
+    route_end = chip_changer_route[-1]
+    x, y, z = route_end.x, route_end.y, cast(float, route_end.z)
+    for index, line in enumerate(path):
+      sideways = line.x is not None and (line.x, line.y) != (x, y)
+      if sideways and z > APPROACH_PATH_TOLERANCE + cast(float, route_end.z):
+        return index - 1
+      if line.x is not None and line.y is not None:
+        x, y = line.x, line.y
+      if line.z is not None:
+        z = line.z
+    raise MantisConfigurationError("a chip slot path never moves sideways below the safe height")
+
+  async def _move_through_chip_slot(
+    self,
+    *,
+    path: List[MantisArmCoordinate],
+    attach_line: int,
+    current_chip: Optional[int],
+    attached_chip: Optional[MantisChip],
+    with_model_updates: bool,
+  ) -> None:
+    """Move from idle along the generation's chip changer route (``_get_chip_changer_route``),
+    through a chip slot's path and back the same way to idle, queued as in the captures. Queuing
+    pauses at the attach line and before idle until the device has played the moves so far.
+
+    Once the attach line has played, the chip on the head is ``attached_chip``, from slot
+    ``current_chip`` (design.md), even if a later move fails or is cancelled, and
+    ``_chip_observer`` is told.
+
+    Args:
+      path: the slot's path, in the order played.
+      attach_line: the line of ``path`` to wait at.
+      current_chip: the chip slot whose chip is on the head after the attach line; None for none.
+      attached_chip: that chip; None for none.
+      with_model_updates: as ``_play_queued_moves``.
+    """
+    # A v3 is at idle here (``_check_v3_at_idle``), else where its prime left the head.
+    if self._get_generation() == "v4" and not await self.request_is_parked():
+      await self.park(with_model_updates=with_model_updates)
+    idle = [FRONT_IDLE_ROUTE[0], FRONT_IDLE_ROUTE[-1]]
+    chip_changer_route = self._get_chip_changer_route()
+    route = [*idle, *chip_changer_route, *path, *chip_changer_route, *idle]
+    moves = self._get_route_moves(route=route)
+    first_path_line = len(idle) + len(chip_changer_route)
+
+    def wait_after_callback(index: int) -> None:
+      if index == first_path_line + attach_line:
+        slot = current_chip if current_chip is not None else self._current_chip
+        self._current_chip, self._attached_chip = current_chip, attached_chip
+        if current_chip is None and self._driver.pump is not None:
+          self._driver.pump._primed_chip = None  # a chip placed back is no longer primed
+        if slot is not None:
+          self._notify_chip(slot=slot, on_head=current_chip is not None)
+
+    await self._play_queued_moves(
+      moves=moves,
+      with_model_updates=with_model_updates,
+      wait_after=(first_path_line + attach_line, len(route) - len(idle) - 1),
+      wait_after_callback=wait_after_callback,
+    )
+    if not with_model_updates:  # else passed on after the last move
+      await self._report_pose()
+
+  async def _check_chip_slot_tag(
+    self, *, slot: int, action: Literal["pick_up_chip", "place_chip"]
+  ) -> Optional[Dict[str, Any]]:
+    """Read a chip slot's tag and return it: a pick-up needs a chip there, a placement an empty
+    slot.
+
+    A tag not read whole in time reads as an empty slot.
+
+    Args:
+      slot: the chip slot, 1 to 6.
+      action: "pick_up_chip" or "place_chip".
+
+    Returns:
+      The tag, as ``Rfid.request_tag`` reads it; None for a placement into an empty slot.
+
+    Raises:
+      MantisConfigurationError: without an RFID reader, or as ``Rfid.request_tag``; nothing is sent.
+      MantisMotionError: if the tag rules the action out; only the tag read is sent.
+    """
+    rfid = self._driver.rfid
+    if rfid is None:
+      raise MantisConfigurationError(
+        f"{self._driver.name}: no RFID reader answered at setup, so chip slot {slot} cannot be "
+        "read; nothing moves"
+      )
+    tag = await rfid.request_tag(slot=slot)
+    if action == "place_chip":
+      if tag is not None:
+        chip = "a chip" if tag["chip_type"] is None else f"a {tag['chip_type']} chip"
+        raise MantisMotionError(
+          f"{self._driver.name}: chip slot {slot} already holds {chip} by its tag; nothing moves"
+        )
+      return tag
+    if tag is None:
+      raise MantisMotionError(
+        f"{self._driver.name}: chip slot {slot} holds no chip by its tag; nothing moves"
+      )
+    return tag
+
+  def _get_chip(self, *, chip_number: int, tag: Optional[Dict[str, Any]]) -> Optional[MantisChip]:
+    """The chip in a chip slot: the device's chip in its spot, else one built from the chip type
+    its tag reads; None for a type unknown or without a definition.
+
+    Args:
+      chip_number: the chip slot.
+      tag: the slot's tag, as ``_check_chip_slot_tag`` read it; None when not read.
+
+    Raises:
+      MantisConfigurationError: if the spot's chip is of another type than the tag reads.
+    """
+    chip_type = None if tag is None else tag["chip_type"]
+    spot = None if self._chip_spots is None else self._chip_spots.get(chip_number)
+    chip = None if spot is None else spot.resource
+    if isinstance(chip, MantisChip):
+      if chip_type is not None and chip.chip_type != chip_type:
+        raise MantisConfigurationError(
+          f"{self._driver.name}: chip slot {chip_number} holds a {chip_type} chip by its tag, "
+          f"but its spot holds a {chip.chip_type} chip; nothing moves"
+        )
+      return chip
+    if chip_type not in MANTIS_CHIP_FACTORIES:
+      logger.info(
+        "[%s] chip slot %d: no definition of chip type %s",
+        self._driver.name,
+        chip_number,
+        chip_type,
+      )
+      return None
+    factory = get_chip_factory(chip_type=chip_type)
+    return factory(f"{self._driver.name}_chip_{chip_number}")
+
+  async def pick_up_chip(
+    self, chip_number: Union[int, MantisChip], *, with_model_updates: bool = False
+  ) -> None:
+    """Pick up the chip in a chip slot along the unit's path into it, from wherever the head stands
+    (a v3 from idle only), and return to idle, as captured. A chip on the head from another slot
+    is placed back first, once this slot's tag shows a chip; one from this slot stays.
+
+    First the slot's tag is read (``_check_chip_slot_tag``): the pick-up refuses an empty slot.
+    The chip counts as on the head once the attach line has played, whatever fails after it.
+
+    Args:
+      chip_number: the chip slot, 1 to 6, or the chip in one, by its spot in the resource model.
+      with_model_updates: play each segment on its own and pass the pose on after it, so the 3D
+        model and the simulator follow the whole path; on a device up to 36% slower (design.md).
+
+    Raises:
+      MantisConfigurationError: without the slot's path or an RFID reader, or if the slot's spot
+        holds a chip of another type than its tag reads; nothing moves (on a v3 the head's
+        position is read first).
+      MantisMotionError: if the arm is not brought up or a motor faults; or if the tag rules the
+        pick-up out, after the tag read only.
+      NotImplementedError: on a v3 not parked: it would park first, which no v3 has run; nothing
+        moves, only the head's position is read. A v3 picks up from idle (run on two v3 units,
+        every chip slot).
+    """
+    self._check_initialized(run_on_v3=True)
+    if isinstance(chip_number, MantisChip):
+      chip_spots = self._chip_spots or {}
+      slots = [slot for slot, spot in chip_spots.items() if spot.resource is chip_number]
+      if not slots and chip_number is not self._attached_chip:
+        raise ValueError(f"chip {chip_number.name} is in no chip slot's spot; nothing moves")
+      chip_number = slots[0] if slots else cast(int, self._current_chip)
+    if self._current_chip == chip_number:
+      logger.info("[%s] the chip from slot %d is on the head", self._driver.name, chip_number)
+      return
+    path = self._get_chip_slot_path(slot=chip_number)
+    attach_line = self._get_attach_line(
+      path=path, chip_changer_route=self._get_chip_changer_route()
+    )
+    await self._check_v3_at_idle()
+    tag = await self._check_chip_slot_tag(slot=chip_number, action="pick_up_chip")
+    chip = self._get_chip(chip_number=chip_number, tag=tag)
+    if self._current_chip is not None:
+      await self.place_chip(chip_number=self._current_chip, with_model_updates=with_model_updates)
+    async with self._driver._show_action(action="pick_up_chip"):
+      await self._move_through_chip_slot(
+        path=path,
+        attach_line=attach_line,
+        current_chip=chip_number,
+        attached_chip=chip,
+        with_model_updates=with_model_updates,
+      )
+    logger.info("[%s] picked up the chip in slot %d", self._driver.name, chip_number)
+
+  async def place_chip(
+    self,
+    chip_number: int,
+    recover_liquid: bool = False,
+    *,
+    liquid_class: Optional["MantisLiquidClass"] = None,
+    with_model_updates: bool = False,
+  ) -> None:
+    """Place the chip on the head back into its chip slot along the unit's path into it played
+    backwards, from wherever the head stands, and return to idle, as the recorded placements do.
+    Without a chip on the head nothing moves and a warning is logged.
+
+    First the slot's tag is read (``_check_chip_slot_tag``): the placement refuses a slot that
+    holds a chip. The chip counts as on the head until the attach line has played.
+
+    Args:
+      chip_number: the chip slot the chip was picked up from, 1 to 6.
+      recover_liquid: recover the chip's liquid after the placement; not captured, so refused.
+      liquid_class: the recovery's delays, with ``recover_liquid``.
+      with_model_updates: as for ``pick_up_chip``.
+
+    Raises:
+      MantisConfigurationError: without the slot's path or an RFID reader; nothing moves (on a v3
+        the head's position is read first).
+      MantisMotionError: if the arm is not brought up, the chip is from another slot (nothing
+        moves), or a motor faults; or if the slot's tag reads a chip, after the tag read only.
+      NotImplementedError: with ``recover_liquid``, which no capture has shown; on a v3 not parked,
+        as for ``pick_up_chip``. Nothing moves.
+    """
+    self._check_initialized(run_on_v3=True)
+    if recover_liquid:
+      raise NotImplementedError(
+        f"{self._driver.name}: a placement that recovers the liquid has not been captured; "
+        "nothing moves"
+      )
+    if self._current_chip is None:
+      logger.warning(
+        "[%s] no chip is on the head to place into slot %d", self._driver.name, chip_number
+      )
+      return
+    if chip_number != self._current_chip:
+      raise MantisMotionError(
+        f"{self._driver.name}: the chip on the head is from slot {self._current_chip}, not "
+        f"{chip_number}; place it back there"
+      )
+    path = self._get_chip_slot_path(slot=chip_number)
+    attach_line = self._get_attach_line(
+      path=path, chip_changer_route=self._get_chip_changer_route()
+    )
+    await self._check_v3_at_idle()
+    await self._check_chip_slot_tag(slot=chip_number, action="place_chip")
+    async with self._driver._show_action(action="place_chip"):
+      await self._move_through_chip_slot(
+        path=path[::-1],
+        attach_line=len(path) - 1 - attach_line,
+        current_chip=None,
+        attached_chip=None,
+        with_model_updates=with_model_updates,
+      )
+    logger.info("[%s] placed the chip back into slot %d", self._driver.name, chip_number)
 
   async def _park(self, *, with_model_updates: bool = False) -> None:
     """Park at idle and lower Z to ``SHUTDOWN_Z``, as in the recorded close.
@@ -2396,16 +2917,20 @@ class Arm:
     if not with_model_updates:  # else passed on after the last move
       await self._report_pose()
 
-  async def _halt(self) -> None:
+  async def _halt(self, *, park: bool = True) -> None:
     """Stop every motor at its default deceleration, then park a v4 arm if it was brought up and
     every motor stopped; a v3 arm is not parked until a v3 has run its moves.
 
     Each stop runs whether or not the one before it succeeded, its failure logged; the arm is no
     longer brought up after it. Without a park, where the motors stopped is read and logged.
+
+    Args:
+      park: False leaves the arm where it stopped and, if every motor stopped, still brought up.
     """
     initialized, self._initialized = self._initialized, False
     if self._get_generation() == "v3":
-      await self._stop_motors(motors=(*ARM_MOTORS, Z_MOTOR))
+      if await self._stop_motors(motors=(*ARM_MOTORS, Z_MOTOR)) and not park:
+        self._initialized = initialized  # brought up still, so a chip can be placed back
       await self._log_where_it_stopped()
       return
     if not await self._stop_motors(motors=(*ARM_MOTORS, Z_MOTOR)):
@@ -2413,7 +2938,8 @@ class Arm:
         logger.warning("[%s] a motor did not stop; the arm is not parked", self._driver.name)
       await self._log_where_it_stopped()
       return
-    if not initialized:
+    if not initialized or not park:
+      self._initialized = initialized
       await self._log_where_it_stopped()
       return
     try:
