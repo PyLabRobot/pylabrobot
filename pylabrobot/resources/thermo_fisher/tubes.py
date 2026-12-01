@@ -8,8 +8,7 @@ def thermo_TS_low_dna_binding_tube_1500uL_Vb(name: str) -> Tube:
 
   The standard polypropylene tube (3404-DLB) and the biobased polypropylene
   Sustain Series tube (3401-DLB) share the same drawing on page 4 of
-  :download:`Thermo Fisher specification SPEC-8341279
-  </../pylabrobot/resources/thermo_fisher/engineering_diagrams/thermo_TS_low_dna_binding_tube_1500uL_Vb.pdf>`.
+  Thermo Fisher specification SPEC-8341279.
 
   The footprint uses the metric table's 10.4 mm nominal body diameter. The
   imperial table lists 0.43 in (10.92 mm). The rim extends beyond the modeled
