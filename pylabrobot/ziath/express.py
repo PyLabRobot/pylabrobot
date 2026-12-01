@@ -336,8 +336,8 @@ def decode_rack(
   Args:
     images: Sensor name (``"1even"``, ``"1odd"``, ``"2even"``, ``"2odd"``) to 1280x960 image.
     calibration: Well calibration of this unit.
-    empty_threshold: Positions without a code whose centre texture is below this are ``EMPTY``;
-      above it they are ``NOREAD``.
+    empty_threshold: Positions whose centre texture is below this are ``EMPTY`` and are not
+      decoded. Others are ``OK`` when a code is read, otherwise ``NOREAD``.
     positions: Only decode these positions (default: all 96, row-major A1 ... H12).
     use_libdmtx: Retry positions zxing cannot read with libdmtx (needs ``pylibdmtx``). Adds up to
       about 0.8 s per unread tube. Default: use it if it is installed.
@@ -356,33 +356,32 @@ def decode_rack(
   reads = []
   for position in positions:
     views = calibration.candidates(position)
+    sensor, x, y = views[0]
+    texture = _texture(images[sensor], x, y, int(round(0.26 * calibration.sensors[sensor].pitch)))
+    if texture is not None and texture < empty_threshold:
+      # A blank position: no tube, so no code to look for.
+      reads.append(PositionRead(position, "EMPTY", None, sensor, None, texture))
+      continue
     code = method = None
-    for sensor, x, y in views:  # fall back to the second view of row D
-      pitch = calibration.sensors[sensor].pitch
-      crop = _crop(images[sensor], x, y, int(round(0.57 * pitch)))
+    for view_sensor, vx, vy in views:  # fall back to the second view of row D
+      crop = _crop(
+        images[view_sensor], vx, vy, int(round(0.57 * calibration.sensors[view_sensor].pitch))
+      )
       for name, variant in _crop_variants(crop):
         found = _read_codes(variant)
         if found:
-          code, method = found[0][2], name
+          code, method, sensor = found[0][2], name, view_sensor
           break
       if code is not None:
         break
-    sensor, x, y = views[0] if code is None else (sensor, x, y)
-    pitch = calibration.sensors[sensor].pitch
-    texture = _texture(images[sensor], x, y, int(round(0.26 * pitch)))
-    if code is None and use_libdmtx and not (texture is not None and texture < empty_threshold):
+    if code is None and use_libdmtx:
       for view_sensor, vx, vy in views:
         half = int(round(0.57 * calibration.sensors[view_sensor].pitch))
         code = _read_code_libdmtx([_crop(images[view_sensor], vx, vy, half)])
         if code is not None:
           sensor, method = view_sensor, "libdmtx"
           break
-    if code is not None:
-      status: ScanStatus = "OK"
-    elif texture is not None and texture < empty_threshold:
-      status = "EMPTY"
-    else:
-      status = "NOREAD"
+    status: ScanStatus = "OK" if code is not None else "NOREAD"
     reads.append(PositionRead(position, status, code, sensor, method, texture))
   return reads
 
