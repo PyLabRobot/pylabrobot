@@ -2205,5 +2205,37 @@
     "code_slug": "gyger/certus_flex",
     "doc_slug": "gyger/certus_flex/hello-world",
     "notes": "Plate plans, coordinated channels, calibration reuse, run controls, and maintenance. Angled FLEX8 tested over direct Ethernet; INCO server and other heads use offline fixtures."
+  },
+  {
+    "id": "ziath-datapaq",
+    "vendor": "Ziath",
+    "name": "DataPaq 2D rack scanners (Express, Mirage, Cube)",
+    "kind": "barcode scanner",
+    "capabilities": [
+      "barcode reading"
+    ],
+    "status": "wip",
+    "api": "pylabrobot.ziath.ZiathDataPaq",
+    "api_version": "v1",
+    "code_slug": "ziath/datapaq",
+    "doc_slug": "ziath/datapaq/hello-world",
+    "oem": "https://ziath.com/",
+    "needs_hardware_testing": true
+  },
+  {
+    "id": "ziath-express",
+    "vendor": "Ziath",
+    "name": "Express rack scanner (direct)",
+    "kind": "barcode scanner",
+    "capabilities": [
+      "barcode reading"
+    ],
+    "status": "wip",
+    "api": "pylabrobot.ziath.ZiathExpress",
+    "api_version": "v1",
+    "code_slug": "ziath/express",
+    "doc_slug": "ziath/express/hello-world",
+    "oem": "https://ziath.com/",
+    "notes": "Direct camera-socket driver with built-in Data Matrix decoding. Tested on one Express unit with a 96 tube rack: every intact tube code read (88 of 88) in about 9 s with exposure 100 and the libdmtx fallback; only physically damaged codes are NOREAD."
   }
 ]
