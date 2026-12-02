@@ -43,6 +43,9 @@ def _mixing_speed_name(preset: Optional[str]) -> Optional[str]:
   return {
     "563b24fa-2eb7-4497-928b-5e91b740a01e": "medium",
     "2e7c9f99-d2c0-4baf-b04c-979e0ee3de00": "slow",
+    "6e89445e-98b2-43c5-8ae5-c37ed517f506": "fast",
+    "c220b7c5-b952-4b62-a960-4928ee0a2ede": "half mix",
+    "abdb4a51-cbc4-4d8f-925f-f4a46224a254": "bottom mix",
     "medium": "medium",
     "slow": "slow",
     "fast": "fast",
@@ -116,7 +119,8 @@ def _substeps(
     block = commands[index : index + 7]
     words = [c.text for c in block]
     if (
-      re.fullmatch(r"MOH \d+ 100", words[0])
+      # Some 96DW exports enter the first cycle at 25, then repeat at 100.
+      re.fullmatch(r"MOH \d+ (?:25|100)", words[0])
       and words[1:5] == ["MOM 460", "WAI 1 150", "WAI 1", "MOH 650 8"]
       and re.fullmatch(r"WAI 1 \d+", words[5])
       and words[6] == "WAI 1"
@@ -194,7 +198,7 @@ def progress_spans(protocol: FlexProtocol, commands: tuple[FlexCommand, ...]) ->
       steps.append(step)
     pending.extend(reversed(step.findall("Steps/*")))
   codes = {
-    "Mix": {"6", "7", "8"},
+    "Mix": {"3", "6", "7", "8"},
     "Dry": {"4"},
     "Pause": {"10", "11"},
     "CollectBeads": {"2"},
@@ -203,7 +207,7 @@ def progress_spans(protocol: FlexProtocol, commands: tuple[FlexCommand, ...]) ->
   typed_markers = {
     i
     for i, c in enumerate(commands)
-    if re.fullmatch(r'TXT (?:2|4|6|7|8|10|11) "[^"\r\n]*"', c.text)
+    if re.fullmatch(r'TXT (?:2|3|4|6|7|8|10|11) "[^"\r\n]*"', c.text)
   }
   markers = []
   for i, command in enumerate(commands):

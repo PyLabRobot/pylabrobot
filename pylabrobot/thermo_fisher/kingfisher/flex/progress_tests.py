@@ -11,6 +11,58 @@ from .test_helpers import bdz_bytes
 class ProgressTests(unittest.TestCase):
   """Keep protocol labels and motion evidence separate from inferred presentation."""
 
+  def test_wash_markers_keep_step_and_collection_boundaries(self) -> None:
+    """Wash icon 3 identifies a Mix step and cannot absorb the following wash."""
+    steps = STEPS.replace(
+      '<Mix name="Arbitrary step 42" enabled="true">',
+      '<Mix name="Wash 1" enabled="true"><Image>Wash</Image>',
+    )
+    steps += steps.replace('name="Wash 1"', 'name="Wash 2"')
+    script = "".join(
+      f'TXT 3 "Wash_{index}"\n{MIX}\n{MIX}\n{COLLECT}\n{COLLECT}\n' for index in (1, 2)
+    )
+    protocol = read_flex_bdz(bdz_bytes(script, steps=steps))
+    commands = protocol.preflight()
+    self.assertEqual(
+      [c.text for c in commands if c.opcode == "TXT"], ['TXT 3 "Wash_1"', 'TXT 3 "Wash_2"']
+    )
+    spans = progress_spans(protocol, commands)
+    step_spans = [s for s in spans if s.operation == "step"]
+    self.assertEqual([s.details["step_name"] for s in step_spans], ["Wash 1", "Wash 2"])
+    self.assertTrue(all(s.details["step_type"] == "Mix" for s in step_spans))
+    self.assertTrue(all(not s.details["unmapped_features"] for s in step_spans))
+    for name in ("Wash 1", "Wash 2"):
+      collections = [
+        s for s in spans if s.operation == "collect_beads" and s.details["step_name"] == name
+      ]
+      self.assertEqual([s.details["cycle_index"] for s in collections], [1, 2])
+
+  def test_all_flex_mixing_presets_keep_names_and_original_ids(self) -> None:
+    """Exported Flex presets retain their labels across BDZ parsing and annotation."""
+    for preset, label, motion in (
+      ("2e7c9f99-d2c0-4baf-b04c-979e0ee3de00", "slow", "MOH 640 20 0 6000 0"),
+      ("563b24fa-2eb7-4497-928b-5e91b740a01e", "medium", "MOH 640 200 0 6000 0"),
+      ("6e89445e-98b2-43c5-8ae5-c37ed517f506", "fast", "MOH 640 400 0 6000 0"),
+      ("c220b7c5-b952-4b62-a960-4928ee0a2ede", "half mix", "MOH 645 250 0 6000 0"),
+      ("abdb4a51-cbc4-4d8f-925f-f4a46224a254", "bottom mix", "MOH 645 500 0 6000 0"),
+    ):
+      with self.subTest(preset=label):
+        steps = (
+          '<Mix name="Mix1"><Mixing><Shakes>'
+          f'<Shake duration="PT1M" speed="{preset}" />'
+          "</Shakes><LoopCount>1</LoopCount></Mixing>"
+          '<Plates><Plate id="plate" /></Plates></Mix>'
+        )
+        protocol = read_flex_bdz(bdz_bytes(f'TXT 8 "Mix1"\n{motion}\n', steps=steps))
+        spans = progress_spans(protocol, protocol.preflight())
+        mix = next(span for span in spans if span.operation == "mix")
+        self.assertEqual(mix.details["mixing_speed"], label)
+        self.assertEqual(mix.details["mixing_speed_preset"], preset)
+        self.assertEqual(mix.details["duration"], 60)
+        self.assertEqual(mix.details["phase"], "mixing")
+        self.assertEqual(mix.details["segment_index"], 1)
+        self.assertFalse(spans[0].details["unmapped_features"])
+
   def test_segment_parameters_follow_mixing_speeds_loops_and_collection(self) -> None:
     """Each matched motion keeps its own Flex preset and substep position."""
     steps = STEPS.replace(
@@ -60,6 +112,18 @@ class ProgressTests(unittest.TestCase):
     self.assertFalse(any(s.operation == "collect_beads" for s in spans))
     step = next(s for s in spans if s.operation == "step")
     self.assertIn("collection_cycles", step.details["unmapped_features"])
+
+  def test_slow_first_collection_entry_keeps_all_cycles(self) -> None:
+    """A 25-speed first entry and 100-speed repeat retain metadata-checked cycles."""
+    first_cycle = COLLECT.replace("MOH 627 100", "MOH 627 25")
+    script = f'TXT 8 "Arbitrary_step_42"\n{MIX}\n{MIX}\n{first_cycle}\n{COLLECT}\n'
+    protocol = read_flex_bdz(bdz_bytes(script, steps=STEPS))
+    spans = progress_spans(protocol, protocol.preflight())
+    collections = [s for s in spans if s.operation == "collect_beads"]
+    self.assertEqual([s.details["cycle_index"] for s in collections], [1, 2])
+    self.assertEqual([s.details["duration"] for s in collections], [5, 5])
+    self.assertTrue(all(s.details["cycle_count"] == 2 for s in collections))
+    self.assertFalse(spans[0].details["unmapped_features"])
 
   def test_unmatched_metadata_cannot_absorb_next_step(self) -> None:
     """Unknown script labels remain boundaries instead of borrowing another step's metadata."""
