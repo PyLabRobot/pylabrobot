@@ -148,13 +148,18 @@
     "kind": "plate reader",
     "capabilities": [
       "absorbance",
-      "fluorescence",
-      "luminescence"
+      "heating",
+      "shaking"
     ],
-    "status": "full",
-    "api_version": "v0",
+    "status": "mostly",
+    "api_version": "v1",
     "manager": "https://discuss.pylabrobot.org/u/rickwierenga",
-    "oem": "https://www.agilent.com/en/product/microplate-instrumentation/microplate-readers/multimode-microplate-readers/biotek-synergy-ht-multi-mode-reader-1623194"
+    "oem": "https://www.agilent.com/en/product/microplate-instrumentation/microplate-readers/multimode-microplate-readers/biotek-synergy-ht-multi-mode-reader-1623194",
+    "needs_hardware_testing": false,
+    "api": "pylabrobot.agilent.biotek.synergy_ht.SynergyHT",
+    "code_slug": "agilent/biotek/synergy_ht",
+    "doc_slug": "agilent/synergy_ht/hello-world",
+    "notes": "Endpoint absorbance with optional shaking before reads on built-in 24- and 96-well plates."
   },
   {
     "id": "agrowtek-pump-array",
@@ -259,6 +264,26 @@
     "api_version": "v0",
     "manager": "https://discuss.pylabrobot.org/u/camillomoschner",
     "oem": "https://www.bmglabtech.com/en/clariostar-plus/"
+  },
+  {
+    "id": "bmg-vantastar",
+    "needs_hardware_testing": true,
+    "vendor": "BMG Labtech",
+    "name": "VANTAstar",
+    "kind": "plate reader",
+    "capabilities": [
+      "absorbance",
+      "fluorescence",
+      "luminescence",
+      "heating",
+      "shaking"
+    ],
+    "status": "wip",
+    "api": "pylabrobot.bmg_labtech.VANTAstar",
+    "api_version": "v1",
+    "code_slug": "bmg_labtech/vantastar",
+    "doc_slug": "bmg_labtech/vantastar/hello-world",
+    "oem": "https://www.bmglabtech.com/en/vantastar/"
   },
   {
     "id": "brooks-preciseflex",
@@ -403,15 +428,30 @@
   },
   {
     "id": "formulatrix-mantis",
+    "needs_hardware_testing": true,
     "vendor": "Formulatrix",
     "name": "Mantis",
+    "models": [
+      {
+        "name": "v3",
+        "needs_hardware_testing": false
+      },
+      {
+        "name": "v4"
+      }
+    ],
     "kind": "bulk dispenser",
     "capabilities": [
       "dispensing"
     ],
     "status": "wip",
+    "api": "pylabrobot.formulatrix.Mantis",
+    "api_version": "v1",
+    "code_slug": "formulatrix/mantis",
+    "doc_slug": "formulatrix/mantis/hello-world",
     "manager": "https://discuss.pylabrobot.org/u/rickwierenga",
-    "oem": "https://formulatrix.com/liquid-handling-systems/mantis-liquid-handler/"
+    "oem": "https://formulatrix.com/liquid-handling-systems/mantis-liquid-handler/",
+    "notes": "V3 arm initialization, pneumatic plate clamping and LC3 carousel positioning; dispensing is not supported."
   },
   {
     "id": "hamilton-heater-shaker",
@@ -682,11 +722,26 @@
       "heating",
       "active cooling"
     ],
-    "status": "mostly",
-    "api_version": "v0",
+    "status": "wip",
+    "api_version": "v1",
     "doc_slug": "inheco/odtc/hello-world",
     "manager": "https://discuss.pylabrobot.org/u/rickwierenga",
-    "oem": "https://www.inheco.com/odtc.html"
+    "oem": "https://www.inheco.com/odtc.html",
+    "api": "pylabrobot.inheco.ODTC",
+    "code_slug": "inheco/odtc",
+    "needs_hardware_testing": true,
+    "models": [
+      {
+        "name": "96-well",
+        "status": "wip",
+        "needs_hardware_testing": true
+      },
+      {
+        "name": "384-well",
+        "status": "wip",
+        "needs_hardware_testing": true
+      }
+    ]
   },
   {
     "id": "inheco-scila",
@@ -1782,7 +1837,11 @@
       "arm"
     ],
     "status": "mostly",
-    "api_version": "v0",
+    "api_version": "v1",
+    "api": "pylabrobot.paa.KX2",
+    "code_slug": "paa/kx2",
+    "doc_slug": "paa/kx2/hello-world",
+    "needs_hardware_testing": false,
     "manager": "https://discuss.pylabrobot.org/u/rickwierenga"
   },
   {
@@ -2099,5 +2158,52 @@
     "code_slug": "li_cor/odyssey",
     "doc_slug": "li_cor/odyssey/hello-world",
     "notes": "HTTP scan control and TIFF retrieval; port pending hardware verification."
+  },
+  {
+    "id": "thermo-fisher-kingfisher-flex",
+    "vendor": "Thermo Fisher",
+    "name": "KingFisher Flex",
+    "kind": "magnetic particle processor",
+    "capabilities": ["magnetic bead processing"],
+    "status": "basic",
+    "needs_hardware_testing": false,
+    "api": "pylabrobot.thermo_fisher.kingfisher.flex.KingFisherFlex",
+    "api_version": "v1",
+    "code_slug": "thermo_fisher/kingfisher/flex",
+    "doc_slug": "thermo_fisher/kingfisher/flex/hello-world",
+    "notes": "Tested on actual KingFisher Flex hardware with the 96-well head and 96DW plates only, on macOS/firmware 1.01.0. Other heads, including the 24-well head, have not been tested. Local BDZ execution checks include 37 C heating, beads, drying and PLR confirmations. Requires plate bindings and reconciled inventory. Resource-aware ManualOperator host and physical-Start transfers tested in two-plate runs, plus a host-confirmed reagent-addition intervention. Robotic transfers are application-owned. Partial tip pickup remains unresolved; other formats, onboard protocol management and general protocol authoring remain unsupported."
+  },
+  {
+    "id": "thermo-fisher-kingfisher-presto",
+    "vendor": "Thermo Fisher",
+    "name": "KingFisher Presto",
+    "kind": "magnetic particle processor",
+    "capabilities": [
+      "magnetic bead processing",
+      "heating"
+    ],
+    "status": "wip",
+    "needs_hardware_testing": true,
+    "api": "pylabrobot.thermo_fisher.kingfisher.presto.KingFisherPresto",
+    "api_version": "v1",
+    "code_slug": "thermo_fisher/kingfisher/presto",
+    "doc_slug": "thermo_fisher/kingfisher/presto/hello-world",
+    "notes": "USB HID protocol control; pending hardware and manufacturer-file verification."
+  },
+  {
+    "id": "gyger-certus-flex",
+    "vendor": "Fritz Gyger",
+    "name": "CERTUS FLEX",
+    "kind": "bulk dispenser",
+    "capabilities": [
+      "dispensing"
+    ],
+    "status": "mostly",
+    "needs_hardware_testing": false,
+    "api": "pylabrobot.gyger.CertusFlex",
+    "api_version": "v1",
+    "code_slug": "gyger/certus_flex",
+    "doc_slug": "gyger/certus_flex/hello-world",
+    "notes": "Plate plans, coordinated channels, calibration reuse, run controls, and maintenance. Angled FLEX8 tested over direct Ethernet; INCO server and other heads use offline fixtures."
   }
 ]

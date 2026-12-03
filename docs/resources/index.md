@@ -21,6 +21,7 @@ The PLR Resource Management System consists of two key components, each serving 
 :hidden:
 
 introduction
+assigning-resources
 custom-resources
 ```
 
@@ -99,10 +100,11 @@ PLR's `Resource` subclasses in the inheritance tree are:
   <!-- Others -->
   <tr><td>├── <a href="itemized-resource/tiprack/tip-spot.html">TipSpot</a></td></tr>
   <tr><td>├── Lid</td></tr>
+  <tr><td>├── <a href="petri-dish-holder/petri-dish-holder.html">PetriDishHolder</a></td></tr>
   <tr><td>├── <a href="plate-adapter/plate-adapter.html">PlateAdapter</a></td></tr>
 
   <tr><td>├── ResourceStack</td></tr>
-  <tr><td>│   └── <a href="resource-holder/plate-holder.html">NestedTipRackStack (to be made)</a></td></tr>
+  <tr><td>│   └── <a href="itemized-resource/tiprack/nested-tip-rack.html">Nested tip rack stack</a></td></tr>
 
   <tr><td>└── Workcell (to be made)</td></tr>
 </table>
@@ -133,6 +135,7 @@ itemized-resource/itemized-resource
 itemized-resource/tube-rack/tube-rack
 resource-holder/resource-holder
 plate-adapter/plate-adapter
+petri-dish-holder/petri-dish-holder
 resource-stack/resource-stack
 ```
 
@@ -173,6 +176,7 @@ library/agenbio
 library/agilent
 library/alpaqua
 library/azenta
+library/beckman_coulter
 library/bioer
 library/biorad
 library/boekel
@@ -181,15 +185,18 @@ library/cellvis
 library/corning
 library/eppendorf
 library/falcon
+library/formulatrix
 library/greiner
 library/hamilton
 library/imcs
+library/mckesson
 library/nest
 library/opentrons
 library/perkin_elmer
 library/pioreactor
 library/porvair
 library/revvity
+library/sarstedt
 library/sergi
 library/thermo_fisher
 library/vwr

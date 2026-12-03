@@ -28,6 +28,8 @@ import websockets
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.corning import cor_96_wellplate_360uL_Fb
 from pylabrobot.resources.hamilton import hamilton_96_tiprack_50uL_NTR
+from pylabrobot.resources.hamilton.star_decks import STARDeck, STARLetDeck
+from pylabrobot.resources.hamilton.vantage_decks import VantageDeck
 from pylabrobot.resources.plate import Plate
 from pylabrobot.resources.resource import Resource
 from pylabrobot.resources.resource_holder import ResourceHolder
@@ -61,15 +63,20 @@ PLATFORM_FLAGS = (
   else ["--use-angle=swiftshader", "--no-sandbox", "--disable-dev-shm-usage"]
 )
 FS_PORT, WS_PORT = free_ports(2)
+# Seconds a browser has to come up: a test's, and the module's first, which on a fresh runner also
+# loads Chrome, its fonts and its software renderer from cold (up to tens of seconds).
+ATTACH_TIMEOUT = 30.0
+FIRST_ATTACH_TIMEOUT = 120.0
 
 
 class Browser:
   """Headless Chrome, driven over the devtools protocol. Enough of it to load a page and ask it
   questions. Each one has a devtools port of its own: the last may still be letting go of its."""
 
-  def __init__(self) -> None:
-    self._cdp_port = free_ports(1)[0]
+  def __init__(self, attach_timeout: float = ATTACH_TIMEOUT) -> None:
+    self._attach_timeout = attach_timeout
     self._profile = tempfile.mkdtemp()
+    self._stderr = tempfile.TemporaryFile(mode="w+b")
     self._chrome: Optional[subprocess.Popen] = None
     self._socket: Any = None
     self._id = 0
@@ -79,7 +86,7 @@ class Browser:
       [
         CHROME,
         "--headless=new",
-        f"--remote-debugging-port={self._cdp_port}",
+        "--remote-debugging-port=0",
         f"--user-data-dir={self._profile}",
         "--enable-unsafe-webgpu",
         *PLATFORM_FLAGS,
@@ -88,20 +95,28 @@ class Browser:
         "about:blank",
       ],
       stdout=subprocess.DEVNULL,
-      stderr=subprocess.DEVNULL,
+      stderr=self._stderr,
     )
     # A browser nobody attached to would outlive the test, so a failed attach lets go of it.
     try:
-      deadline = time.monotonic() + 30
+      deadline = time.monotonic() + self._attach_timeout
       while True:
         try:
-          tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self._cdp_port}/json"))
+          with open(os.path.join(self._profile, "DevToolsActivePort")) as active_port:
+            port = int(active_port.readline())
+          with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=1) as response:
+            tabs = json.load(response)
           url = next(t["webSocketDebuggerUrl"] for t in tabs if t["type"] == "page")
-          self._socket = await websockets.connect(url, max_size=None)
+          self._socket = await websockets.connect(url, max_size=None, open_timeout=1)
           return self
-        except Exception:
-          if time.monotonic() >= deadline:
-            raise RuntimeError("could not attach to a headless browser") from None
+        except Exception as error:
+          if self._chrome.poll() is not None or time.monotonic() >= deadline:
+            self._stderr.seek(0)
+            diagnostics = self._stderr.read().decode(errors="replace")
+            raise RuntimeError(
+              f"could not attach to a headless browser (exit code {self._chrome.poll()}):\n"
+              f"{diagnostics}"
+            ) from error
           await asyncio.sleep(0.1)
     except BaseException:
       await self.__aexit__()
@@ -116,6 +131,7 @@ class Browser:
       self._chrome.wait(timeout=5)  # reaped, or every test leaves a zombie behind
       self._chrome = None
     shutil.rmtree(self._profile, ignore_errors=True)
+    self._stderr.close()
 
   async def _call(self, method: str, params: Optional[dict] = None, timeout: float = 20.0) -> Any:
     """Send one command and wait for its reply, stepping over the notifications in between.
@@ -184,6 +200,11 @@ class Browser:
         raise AssertionError(f"the page never answered within {seconds:.0f}s: {expression}")
       await asyncio.sleep(0.1)
 
+  async def reload(self) -> None:
+    """Wait for the old document to be replaced before inspecting the reloaded page."""
+    await self.evaluate("window.__plrReloading = true; location.reload()")
+    await self.settle("window.__plrReloading === undefined && document.readyState === 'complete'")
+
   async def frames(self, count: int = 2) -> None:
     """Wait for `count` animation frames: what the page drew before them is on screen by then."""
     step = "(n) => (n ? requestAnimationFrame(() => step(n - 1)) : done())"
@@ -194,6 +215,17 @@ class Browser:
         "awaitPromise": True,
       },
     )
+
+
+async def _warm_up() -> None:
+  async with Browser(attach_timeout=FIRST_ATTACH_TIMEOUT):
+    pass
+
+
+def setUpModule() -> None:
+  """Start and close one browser before any test, so a cold start is not one test's to pay."""
+  if CHROME:
+    asyncio.run(_warm_up())
 
 
 def _png_luminance(png: bytes) -> List[List[int]]:
@@ -346,6 +378,36 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
       # worked out again. Forgetting that is what left a 96-head standing still while its arm swept.
       self.assertEqual(await self.world_x(browser, "rider"), 720)
 
+  async def test_a_link_stays_on_its_joint_while_it_glides(self):
+    """With glide on, a location eased while its rotation jumped, so a link turned about its joint
+    left the joint mid-glide. The rider turns 90 degrees about a point 20 mm along its own x."""
+    async with Browser() as browser:
+      await self.page(browser)
+      # The glide is stepped from here: a software renderer draws too few frames to catch it.
+      await browser.evaluate("import('./live.js').then((live) => { window.live = live; })")
+      await browser.settle("window.live !== undefined", 10)
+      await browser.evaluate("window.live.setGlideSeconds(1000)")
+      # The carrier stands at 100, 100 and the rider at 20, 20 on it: the joint is at 140, 120.
+      joint, end = (140.0, 120.0), (140.0, 100.0)
+      self.rider.rotate_to(z=90, pivot_coordinate=Coordinate(20, 0, 0))
+      await browser.settle("window.live.glides.size > 0", 10)
+      drawn = await browser.evaluate(
+        "Array.from({ length: 11 }, () => {"
+        " const at = window.plrViewer.worldOf('rider').slice(0, 2);"
+        " window.live.updateGlides(100); return at; })"
+      )
+      self.assertAlmostEqual(
+        drawn[-1][0], end[0], delta=1e-3, msg="did not end where the tree says"
+      )
+      self.assertAlmostEqual(
+        drawn[-1][1], end[1], delta=1e-3, msg="did not end where the tree says"
+      )
+      between = [(x, y) for x, y in drawn if 120.5 < x < end[0] - 0.5]
+      self.assertGreater(len(between), 3, "never drawn between the two ends: it did not glide")
+      for x, y in drawn:
+        off = ((x - joint[0]) ** 2 + (y - joint[1]) ** 2) ** 0.5
+        self.assertAlmostEqual(off, 20, delta=0.2, msg=f"{x:.1f}, {y:.1f} left the joint")
+
   async def test_a_quality_level_changes_the_pixel_ratio_and_the_lighting(self):
     """The page steps quality down on its own when frames are slow; the levels are driven here.
     On a screen of two device pixels per CSS pixel, or the lowest level's ratio is the full one."""
@@ -484,7 +546,9 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
     async with Browser() as browser:
       await self.page(browser, "carrier")
       self.assertEqual(await browser.evaluate("location.href"), f"{self.viewer.url.split('#')[0]}")
-      await browser.evaluate("location.reload()")
+      loaded_at = await browser.evaluate("performance.timeOrigin")
+      await browser.reload()
+      self.assertNotEqual(await browser.evaluate("performance.timeOrigin"), loaded_at)
       await browser.settle("window.plrViewer && window.plrViewer.resources().length", 30)
       self.assertIn(self.viewer.token, await browser.evaluate("window.WS_URL"))
 
@@ -700,6 +764,29 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(self.viewer.rebuilds, 1, "the arrival did not cost the scene it must")
       self.assertGreater(len(seen), 0, "nothing was sampled while the scene was rebuilt")
       self.assertEqual(min(seen), drawn, f"the models went away and came back: {seen}")
+
+  async def test_a_deck_marks_the_far_edge_of_its_last_track_if_it_reaches_that_far(self):
+    """A STAR-family deck and its loading tray close their last track, with no number on that mark.
+    A Vantage's last track ends past the end of its deck, turned or not, so it has no such mark."""
+    starlet = STARLetDeck(name="starlet")
+    starlet.get_or_create_autoload_loading_tray("starlet_tray")
+    turned = VantageDeck(size=1.3, name="turned_vantage", with_trash=False)
+    turned.rotate(z=37.5)
+    decks = (starlet, STARDeck(name="star"), VantageDeck(size=1.3, name="vantage"), turned)
+    for i, deck in enumerate(decks):
+      self.facility.assign_child_resource(deck, location=Coordinate(0, 1000 * i, 0))
+    async with Browser() as browser:
+      await self.page(browser, ready="turned_vantage")
+      await browser.evaluate("import('./marks.js').then((marks) => { window.marks = marks; })")
+      await browser.settle("window.marks?.gridMarks.length === 5", 10)
+      drawn = await browser.evaluate(
+        "window.marks.gridMarks.map((group) => {"
+        " const solid = group.children.find((child) => child.userData.mark === 'solid');"
+        " const { position } = solid.geometry.attributes;"
+        " return [position.count / 2, position.getX(position.count - 1)]; })"
+      )
+      self.assertEqual(drawn, [[31, 775], [31, 779], [55, 1315], [54, 1225], [54, 1225]])
+      self.assertEqual(await browser.evaluate("window.marks.gridLabels.length"), 7 + 7 + 3 * 11)
 
   async def test_a_facility_framed_from_far_off_is_drawn(self):
     """Both cameras had fixed clip planes - 20 m deep - and only the perspective one was refitted

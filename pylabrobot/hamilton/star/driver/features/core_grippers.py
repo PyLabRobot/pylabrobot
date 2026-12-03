@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
+import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Tuple, Union, cast
 
 from pylabrobot.hamilton.star.driver.errors import STARFirmwareError
 from pylabrobot.hamilton.star.driver.lock import _FirmwareLock
+from pylabrobot.lib.pick_and_place.assignment import assign_placed_resource
+from pylabrobot.lib.pick_and_place.locations import (
+  get_grip_height,
+  get_grip_location,
+  get_pick_location,
+  get_place_location,
+  get_rotation_wrt,
+)
 from pylabrobot.lib.spatial.occupancy import get_resource_at_location
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.deck import Deck
@@ -21,7 +31,6 @@ from pylabrobot.resources.hamilton.core_grippers import HamiltonCoreGrippers
 from pylabrobot.resources.head_tool import HeadTool
 from pylabrobot.resources.resource import Resource
 from pylabrobot.resources.resource_holder import ResourceHolder
-from pylabrobot.resources.resource_state import place_resource
 
 if TYPE_CHECKING:
   from ..master import STARDriver
@@ -35,6 +44,9 @@ _DEPOSIT_BELOW_PICK_UP = 20.0
 # How far below its top a resource may be gripped, in mm: lower, its top presses into the pipetting
 # head the grippers hang from.
 _MAX_PICKUP_DISTANCE_FROM_TOP = 20.0
+# A mounted tool's overhang as the device reads it (`request_tip_overhang`), in mm: its tip-table
+# length 30.0 less 8.0 fitting depth. A 10 uL tip reads 21.9, one 0.1 mm step less.
+_CORE_GRIPPER_TOOL_OVERHANG = 22.0
 
 
 @dataclasses.dataclass
@@ -55,6 +67,8 @@ class CoreGrippers:
   default_z_acceleration_with_resource_held: float = 150.0
   # Height the channels travel at and are left at around a tool command, in mm.
   default_minimum_traverse_height: float = 280.0
+  # Y gap a channel carrying a tool keeps beyond its width from its neighbours, in mm.
+  tool_width_margin: float = 5.0
 
   def __init__(
     self, driver: "STARDriver", configuration: Optional[CoreGrippersConfiguration] = None
@@ -73,7 +87,7 @@ class CoreGrippers:
     self._tools_taken_from: Optional[Tuple[float, float, float, float, float]] = None
     # Each mounted tool, the holder it came from and where in it, to put it back in the model.
     self._parked_tools: List[Tuple[HeadTool, Optional[Resource], Optional[Coordinate]]] = []
-    self._pickup_distance_from_top: Optional[float] = None
+    self._grip_height: Optional[float] = None
     self._holding_resource_width: Optional[float] = None
     self._held_resource: Optional[Resource] = None
     self._taken_from: Optional[Tuple[Resource, Optional[Coordinate]]] = None
@@ -157,7 +171,7 @@ class CoreGrippers:
 
   def _clear_held_state(self) -> None:
     self._holding_resource_width = None
-    self._pickup_distance_from_top = None
+    self._grip_height = None
     self._held_resource = None
     self._taken_from = None
 
@@ -169,24 +183,24 @@ class CoreGrippers:
     return shaft.tip if shaft is not None and shaft.has_tip() else None
 
   def _hang_held_resource_on_the_front_tool(self) -> None:
-    """Hang the held resource from the front tool where the jaws hold it, so it rides with them.
+    """Hang the held resource from the front tool where the fingers hold it, so it rides with them.
 
-    Its centre at the jaws' centre, its top `pickup_distance_from_top` above the grip line - the
-    front channel's stop disc less the tool's overhang. Nothing happens while nothing models them.
+    Its centre at the fingers' centre, its bottom `_grip_height` below the grip line - the front
+    channel's stop disc less the tool's overhang. Nothing happens while nothing models them.
     """
-    held, from_top, tool = self._held_resource, self._pickup_distance_from_top, self._front_tool()
-    if held is None or from_top is None or not isinstance(tool, HamiltonCoreGripperTool):
+    held, grip_height, tool = self._held_resource, self._grip_height, self._front_tool()
+    if held is None or grip_height is None or not isinstance(tool, HamiltonCoreGripperTool):
       return
     back = self._pipettes.get_reference_point_location(cast(int, self._back_channel))
     front = self._pipettes.get_reference_point_location(cast(int, self._front_channel))
     if back is None or front is None:
       return
     grip_line = front.z - (tool.get_size_z() - tool.fitting_depth - tool.grip_line_height)
-    center = held.center().rotated(held.get_absolute_rotation())
+    center = held.center().rotated(get_rotation_wrt(held, self._deck))
     lfb = Coordinate(
       front.x - center.x,
       (back.y + front.y) / 2 - center.y,
-      grip_line + from_top - held.get_absolute_size_z(),
+      grip_line - grip_height,
     )
     held.unassign()
     tool.assign_child_resource(held, location=lfb - tool.get_location_wrt(self._deck))
@@ -445,7 +459,7 @@ class CoreGrippers:
     self._require_mounted()
     if self._held_resource is not None:
       raise RuntimeError(
-        f"the grippers hold {self._held_resource.name}: put it down first with `drop_resource` "
+        f"the grippers hold {self._held_resource.name}: place it first with `place_resource` "
         "or `return_resource`, then return the tools"
       )
     pipettes = self._pipettes
@@ -548,9 +562,64 @@ class CoreGrippers:
   async def return_tools(self) -> None:
     """Put the tools back in their holder, if mounted.
 
-    A drop that fails leaves the channels holding them, and the model says so.
+    With nothing taken in the model, two neighbouring channels reading exactly the tools' overhang,
+    and no other within 0.1 mm of it, are taken to hold them. A drop that fails leaves the channels
+    holding them, and the model says so.
     """
     if not self._tools_mounted:
+      if self._tools_taken_from is not None:
+        return
+      pipettes = self._pipettes
+      sensed = [channel for channel, on in enumerate(await pipettes.sense_tip_presence()) if on]
+      overhangs = {
+        channel: await pipettes.request_tip_overhang(channel=channel) for channel in sensed
+      }
+      near = [
+        channel
+        for channel in sensed
+        if round(abs(overhangs[channel] - _CORE_GRIPPER_TOOL_OVERHANG), 1) <= 0.1
+      ]
+      if not near:
+        return
+      readings = [overhangs[channel] for channel in near]
+      if len(near) != 2 or near[1] != near[0] + 1 or set(readings) != {_CORE_GRIPPER_TOOL_OVERHANG}:
+        logger.warning(
+          "channels %s read %s mm below the stop disc: not the two neighbouring CoRe gripper tools "
+          "at %s mm, so nothing is returned",
+          near,
+          readings,
+          _CORE_GRIPPER_TOOL_OVERHANG,
+        )
+        return
+      logger.warning(
+        "channels %d and %d hold CoRe gripper tools the model did not know of (%s mm below the "
+        "stop disc): returning them to their holder",
+        *near,
+        readings,
+      )
+      # Where `pick_up_tools` takes them from; the model already has them in the holder.
+      holder = self._holder()
+      location = holder.get_location_wrt(self._deck, x="c")
+      top = max(
+        tool.get_location_wrt(self._deck, z="t").z
+        for tool in holder.children
+        if isinstance(tool, HeadTool)
+      )
+      self._back_channel, self._front_channel = near
+      self._tools_taken_from = (
+        location.x,
+        location.y + holder.back_channel_y_center,
+        location.y + holder.front_channel_y_center,
+        top,
+        top - 10.0,
+      )
+      try:
+        await self.drop_tools()
+      except BaseException:
+        # Not known whether they went back: the next call reads the channels again.
+        self._tools_taken_from = None
+        self._back_channel = self._front_channel = None
+        raise
       return
     await self.drop_tools()
     self._tools_mounted = False
@@ -573,61 +642,6 @@ class CoreGrippers:
   # ----------------------------------------
   # Resources
   # ----------------------------------------
-
-  def _resolve_pickup_distance(
-    self, resource: Resource, pickup_distance_from_top: Optional[float]
-  ) -> float:
-    """How far below the resource's top the jaws close: given, preferred, else 5 mm (as legacy)."""
-    if pickup_distance_from_top is not None:
-      return pickup_distance_from_top
-    if resource.preferred_pickup_location is not None:
-      logger.debug(
-        "Using preferred pickup location for resource %s as pickup_distance_from_top was "
-        "not specified.",
-        resource.name,
-      )
-      return resource.get_absolute_size_z() - resource.preferred_pickup_location.z
-    logger.debug(
-      "No preferred pickup location for resource %s. Using default pickup distance of 5mm "
-      "from top.",
-      resource.name,
-    )
-    return 5.0
-
-  def _compute_pickup_location(
-    self,
-    resource: Resource,
-    offset: Coordinate,
-    pickup_distance_from_top: float,
-  ) -> Coordinate:
-    center = resource.center().rotated(resource.get_absolute_rotation())
-    if resource.is_in_subtree_of(self._deck):
-      loc = resource.get_location_wrt(self._deck, "l", "f", "b") + center + offset
-    else:
-      loc = center + offset
-    return Coordinate(
-      loc.x, loc.y, loc.z + resource.get_absolute_size_z() - pickup_distance_from_top
-    )
-
-  def _compute_drop_location(
-    self, destination: Resource, offset: Coordinate, child: Optional[Coordinate] = None
-  ) -> Coordinate:
-    if self._held_resource is None or self._pickup_distance_from_top is None:
-      raise RuntimeError(
-        "drop_resource requires a prior pick_up_resource (held resource and grip height)."
-      )
-    held = self._held_resource
-    from_top = self._pickup_distance_from_top
-    if child is None:
-      child = (
-        destination.get_default_child_location(held)
-        if isinstance(destination, ResourceHolder)
-        else Coordinate.zero()
-      )
-    center = held.center().rotated(held.get_absolute_rotation())
-    plate_lfb = destination.get_location_wrt(self._deck, "l", "f", "b") + child
-    loc = plate_lfb + center + offset
-    return Coordinate(loc.x, loc.y, loc.z + held.get_absolute_size_z() - from_top)
 
   # -- firmware ------------------------------------------------------------------------------------
 
@@ -676,7 +690,7 @@ class CoreGrippers:
       te=f"{minimum_z_position_end:04}",
     )
 
-  async def _unchecked_fw_drop_resource(
+  async def _unchecked_fw_place_resource(
     self,
     x_position: int,
     y_position: int,
@@ -696,10 +710,10 @@ class CoreGrippers:
       z_position: the deposit height.
       press_on_distance: how far past the deposit height to press, 0 to 999.
       z_speed: in tenths of a mm/s.
-      open_gripper_position: the jaws' opening to let go.
+      open_gripper_position: the fingers' opening to let go.
       minimum_traverse_height_start: how high the channels travel first.
       minimum_z_position_end: where the channels are left.
-      x_acceleration_level: 1 to 5; not sent when None, as legacy.
+      x_acceleration_level: 1 to 5; not sent when None.
     """
     parameters: Dict[str, Any] = {"xs": f"{abs(x_position):05}", "xd": int(x_position < 0)}
     if x_acceleration_level is not None:
@@ -732,9 +746,9 @@ class CoreGrippers:
     z_speed: float,
     z_acceleration: float,
   ) -> None:
-    """Raise unless a pick-up or drop at `xyz` stays within the channels' reach and drive windows.
+    """Raise unless a pick-up or place at `xyz` stays within the channels' reach and drive windows.
 
-    `xyz.z` is the jaws' grip line, which rides below the stop disc by the tool's length outside
+    `xyz.z` is the fingers' grip line, which rides below the stop disc by the tool's length outside
     the channel: it reaches the stop discs' window shifted down by that, and no lower than the
     tool's bottom on the deck. The traverse heights are the channels' own.
 
@@ -768,6 +782,7 @@ class CoreGrippers:
     resource: Resource,
     offset: Coordinate = Coordinate.zero(),
     pickup_distance_from_top: Optional[float] = None,
+    pickup_distance_from_bottom: Optional[float] = None,
     *,
     minimum_traverse_height_start: Optional[float] = None,
     resource_size_y: Optional[float] = None,
@@ -781,22 +796,23 @@ class CoreGrippers:
   ) -> None:
     """Grip a resource where the tree has it, and hold it on the front tool in the model (`C0 ZP`).
 
-    The jaws open to `resource_size_y` plus `y_clearance` either side over its centre, come down to
-    `pickup_distance_from_top` below its top, and close to `resource_size_y` less `squeeze_mm`
-    either side.
+    The fingers open to `resource_size_y` plus `y_clearance` either side over its centre, come down
+    to the grip height, and close to `resource_size_y` less `squeeze_mm` either side.
 
     Args:
       resource: what to grip.
       offset: added to the grip point, in mm.
-      pickup_distance_from_top: how far below its top the jaws close, in mm, at most
-        `_MAX_PICKUP_DISTANCE_FROM_TOP`. None is its preferred pickup location, else 5 mm.
+      pickup_distance_from_top: how far below its top the fingers close, in mm, at most
+        `_MAX_PICKUP_DISTANCE_FROM_TOP`. Exactly one of the two is given.
+      pickup_distance_from_bottom: how far above its bottom the fingers close, in mm. Exactly one of
+        the two is given.
       minimum_traverse_height_start: the height to travel to it at, in mm.
         `default_minimum_traverse_height` when None.
-      resource_size_y: its size in y, the width the jaws grip, in mm, centred on the grip point.
+      resource_size_y: its size in y, the width the fingers grip, in mm, centred on the grip point.
         None reads it from the resource.
-      y_clearance: how far each jaw stands from the resource as it comes down, in mm.
-      grip_speed_y: how fast the jaws close, in mm/s.
-      squeeze_mm: how far past its walls each jaw closes, in mm.
+      y_clearance: how far each finger stands from the resource as it comes down, in mm.
+      grip_speed_y: how fast the fingers close, in mm/s.
+      squeeze_mm: how far past its walls each finger closes, in mm.
       grip_strength: 0 (low) to 99 (high). `default_grip_strength` when None.
       z_speed: how fast the channels move in Z, in mm/s. `default_z_speed_with_resource_held` when
         None.
@@ -808,12 +824,13 @@ class CoreGrippers:
     Raises:
       RuntimeError: If the tools are not picked up, something is already held, or the iSWAP is not
         parked.
-      ValueError: If a position, height, width, speed, acceleration or strength is out of range, or
-        `pickup_distance_from_top` is more than `_MAX_PICKUP_DISTANCE_FROM_TOP`.
+      ValueError: If a position, height, width, speed, acceleration or strength is out of range,
+        neither or both pickup distances are given, the grip is more than
+        `_MAX_PICKUP_DISTANCE_FROM_TOP` below its top, or `resource` is not on the deck.
     """
     back, front = self._require_mounted()
     if self._held_resource is not None:
-      raise RuntimeError(f"the grippers already hold {self._held_resource.name}; put it down first")
+      raise RuntimeError(f"the grippers already hold {self._held_resource.name}; place it first")
     pipettes = self._pipettes
     if minimum_traverse_height_start is None:
       minimum_traverse_height_start = self.default_minimum_traverse_height
@@ -828,14 +845,20 @@ class CoreGrippers:
     if z_acceleration is None:
       z_acceleration = self.default_z_acceleration_with_resource_held
 
-    from_top = self._resolve_pickup_distance(resource, pickup_distance_from_top)
+    grip_height = get_grip_height(
+      resource,
+      pickup_distance_from_top=pickup_distance_from_top,
+      pickup_distance_from_bottom=pickup_distance_from_bottom,
+    )
+    from_top = resource.get_absolute_size_z() - grip_height
     if from_top > _MAX_PICKUP_DISTANCE_FROM_TOP:
       raise ValueError(
-        f"pickup_distance_from_top must be at most {_MAX_PICKUP_DISTANCE_FROM_TOP} mm, is "
-        f"{from_top}: gripped lower, the resource's top is pressed into the pipetting head the "
+        f"the grip must be at most {_MAX_PICKUP_DISTANCE_FROM_TOP} mm below {resource.name}'s "
+        f"top, is {from_top} mm: gripped lower, its top is pressed into the pipetting head the "
         "grippers hang from."
       )
-    grip = self._compute_pickup_location(resource, offset, from_top)
+    location = get_pick_location(resource, self._deck)
+    grip = get_grip_location(resource, location, self._deck, grip_height) + offset
     self._check_held_move(
       grip, (minimum_traverse_height_start, minimum_traverse_height_end), z_speed, z_acceleration
     )
@@ -853,7 +876,7 @@ class CoreGrippers:
       )
     closed = resource_size_y - 2 * squeeze_mm
     if closed <= 0:
-      raise ValueError(f"the jaws would close to {closed} mm; squeeze_mm is too large")
+      raise ValueError(f"the fingers would close to {closed} mm; squeeze_mm is too large")
     await pipettes._require_iswap_parked()
 
     source = (resource.parent, resource.location)
@@ -875,14 +898,14 @@ class CoreGrippers:
         )
     finally:
       await pipettes._record_after_command()
-    self._pickup_distance_from_top = from_top
+    self._grip_height = grip_height
     self._holding_resource_width = resource_size_y
     self._held_resource = resource
     source_parent, source_location = source
     self._taken_from = None if source_parent is None else (source_parent, source_location)
     self._hang_held_resource_on_the_front_tool()
 
-  async def drop_resource(
+  async def place_resource(
     self,
     to: Union[Resource, Coordinate],
     offset: Coordinate = Coordinate.zero(),
@@ -895,7 +918,7 @@ class CoreGrippers:
     y_clearance: float = 1.5,
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
-    """Put the held resource down, and the tree follows once it is down (`C0 ZR`).
+    """Place the held resource, and the tree follows once it is let go (`C0 ZR`).
 
     Args:
       to: where it goes: the resource it goes into, e.g. a plate carrier site, or a `Coordinate`,
@@ -909,17 +932,19 @@ class CoreGrippers:
       z_acceleration: the Z drives' acceleration for the command, in mm/s2, then the pipettes'
         default. `default_z_acceleration_with_resource_held` when None.
       press_on_distance: how far past where it is let go to press it down, 0 to 99.9 mm.
-      y_clearance: how far each jaw opens past the resource's walls to let go, in mm.
+      y_clearance: how far each finger opens past the resource's walls to let go, in mm.
       minimum_traverse_height_end: where to leave the channels, in mm.
         `default_minimum_traverse_height` when None.
 
     Raises:
-      RuntimeError: If nothing is held, or the iSWAP is not parked.
-      ValueError: If a position, height, speed, acceleration, level or distance is out of range, or
-        a `Coordinate` falls inside a resource on the deck.
+      RuntimeError: If nothing is held, the iSWAP is not parked, or the destination refuses it
+        (`check_can_drop_resource_here`).
+      ValueError: If a position, height, speed, acceleration, level or distance is out of range, a
+        `Coordinate` falls inside a resource on the deck, the destination refuses it
+        (`check_can_drop_resource_here`), or it cannot be placed there (`get_place_location`).
     """
-    held, from_top = self._held_resource, self._pickup_distance_from_top
-    if held is None or from_top is None or self._holding_resource_width is None:
+    held, grip_height = self._held_resource, self._grip_height
+    if held is None or grip_height is None or self._holding_resource_width is None:
       raise RuntimeError("Not holding anything; pick_up_resource first")
     pipettes = self._pipettes
     back, front = cast(int, self._back_channel), cast(int, self._front_channel)
@@ -932,7 +957,6 @@ class CoreGrippers:
     if z_acceleration is None:
       z_acceleration = self.default_z_acceleration_with_resource_held
 
-    child: Optional[Coordinate] = None
     if isinstance(to, Coordinate):
       # The arms move, and what they carry goes with them:
       # only what stands on the deck is in the way.
@@ -943,15 +967,15 @@ class CoreGrippers:
           f"{to} is inside '{occupant.name}': a coordinate puts {held.name} on the deck. To put it "
           f"into '{occupant.name}' or what holds it, pass that resource as `to`."
         )
-      # The deck is the destination, and the child location is where the centre-bottom puts the
-      # resource's own origin.
-      center = held.center().rotated(held.get_absolute_rotation())
-      destination: Resource = self._deck
-      child = to - Coordinate(center.x, center.y, 0)
+      # The centre-bottom goes to `to`, so the resource's own origin goes this far from it.
+      center = held.center().rotated(get_rotation_wrt(held, self._deck))
+      destination: Union[Resource, Coordinate] = to - Coordinate(center.x, center.y, 0)
+      self._deck.check_can_drop_resource_here(held)
     else:
       destination = to
-    destination.check_can_drop_resource_here(held)
-    release = self._compute_drop_location(destination, offset, child)
+      destination.check_can_drop_resource_here(held)
+    location = get_place_location(held, destination, self._deck)
+    release = get_grip_location(held, location, self._deck, grip_height) + offset
     self._check_held_move(
       release,
       (minimum_traverse_height_start, minimum_traverse_height_end),
@@ -970,7 +994,7 @@ class CoreGrippers:
       async with pipettes._temporary_z_drive_profile(
         acceleration=z_acceleration, channels=[back, front]
       ):
-        await self._unchecked_fw_drop_resource(
+        await self._unchecked_fw_place_resource(
           x_position=round(release.x * 10),
           y_position=round(release.y * 10),
           z_position=round(release.z * 10),
@@ -983,8 +1007,18 @@ class CoreGrippers:
         )
     finally:
       await pipettes._record_after_command()
-    place_resource(held, destination, location=child)
+    assign_placed_resource(held, destination, self._deck, location=location)
     self._clear_held_state()
+
+  async def drop_resource(self, *args: Any, **kwargs: Any) -> None:
+    """Deprecated: use `place_resource`."""
+    warnings.warn(
+      "`drop_resource` is deprecated and will be removed in the release after next; use "
+      "`place_resource`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.place_resource(*args, **kwargs)
 
   async def return_resource(
     self,
@@ -1001,7 +1035,7 @@ class CoreGrippers:
     """Put the held resource back where :meth:`pick_up_resource` took it from.
 
     Args:
-      offset: as :meth:`drop_resource` takes it, and every other argument too.
+      offset: as :meth:`place_resource` takes it, and every other argument too.
 
     Raises:
       RuntimeError: If nothing is held, or it was not taken from a parent in the tree.
@@ -1023,13 +1057,13 @@ class CoreGrippers:
     }
     parent, location = self._taken_from
     if isinstance(parent, ResourceHolder):
-      await self.drop_resource(parent, **kwargs)
+      await self.place_resource(parent, **kwargs)
       return
     # Anywhere else it stood is a point on the deck.
     held = self._held_resource
-    center = held.center().rotated(held.get_absolute_rotation())
+    center = held.center().rotated(get_rotation_wrt(held, self._deck))
     lfb = parent.get_location_wrt(self._deck, "l", "f", "b") + (location or Coordinate.zero())
-    await self.drop_resource(lfb + Coordinate(center.x, center.y, 0), **kwargs)
+    await self.place_resource(lfb + Coordinate(center.x, center.y, 0), **kwargs)
 
   # -- probing ------------------------------------------------------------------------------------
 
@@ -1042,8 +1076,17 @@ class CoreGrippers:
     minimum_traverse_height_start: Optional[float] = None,
     minimum_traverse_height_end: Optional[float] = None,
     enable_recovery: bool = True,
+    *,
+    search_speed: float = 40.0,
+    approach_speed: float = 125.0,
+    acceleration: float = 200.0,
+    detection_limiter_pwm: int = 15,
+    push_force_pwm: int = 0,
   ) -> bool:
-    """Push the open jaws down onto `resource`'s centre: stalling on it is finding it (`C0 ZP`).
+    """Z-touch both tools down where the open jaws would land: meeting `resource` is finding it.
+
+    The back and front channel z-touch (`Px ZH`) together from the start traverse height to its
+    centre's height, at the grip line; then both go to the end traverse height.
 
     Args:
       location: where the resource's left-front-bottom is, in deck coordinates.
@@ -1055,13 +1098,19 @@ class CoreGrippers:
       minimum_traverse_height_end: where to leave the channels, in mm.
         `default_minimum_traverse_height` when None.
       enable_recovery: ask on the console whether to check again when it is not found.
+      search_speed: in mm/s.
+      approach_speed: down to the search start, in mm/s.
+      acceleration: in mm/s2.
+      detection_limiter_pwm: the force at which the search stops, 0 to 125.
+      push_force_pwm: the push-down force once stopped, 0 to 125; 0 switches the drive off.
 
     Returns:
       True if found.
 
     Raises:
-      RuntimeError: If the tools are not picked up.
-      ValueError: If the jaw width is out of range, the check is aborted, or ZP fails otherwise.
+      RuntimeError: If the tools are not picked up, or a channel's firmware predates 2022.
+      ValueError: If the jaw width or a search height is out of range, the check is aborted, or a
+        z-touch fails otherwise.
     """
     back, front = self._require_mounted()
     pipettes = self._pipettes
@@ -1080,52 +1129,108 @@ class CoreGrippers:
         f"{y_width_to_gripper_bump}"
       )
 
+    # Where the open jaws would come down: the channels stand at the jaws.
+    ys = {
+      back: round(center.y + y_width_to_gripper_bump / 2, 2),
+      front: round(center.y - y_width_to_gripper_bump / 2, 2),
+    }
+    # The searches run on the stop disc: each channel's window, checked before anything moves.
+    windows: Dict[int, Tuple[float, float]] = {}
+    overhangs: Dict[int, float] = {}
+    for channel in (back, front):
+      pipettes._require_ztouch_firmware(channel)
+      overhang = overhangs[channel] = await pipettes.request_tip_overhang(channel)
+      start = round(minimum_traverse_height_start + overhang, 2)
+      end = round(center.z + overhang, 2)
+      for z in (start, end):
+        pipettes._check_reachable("z", z)
+      if not end <= start:
+        raise ValueError(
+          f"the search starts at {minimum_traverse_height_start} mm, below where it ends, "
+          f"{center.z} mm"
+        )
+      windows[channel] = (start, end)
+
     resource_found = False
     try_counter = 0
-    try:
-      while not resource_found:
-        try:
-          await self._unchecked_fw_pick_up_resource(
-            x_position=round(center.x * 10),
-            y_position=round(center.y * 10),
-            y_gripping_speed=50,
-            z_position=round(center.z * 10),
-            z_speed=600,
-            open_gripper_position=round(y_width_to_gripper_bump * 10),
-            plate_width=round(y_width_to_gripper_bump * 10),
-            grip_strength=20,
-            minimum_traverse_height_start=round(minimum_traverse_height_start * 10),
-            minimum_z_position_end=round(minimum_traverse_height_end * 10),
+    while not resource_found:
+      await pipettes.move_to_xy_positions(
+        x=center.x,
+        ys=ys,
+        make_space=True,
+        minimum_traverse_height_start=minimum_traverse_height_start,
+      )
+      # Both come down together, as the jaws do; each search is awaited before any error is raised.
+      results = await asyncio.gather(
+        *(
+          pipettes._ztouch_search(
+            channel=channel,
+            end_position=end,
+            start_position=start,
+            search_speed=search_speed,
+            approach_speed=approach_speed,
+            acceleration=acceleration,
+            detection_limiter_pwm=detection_limiter_pwm,
+            push_force_pwm=push_force_pwm,
           )
-        except STARFirmwareError as exc:
-          # Trace 62 is the channels' Z drive stalling: the jaws came down on the resource.
-          for module_error in exc.errors.values():
-            if module_error.trace_information == 62:
-              resource_found = True
-            else:
-              raise ValueError(f"Unexpected error encountered: {exc}") from exc
-        else:
-          if enable_recovery:
-            print(
-              f"\nWARNING: Resource '{resource.name}' not found at center"
-              f" location {(center.x, center.y, center.z)} during check no {try_counter}."
-            )
-            user_prompt = input(
-              "Have you checked resource is present?"
-              "\n [ yes ] -> machine will check location again"
-              "\n [ abort ] -> machine will abort run\n Answer:"
-            )
-            if user_prompt == "yes":
-              try_counter += 1
-            elif user_prompt == "abort":
-              raise ValueError(
-                f"Resource '{resource.name}' not found at center"
-                f" location {(center.x, center.y, center.z)}"
-                " & error not resolved -> aborted resource movement."
-              )
-          else:
-            return False
-    finally:
-      await pipettes._record_after_command()
+          for channel, (start, end) in windows.items()
+        ),
+        return_exceptions=True,
+      )
+      await pipettes._record_where_they_stopped("z", channels=[back, front])
+      failed = [result for result in results if isinstance(result, BaseException)]
+      if failed:
+        await pipettes.move_to_safe_z()
+        if isinstance(failed[0], STARFirmwareError):
+          raise ValueError(f"Unexpected error encountered: {failed[0]}") from failed[0]
+        raise failed[0]
+      # Where each tool met something, at its reference point; None where its search ran out.
+      touched = [
+        round(cast(float, stop_disc) - overhangs[channel], 2)
+        if cast(float, stop_disc) - end > pipettes._ztouch_end_allowance
+        else None
+        for (channel, (_, end)), stop_disc in zip(windows.items(), results)
+      ]
+      resource_found = any(height is not None for height in touched)
+      if resource_found:
+        logger.info(
+          "'%s' found: %s",
+          resource.name,
+          ", ".join(
+            f"the {side} tool met it at {height:.2f} mm"
+            if height is not None
+            else f"the {side} tool met nothing"
+            for side, height in zip(("back", "front"), touched)
+          ),
+        )
+      else:
+        logger.info(
+          "'%s' not found: nothing met down to its centre at %.2f mm", resource.name, center.z
+        )
+      await pipettes.move_tool_bottom_to_z_positions(
+        zs={back: minimum_traverse_height_end, front: minimum_traverse_height_end}
+      )
+      if resource_found:
+        break
+      if enable_recovery:
+        print(
+          f"\nWARNING: Resource '{resource.name}' not found at center"
+          f" location {(center.x, center.y, center.z)} during check no {try_counter}."
+        )
+        user_prompt = input(
+          "Have you checked resource is present?"
+          "\n [ yes ] -> device will check location again"
+          "\n [ abort ] -> device will abort run\n Answer:"
+        )
+        if user_prompt == "yes":
+          try_counter += 1
+        elif user_prompt == "abort":
+          raise ValueError(
+            f"Resource '{resource.name}' not found at center"
+            f" location {(center.x, center.y, center.z)}"
+            " & error not resolved -> aborted resource movement."
+          )
+      else:
+        return False
 
     return True
