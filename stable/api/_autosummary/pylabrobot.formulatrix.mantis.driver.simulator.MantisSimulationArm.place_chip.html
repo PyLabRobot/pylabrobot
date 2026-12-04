@@ -593,12 +593,13 @@
 <dd><p>Place the chip on the head back into its chip slot along the unit’s path into it played
 backwards, from wherever the head stands, and return to idle, as the recorded placements do.
 Without a chip on the head nothing moves and a warning is logged.</p>
-<p>First the slot’s tag is read (<code class="docutils literal notranslate"><span class="pre">_check_chip_slot_tag</span></code>): the placement refuses a slot that
-holds a chip. The chip counts as on the head until the attach line has played.</p>
+<p>First the slot’s tag is read (<code class="docutils literal notranslate"><span class="pre">_check_chip_tag</span></code>): the placement refuses a slot that
+holds a chip. The chip counts as on the head until the attach line has played. A carousel’s
+slot is read, turned and held as for <code class="docutils literal notranslate"><span class="pre">pick_up_chip</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>chip_number</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – the chip slot the chip was picked up from, 1 to 6.</p></li>
+<li><p><strong>chip_number</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – the chip number the chip was picked up from.</p></li>
 <li><p><strong>recover_liquid</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – recover the chip’s liquid after the placement; not captured, so refused.</p></li>
 <li><p><strong>liquid_class</strong> (<a class="reference internal" href="pylabrobot.formulatrix.mantis.liquid_classes.MantisLiquidClass.html#pylabrobot.formulatrix.mantis.liquid_classes.MantisLiquidClass" title="pylabrobot.formulatrix.mantis.liquid_classes.MantisLiquidClass"><em>MantisLiquidClass</em></a><em> | </em><em>None</em>) – the recovery’s delays, with <code class="docutils literal notranslate"><span class="pre">recover_liquid</span></code>.</p></li>
 <li><p><strong>with_model_updates</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – as for <code class="docutils literal notranslate"><span class="pre">pick_up_chip</span></code>.</p></li>

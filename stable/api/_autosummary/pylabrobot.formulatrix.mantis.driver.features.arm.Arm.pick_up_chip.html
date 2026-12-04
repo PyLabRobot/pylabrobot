@@ -593,12 +593,15 @@
 <dd><p>Pick up the chip in a chip slot along the unit’s path into it, from wherever the head stands
 (a v3 from idle only), and return to idle, as captured. A chip on the head from another slot
 is placed back first, once this slot’s tag shows a chip; one from this slot stays.</p>
-<p>First the slot’s tag is read (<code class="docutils literal notranslate"><span class="pre">_check_chip_slot_tag</span></code>): the pick-up refuses an empty slot.
-The chip counts as on the head once the attach line has played, whatever fails after it.</p>
+<p>First the slot’s tag is read (<code class="docutils literal notranslate"><span class="pre">_check_chip_tag</span></code>): the pick-up refuses an empty slot.
+The chip counts as on the head once the attach line has played, whatever fails after it.
+A carousel’s slot is read over its reader with the head at idle, then turned to the head and
+held there while the carousel’s <code class="docutils literal notranslate"><span class="pre">pick_up_path</span></code> plays (<code class="docutils literal notranslate"><span class="pre">_move_through_chip_number</span></code>).</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>chip_number</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference internal" href="pylabrobot.resources.formulatrix.mantis_chips.MantisChip.html#pylabrobot.resources.formulatrix.mantis_chips.MantisChip" title="pylabrobot.resources.formulatrix.mantis_chips.MantisChip"><em>MantisChip</em></a>) – the chip slot, 1 to 6, or the chip in one, by its spot in the resource model.</p></li>
+<li><p><strong>chip_number</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference internal" href="pylabrobot.resources.formulatrix.mantis_chips.MantisChip.html#pylabrobot.resources.formulatrix.mantis_chips.MantisChip" title="pylabrobot.resources.formulatrix.mantis_chips.MantisChip"><em>MantisChip</em></a>) – the chip slot, 1 to 6, or after them a carousel’s slot
+(<code class="docutils literal notranslate"><span class="pre">_get_carousel_slot</span></code>); or the chip on the head or in a chip slot’s spot.</p></li>
 <li><p><strong>with_model_updates</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – play each segment on its own and pass the pose on after it, so the 3D
 model and the simulator follow the whole path; on a device up to 36% slower (design.md).</p></li>
 </ul>

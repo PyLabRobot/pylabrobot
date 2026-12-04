@@ -598,12 +598,13 @@ head. After a failure or a cancellation the head stays where it stopped, maybe i
 <p>The drops are <code class="docutils literal notranslate"><span class="pre">volume</span></code> as small then large drops; with <code class="docutils literal notranslate"><span class="pre">drop_detection</span></code> (a v4 only), the
 prime pump one cycle at a time until the drop sensor saw a drop in <code class="docutils literal notranslate"><span class="pre">consecutive_drops</span></code>
 cycles in a row. A v3 primes from idle only, whole large drops along a waste path at Z’s flag,
-as captured (<code class="docutils literal notranslate"><span class="pre">V3_CHIP_CHANGER_ROUTE</span></code> back). Every check runs before anything moves.</p>
+as captured (<code class="docutils literal notranslate"><span class="pre">V3_CHIP_CHANGER_ROUTE</span></code> back). Every check runs before anything moves but a
+carousel, turned to read its slot’s tag (a v3’s head first goes to idle from (15, 30)).</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>chip_number</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – the chip slot; its chip is picked up first (<code class="docutils literal notranslate"><span class="pre">Arm.pick_up_chip</span></code>), a no-op when
-it is on the head, a swap when another is.</p></li>
+<li><p><strong>chip_number</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – the chip slot, or a carousel’s slot; its chip is picked up first
+(<code class="docutils literal notranslate"><span class="pre">Arm.pick_up_chip</span></code>), a no-op when it is on the head, a swap when another is.</p></li>
 <li><p><strong>volume</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – uL, more than 0, as whole small and large drops (<code class="docutils literal notranslate"><span class="pre">_get_pump_cycle</span></code>); None the
 default (<code class="docutils literal notranslate"><span class="pre">_get_default_volume</span></code>). None with <code class="docutils literal notranslate"><span class="pre">drop_detection</span></code>.</p></li>
 <li><p><strong>liquid_class</strong> (<a class="reference internal" href="pylabrobot.formulatrix.mantis.liquid_classes.MantisLiquidClass.html#pylabrobot.formulatrix.mantis.liquid_classes.MantisLiquidClass" title="pylabrobot.formulatrix.mantis.liquid_classes.base.MantisLiquidClass"><em>MantisLiquidClass</em></a><em> | </em><em>None</em>) – its prime pressures, drop delays and drop-detection waits; None the chip
