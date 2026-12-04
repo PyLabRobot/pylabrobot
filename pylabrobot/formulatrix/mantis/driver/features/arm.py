@@ -111,6 +111,7 @@ FRONT_IDLE_ROUTE: List[MantisArmCoordinate] = [
 ARM_MAXIMUM_FOLLOWING_ERROR = 4.0
 # How often each declaration of the arms' absolute position reads and writes them, as recorded.
 DECLARE_PASSES = 3
+DECLARE_PASS_INTERVAL = 0.01  # s, as recorded
 # The Front zone's x bounds, mm: the head is moved to idle only from between them, in the Front
 # zone or in the strip below it that no zone holds.
 FRONT_ZONE_X_RANGE = (-15.0, 45.0)
@@ -1438,7 +1439,7 @@ class Arm:
       for motor in ARM_MOTORS:
         await self._unchecked_fw_set_motor_position(motor=motor, position=positions[motor])
         await self._unchecked_fw_set_encoder_position(motor=motor, position=positions[motor])
-      await asyncio.sleep(0.01)  # recorded passes are 10 ms apart
+      await asyncio.sleep(DECLARE_PASS_INTERVAL)
 
   def _check_near_idle(self, *, joint_state: JointState) -> None:
     """Raise unless the head stands within ``FRONT_ZONE_X_RANGE``, where it is moved to idle from.

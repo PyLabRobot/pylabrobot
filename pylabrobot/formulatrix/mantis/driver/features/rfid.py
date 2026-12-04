@@ -33,6 +33,7 @@ RFID_SET_UP_ISO15693_PROTOCOL_COMMAND = b"010C00030410002101000000"
 RFID_READ_TAG_COMMAND = b"010C00030418002300170000"
 RFID_TAG_BLOCK_COUNT = 24
 RFID_REPLY_TIMEOUT = 1.0  # s
+RFID_SETUP_COMMAND_WAIT = 0.1  # s; the setup commands' replies are cleared, not read
 # The PPI address of the antenna multiplexer on board 0; the valve bank sits elsewhere.
 RFID_MULTIPLEXER_BASE_INDEX = 120
 # The chip type each tag code names; 0x7FFF marks a tag whose chip type is invalid.
@@ -153,7 +154,7 @@ async def _initialize_rfid_module(*, io: "FTDI") -> None:
     raise MantisNotConnectedError("no TRF7970A RFID reader on interface A")
   for command in (RFID_SET_ANTENNA_MODE_COMMAND, RFID_SET_UP_ISO15693_PROTOCOL_COMMAND):
     await _send_command_to_ftdi(io=io, command=command)
-    await asyncio.sleep(0.1)  # its replies are cleared, not read
+    await asyncio.sleep(RFID_SETUP_COMMAND_WAIT)
     await io.usb_purge_rx_buffer()
 
 
