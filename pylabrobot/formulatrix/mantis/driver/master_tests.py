@@ -299,10 +299,11 @@ class FakeLink:
     if not self.incoming:
       # Hand a reply over once written, not at the driver's next 10 ms poll.
       self.replied.clear()
+      timer = asyncio.get_running_loop().call_later(0.01, self.replied.set)
       try:
-        await asyncio.wait_for(self.replied.wait(), timeout=0.01)
-      except asyncio.TimeoutError:
-        pass
+        await self.replied.wait()  # awaited directly: a set ends it in one loop step
+      finally:
+        timer.cancel()
     data = bytes(self.incoming[:num_bytes])
     del self.incoming[:num_bytes]
     return data
