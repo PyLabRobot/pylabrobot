@@ -1,0 +1,6 @@
+pylabrobot.formulatrix.mantis.MantisDevice.left\_carousel
+=========================================================
+
+.. currentmodule:: pylabrobot.formulatrix.mantis
+
+.. autoproperty:: MantisDevice.left_carousel

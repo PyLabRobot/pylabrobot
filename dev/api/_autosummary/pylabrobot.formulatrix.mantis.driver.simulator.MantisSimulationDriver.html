@@ -617,7 +617,7 @@ The arm (<code class="docutils literal notranslate"><span class="pre">MantisSimu
 <td><p></p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.discover.html#pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.discover" title="pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.discover"><code class="xref py py-obj docutils literal notranslate"><span class="pre">discover</span></code></a>()</p></td>
-<td><p>Read the configuration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, check it against the declared one, then build the features it lists, read the pump's sensor calibration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, and build the RFID reader if it answers on interface A.</p></td>
+<td><p>Read the configuration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, check it against the declared one, then build the features it lists, read the pump's sensor calibration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, set up each declared LC3 carousel (<code class="docutils literal notranslate"><span class="pre">_discover_carousel</span></code>), and build the RFID reader if it answers on interface A.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.request_absolute_encoder_position.html#pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.request_absolute_encoder_position" title="pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.request_absolute_encoder_position"><code class="xref py py-obj docutils literal notranslate"><span class="pre">request_absolute_encoder_position</span></code></a>(*, motor)</p></td>
 <td><p>Raise: a raw reading means nothing without the unit's encoder correction.</p></td>
@@ -656,7 +656,7 @@ The arm (<code class="docutils literal notranslate"><span class="pre">MantisSimu
 <td><p>Open the link if it is not open, read the device's configuration and check it, bring the arm and Z up (<code class="docutils literal notranslate"><span class="pre">Arm.initialize</span></code>), tare the pressure sensors, then enable a v4's drop sensor.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.stop.html#pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.stop" title="pylabrobot.formulatrix.mantis.driver.simulator.MantisSimulationDriver.stop"><code class="xref py py-obj docutils literal notranslate"><span class="pre">stop</span></code></a>([accept_chip_left_on_head])</p></td>
-<td><p>Fail the command in flight and every event waiter; abort the sequencer, stop the motors and park a v4 arm brought up; release the plate clamp and the pressure, turn the LED bar off, stop reading the link and close it.</p></td>
+<td><p>Fail the command in flight and every event waiter; abort the sequencer, stop the motors and park a v4 arm brought up; release the plate clamp and the pressure, turn the LED bar off, stop reading the link and close it, then stop each carousel and close its links.</p></td>
 </tr>
 </tbody>
 </table>

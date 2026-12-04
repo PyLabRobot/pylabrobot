@@ -64,7 +64,7 @@
     <link rel="index" title="Index" href="../../genindex.html" />
     <link rel="search" title="Search" href="../../search.html" />
     <link rel="next" title="pylabrobot.formulatrix.mantis.driver.master.MantisDriver" href="pylabrobot.formulatrix.mantis.driver.master.MantisDriver.html" />
-    <link rel="prev" title="pylabrobot.formulatrix.mantis.CarouselConfiguration.__init__" href="pylabrobot.formulatrix.mantis.CarouselConfiguration.__init__.html" />
+    <link rel="prev" title="pylabrobot.formulatrix.mantis.CarouselConfiguration.from_block" href="pylabrobot.formulatrix.mantis.CarouselConfiguration.from_block.html" />
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="color-scheme" content="light dark"/>
   <meta name="docsearch:language" content="en"/>
@@ -592,7 +592,8 @@
 <span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">CarouselConfiguration.</span></span><span class="sig-name descname"><span class="pre">from_oem_database</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">path</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">device_id</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="pylabrobot.formulatrix.mantis.CarouselConfiguration.html#pylabrobot.formulatrix.mantis.CarouselConfiguration" title="pylabrobot.formulatrix.mantis.driver.carousel_configuration.CarouselConfiguration"><span class="pre">CarouselConfiguration</span></a></span></span><a class="headerlink" href="#pylabrobot.formulatrix.mantis.CarouselConfiguration.from_oem_database" title="Link to this definition">#</a></dt>
 <dd><p>Read <code class="docutils literal notranslate"><span class="pre">Data/System/data.db</span></code> without modifying it, matching the LC3 serial and carousel.</p>
 <p>Uses the LC3’s saved location and fitted carousel ID. Every geometry and motion setting must
-be present; another carousel’s calibration and vendor defaults are not substituted.</p>
+be present; another carousel’s calibration and vendor defaults are not substituted. The RFID
+reader’s angle is the LC3’s <code class="docutils literal notranslate"><span class="pre">RfidCarousel&lt;capacity&gt;Offset</span></code>, None without that column.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -619,12 +620,12 @@ be present; another carousel’s calibration and vendor defaults are not substit
                   
 <div class="prev-next-area">
     <a class="left-prev"
-       href="pylabrobot.formulatrix.mantis.CarouselConfiguration.__init__.html"
+       href="pylabrobot.formulatrix.mantis.CarouselConfiguration.from_block.html"
        title="previous page">
       <i class="fa-solid fa-angle-left"></i>
       <div class="prev-next-info">
         <p class="prev-next-subtitle">previous</p>
-        <p class="prev-next-title">pylabrobot.formulatrix.mantis.CarouselConfiguration.__init__</p>
+        <p class="prev-next-title">pylabrobot.formulatrix.mantis.CarouselConfiguration.from_block</p>
       </div>
     </a>
     <a class="right-next"
