@@ -478,17 +478,26 @@ class SetupDisplayTests(ArmTestCase):
     self.assertEqual(bar_states(written=link.written), [BLUE, RED, OFF])
 
   async def test_a_led_bar_fault_does_not_stop_the_bring_up(self):
-    self.default_read_timeout = 0.25  # the blue colour write is never answered
     link = self.startup_link(answers=make_answers())
-    del link.answers[color_write(colors=[BLUE] * 20)]
-    with self.assertLogs(
-      "pylabrobot.formulatrix.mantis.driver.features.led_bar", level="WARNING"
-    ) as logs:
-      driver = await self.set_up_driver(
-        link=link,
-        skip_arm=False,
-        declared_configuration_json=self.declare(arm_block=SYNTHETIC_ARM_BLOCK),
-      )
+    blue = color_write(colors=[BLUE] * 20)
+    del link.answers[blue]
+    driver = self.make_driver(
+      link=link, declared_configuration_json=self.declare(arm_block=SYNTHETIC_ARM_BLOCK)
+    )
+    send_command = driver._send_command
+
+    async def send(**kwargs):
+      # Only the blue colour write, never answered, waits briefly: an answered command cannot time out.
+      if (kwargs["board"], kwargs["command"], kwargs.get("payload", b"")) == blue:
+        kwargs["timeout"] = 0.25
+      return await send_command(**kwargs)
+
+    with mock.patch.object(driver, "_send_command", side_effect=send):
+      with self.assertLogs(
+        "pylabrobot.formulatrix.mantis.driver.features.led_bar", level="WARNING"
+      ) as logs:
+        await driver.setup(skip_arm=False)
+    self.addAsyncCleanup(driver.stop, accept_chip_left_on_head=True)
     self.assertTrue(any("did not show 'setup'" in line for line in logs.output))
     assert driver.arm is not None
     self.assertTrue(driver.arm.is_initialized)
