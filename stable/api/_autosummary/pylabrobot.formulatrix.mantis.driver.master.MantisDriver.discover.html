@@ -591,10 +591,11 @@
 <dt class="sig sig-object py" id="pylabrobot.formulatrix.mantis.driver.master.MantisDriver.discover">
 <span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">MantisDriver.</span></span><span class="sig-name descname"><span class="pre">discover</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a></span></span><a class="headerlink" href="#pylabrobot.formulatrix.mantis.driver.master.MantisDriver.discover" title="Link to this definition">#</a></dt>
 <dd><p>Read the configuration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, check it against the declared one, then
-build the features it lists, read the pump’s sensor calibration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, and
-build the RFID reader if it answers on interface A.</p>
-<p>The reader is set up again after every opening of the link; one that fails is absent. A
-calibration the pressure board does not answer is left empty.</p>
+build the features it lists, read the pump’s sensor calibration into <code class="docutils literal notranslate"><span class="pre">configuration</span></code>, set up
+each declared LC3 carousel (<code class="docutils literal notranslate"><span class="pre">_discover_carousel</span></code>), and build the RFID reader if it answers on
+interface A.</p>
+<p>The reader and the carousels are set up again after every opening of the link; one that fails
+is absent. A calibration the pressure board does not answer is left empty.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference internal" href="pylabrobot.formulatrix.mantis.driver.errors.MantisConfigurationError.html#pylabrobot.formulatrix.mantis.driver.errors.MantisConfigurationError" title="pylabrobot.formulatrix.mantis.driver.errors.MantisConfigurationError"><strong>MantisConfigurationError</strong></a> – if the device does not match the declared configuration, the

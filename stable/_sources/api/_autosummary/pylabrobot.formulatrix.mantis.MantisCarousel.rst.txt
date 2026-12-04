@@ -25,6 +25,7 @@ pylabrobot.formulatrix.mantis.MantisCarousel
       ~MantisCarousel.move_to_slot
       ~MantisCarousel.request_position
       ~MantisCarousel.request_status
+      ~MantisCarousel.request_tag
       ~MantisCarousel.setup
       ~MantisCarousel.stop
    

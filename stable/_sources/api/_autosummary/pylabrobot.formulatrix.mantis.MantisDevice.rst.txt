@@ -20,11 +20,13 @@ pylabrobot.formulatrix.mantis.MantisDevice
       ~MantisDevice.current_chip
       ~MantisDevice.drop_sensor
       ~MantisDevice.led_bar
+      ~MantisDevice.left_carousel
       ~MantisDevice.location
       ~MantisDevice.name
       ~MantisDevice.plate_clamp
       ~MantisDevice.pump
       ~MantisDevice.rfid
+      ~MantisDevice.right_carousel
    
    
 
