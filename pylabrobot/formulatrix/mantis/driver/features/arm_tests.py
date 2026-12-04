@@ -43,7 +43,9 @@ from pylabrobot.formulatrix.mantis.driver.features.led_bar_tests import (
   CYAN,
   GREEN,
   OFF,
+  RECORDED_COLOR_WRITES,
   RED,
+  SHOWN,
   START_IDLE_ANIMATION,
   STOP_ANIMATION,
   VIOLET,
@@ -470,11 +472,13 @@ class SetupDisplayTests(ArmTestCase):
     driver = self.make_driver(
       link=link, declared_configuration_json=self.declare(arm_block=SYNTHETIC_ARM_BLOCK)
     )
-    with self.assertRaisesRegex(MantisMotionError, "moved to idle only from x"):
-      await driver.setup()
+    with wait_briefly_for_unpower(driver=driver):
+      with self.assertRaisesRegex(MantisMotionError, "moved to idle only from x"):
+        await driver.setup()
     self.assertEqual(bar_states(written=link.written), [BLUE, RED, OFF])
 
   async def test_a_led_bar_fault_does_not_stop_the_bring_up(self):
+    self.default_read_timeout = 0.25  # the blue colour write is never answered
     link = self.startup_link(answers=make_answers())
     del link.answers[color_write(colors=[BLUE] * 20)]
     with self.assertLogs(
@@ -2066,6 +2070,7 @@ class V3Link(FakeLink):
       return await super().write(data)
     self.written.append(data)
     self.incoming.extend(build_frame(packet_number=packet_number, board=board, command=0xFFFF))
+    self.replied.set()
     return len(data)
 
 
@@ -2718,6 +2723,8 @@ class ChipSlotTests(ArmTestCase):
   async def set_up_chip_slots(self, *, link: RouteLink):
     driver = await self.set_up_arm(link=link, approach_paths={"chip_slot_1": CHIP_SLOT_1_PATH})
     link.reader.tags = {0: LOW_VOLUME_HI_FI_TAG_REPLY}  # slot 1's antenna
+    for colors in RECORDED_COLOR_WRITES:  # cyan and violet are shown, not waited out
+      link.answers[color_write(colors=colors)] = [bytes.fromhex(SHOWN)]
     driver.arm._initialized = True
     driver.arm.request_is_parked = mock.AsyncMock(return_value=True)  # type: ignore[method-assign]
     driver._wait_for_queue_item = mock.AsyncMock()  # type: ignore[method-assign]
