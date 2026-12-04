@@ -818,7 +818,7 @@
                   
   <section class="tex2jax_ignore mathjax_ignore" id="formulatrix-mantis">
 <h1>Formulatrix Mantis<a class="headerlink" href="#formulatrix-mantis" title="Link to this heading">#</a></h1>
-<p>The Mantis is a liquid dispenser from Formulatrix that dispenses through exchangeable chips. PyLabRobot connects to it, identifies it, reads its firmware versions, name, motors and pressure sensors, brings the arm and Z up (a v3 against its flags and along its calibrated route to idle), moves the nozzle in the deck frame, parks it from any zone and moves the head into the waste and either wash position (v4), locks and unlocks the plate clamp (pneumatic or motor), reads which chip sits in each input slot, and shows colours on a v4’s LED bar. Each declared LC3 carousel is homed, rotated to an absolute angle or a calibrated chip slot, and reads a slot’s chip with its own RFID reader, turning only with the head at idle. Nothing in this driver switches the pump on or opens a valve.</p>
+<p>The Mantis is a liquid dispenser from Formulatrix that dispenses through exchangeable chips. PyLabRobot connects to it, identifies it, reads its firmware versions, name, motors and pressure sensors, brings the arm and Z up (a v3 against its flags and along its calibrated route to idle), moves the nozzle in the deck frame, parks it from any zone and moves the head into the waste and either wash position (v4), locks and unlocks the plate clamp (pneumatic or motor), reads which chip sits in each input slot, and shows colours on a v4’s LED bar. Each declared LC3 carousel is homed, rotated to an absolute angle or a calibrated chip slot, reads a slot’s chip with its own RFID reader and serves a v3’s chip pick-ups and placements, turning only with the head at idle. Nothing in this driver switches the pump on or opens a valve.</p>
 <div class="plr-device-card" id="device-formulatrix-mantis">
   <div class="plr-device-card__head">
     <div>
@@ -868,7 +868,7 @@
 <td><p>v3 pneumatic lock/release with air-pump restoration; v4 motor clamp with adjustable levels</p></td>
 </tr>
 <tr class="row-odd"><td><p>LC3 carousel</p></td>
-<td><p>up to two, each its own USB device, declared in the unit configuration; home, rotate to an angle, select a calibrated chip slot, read a slot’s chip; turns only with the head at idle</p></td>
+<td><p>up to two, each its own USB device, declared in the unit configuration; home, rotate to an angle, select a calibrated chip slot, read a slot’s chip, a v3’s chip pick-up and placement by chip number; turns only with the head at idle</p></td>
 </tr>
 <tr class="row-even"><td><p>RFID</p></td>
 <td><p>the chip in each input slot: serial, chip type, date of manufacture</p></td>
@@ -1417,6 +1417,26 @@ On a v3, setup seats the arms against their stops, backs off relative to their l
 </div>
 </div>
 </div>
+<section id="a-carousel-s-chip">
+<span id="a-carousels-chip"></span><h3>A carousel’s chip<a class="headerlink" href="#a-carousel-s-chip" title="Link to this heading">#</a></h3>
+<p>The chip calls take a carousel’s chips too (a v3; a v4 refuses for now). Chip numbers after the six chip slots name the declared carousels’ slots: the <code class="docutils literal notranslate"><span class="pre">left_carousel</span></code> block’s from 7, then the <code class="docutils literal notranslate"><span class="pre">right_carousel</span></code> block’s, so 7 is the left carousel’s slot 1 (a numbering of PyLabRobot’s; the vendor’s software names it <code class="docutils literal notranslate"><span class="pre">L1</span></code>). A declared carousel that did not answer at setup leaves its numbers refused; they never shift to the other carousel. The carousel’s block needs its <code class="docutils literal notranslate"><span class="pre">pick_up_path</span></code>, the head’s path into the slot at the head, measured on the unit. The head must stand at idle; the carousel is homed and the slot’s tag read over the LC3’s reader (a read that does not complete refuses), then the slot is turned to the head; the head goes in only once the carousel reads homed and at that slot, and the carousel does not turn until the head is back at idle.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">mantis</span><span class="o">.</span><span class="n">pick_up_chip</span><span class="p">(</span><span class="n">chip_number</span><span class="o">=</span><span class="mi">7</span><span class="p">)</span>
+<span class="n">mantis</span><span class="o">.</span><span class="n">current_chip</span><span class="p">,</span> <span class="n">mantis</span><span class="o">.</span><span class="n">attached_chip</span>
+</pre></div>
+</div>
+</div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">place_chip</span></code> places it back into its slot once the slot reads empty, along the path played backwards.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">mantis</span><span class="o">.</span><span class="n">place_chip</span><span class="p">(</span><span class="n">chip_number</span><span class="o">=</span><span class="mi">7</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</div>
+</section>
 </section>
 <section id="rfid">
 <h2>RFID<a class="headerlink" href="#rfid" title="Link to this heading">#</a></h2>
@@ -1623,7 +1643,10 @@ On a v3, setup seats the arms against their stops, backs off relative to their l
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#dispensing-v4-and-v3">Dispensing (v4 and v3)</a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lc3-carousel">LC3 carousel</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lc3-carousel">LC3 carousel</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#a-carousel-s-chip">A carousel’s chip</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rfid">RFID</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#led-bar">LED bar</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#events-and-the-sequencer">Events and the sequencer</a></li>
