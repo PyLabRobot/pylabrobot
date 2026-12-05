@@ -38,6 +38,7 @@ pico = ["PyLabRobot[sila]", "opencv-python", "numpy"]
 precise-flex-vision = ["numpy", "pillow"]
 xarm = ["xarm-python-sdk"]
 odyssey = ["Pillow"]
+ziath-express = ["numpy", "opencv-python", "Pillow", "zxing-cpp"]
 all = ["PyLabRobot[canopen,serial,usb,ftdi,hid,btx,modbus,websockets,visualizer,opentrons,sila,pico,precise-flex-vision,xarm,odyssey]"]
 test = [
   "pytest>=9.1",
