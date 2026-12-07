@@ -19,6 +19,7 @@ from pylabrobot.formulatrix.mantis.driver.errors import (
   MantisMotionError,
   MantisTimeoutError,
 )
+from pylabrobot.formulatrix.mantis.driver.features import arm as arm_module
 from pylabrobot.formulatrix.mantis.driver.features.arm import SHUTDOWN_Z
 from pylabrobot.formulatrix.mantis.driver.features.plate_clamp import PlateClamp
 from pylabrobot.formulatrix.mantis.driver.master import SEQUENCER_QUEUE_SIZE
@@ -52,6 +53,13 @@ async def request_head_position(*, arm) -> Tuple[float, float, float]:
 
 # The synthetic stage's reference height, mm.
 REFERENCE_HEIGHT = SYNTHETIC_STAGE_BLOCK["reference_height"]
+
+
+def setUpModule():
+  # The pauses between the arms' position declarations are not waited.
+  declare_pass_interval = mock.patch.object(arm_module, "DECLARE_PASS_INTERVAL", 0)
+  declare_pass_interval.start()
+  unittest.addModuleCleanup(declare_pass_interval.stop)
 
 
 class SimulationTests(unittest.IsolatedAsyncioTestCase):

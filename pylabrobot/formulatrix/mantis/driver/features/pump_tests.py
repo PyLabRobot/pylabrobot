@@ -37,6 +37,7 @@ from pylabrobot.formulatrix.mantis.driver.features.arm_tests import (
   parse_captured_moves,
 )
 from pylabrobot.formulatrix.mantis.driver.features.drop_sensor_tests import CAPTURED_DROP
+from pylabrobot.formulatrix.mantis.driver.features.led_bar_tests import make_led_bar_answers
 from pylabrobot.formulatrix.mantis.driver.features.plate_clamp_tests import (
   PNEUMATIC_CLAMP_BLOCK,
   RELEASE,
@@ -272,7 +273,7 @@ class PumpDiscoveryTests(DriverTestCase):
         self.assertEqual(any(read in sent for read in CALIBRATION_READS), built)
 
   async def test_calibration_not_answered_fails_the_tare(self):
-    answers = make_answers()
+    answers = make_led_bar_answers()
     for board, command, request in CALIBRATION_READS:
       del answers[(board, command, request)]
     driver = self.make_driver(link=FakeLink(answers=answers))
@@ -1502,7 +1503,7 @@ class V3PumpLink(V3Link):
 
 class PrimeAndRecoveryTests(ArmTestCase):
   async def set_up_chip(self, *, chip_type: str, targets: Dict[PressureController, float]):
-    link = PumpLink(answers=make_answers(), encoders=IDLE_ENCODER_REPLIES)
+    link = PumpLink(answers=make_led_bar_answers(), encoders=IDLE_ENCODER_REPLIES)
     driver = await self.set_up_arm(
       link=link, approach_paths={"waste": WASTE_PATH, "chip_slot_1": CHIP_SLOT_1_PATH}
     )
@@ -1630,6 +1631,32 @@ class PrimeAndRecoveryTests(ArmTestCase):
       + expand_captured(captured=CAPTURED_V3_PUMP_OFF),
     )
     self.assertTrue(driver.pump.is_primed)
+
+  async def test_a_v3_prime_picks_a_carousel_chip_up_first(self):
+    """The chip's type read at the carousel, the chip picked up by its number, then the prime."""
+    driver = await self.set_up_v3_chip()
+    chip, driver.arm._attached_chip, driver.arm._current_chip = (
+      driver.arm._attached_chip,
+      None,
+      None,
+    )
+
+    async def pick_up_chip(*, chip_number: int) -> None:
+      driver.arm._current_chip, driver.arm._attached_chip = chip_number, chip
+
+    driver.arm._get_chip_path = mock.Mock()  # type: ignore[method-assign]
+    driver.arm._check_chip_tag = mock.AsyncMock(  # type: ignore[method-assign]
+      return_value={"chip_type": "high_volume"}
+    )
+    driver.arm.pick_up_chip = mock.AsyncMock(side_effect=pick_up_chip)  # type: ignore[method-assign]
+    await driver.pump.prime_chip(chip_number=7, volume=10.0)
+    driver.arm._check_chip_tag.assert_awaited_once_with(chip_number=7, action="pick_up_chip")
+    driver.arm.pick_up_chip.assert_awaited_once_with(chip_number=7)
+    self.assert_frames(
+      sent=self.sent_frames(link=self.link),
+      captured=expand_captured(captured=CAPTURED_V3_PRIME_HIGH_VOLUME)
+      + expand_captured(captured=CAPTURED_V3_PUMP_OFF),
+    )
 
   async def test_a_v3_prime_not_captured_moves_nothing(self):
     # From where a prime left the head, with small drops, along the unit folder's waste path.
@@ -1841,7 +1868,7 @@ class PrimeAndRecoveryTests(ArmTestCase):
 
   async def test_a_drop_detection_prime_needs_its_drops_in_a_row_and_raises_at_the_cap(self):
     prime_pump_cycle = "65 40 18 104"
-    cases = ((range(1, 7), True), ({1, 2, 4, 5, 6}, True), ({1, 2, 4, 5}, False))
+    cases = (({1, 2, 3, 4, 5, 6}, True), ({1, 2, 4, 5, 6}, True), ({1, 2, 4, 5}, False))
     for cycles, ends_on_drops in cases:
       with self.subTest(cycles=cycles):
         driver = await self.set_up_chip(chip_type="low_volume_hi_fi", targets={})
@@ -1856,7 +1883,7 @@ class PrimeAndRecoveryTests(ArmTestCase):
             await prime
         sent = self.sent_frames(link=self.link)
         played = sent.count(prime_pump_cycle)
-        self.assertEqual(played, 3 if cycles == range(1, 7) else 6)
+        self.assertEqual(played, 3 if cycles == {1, 2, 3, 4, 5, 6} else 6)
         # The prime ends the same either way: the safe state, the way out, the pressure released.
         self.assertEqual(sent[-1], "10/32 00000000")
         self.assertIn("65 40 17 104", sent)
