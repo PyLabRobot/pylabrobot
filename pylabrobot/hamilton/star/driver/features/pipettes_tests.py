@@ -4952,9 +4952,12 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
 
   async def test_the_aspirate_and_the_dispense_carry_the_tadm_settings(self):
     sent = self._record("C0AS")
-    tadm = {"tadm_monitoring": True, "tadm_storage_level": "all"}
-    await self.pipettes.aspirate(self.wells[:2], piston_volumes=[50.0, 20.0], **tadm)
-    await self.pipettes.dispense(self.wells[2:4], piston_volumes=[50.0, 20.0], **tadm)
+    await self.pipettes.aspirate(
+      self.wells[:2], piston_volumes=[50.0, 20.0], tadm_monitoring=True, tadm_storage_level="all"
+    )
+    await self.pipettes.dispense(
+      self.wells[2:4], piston_volumes=[50.0, 20.0], tadm_monitoring=True, tadm_storage_level="all"
+    )
     self.assertEqual([c[:4] for c in sent], ["C0AS", "C0DS"])
     for command in sent:
       self.assertIn("gj1gk2", command)

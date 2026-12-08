@@ -6590,10 +6590,10 @@ class Pipettes:
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_storage_level: Optional[Literal["errors_only", "all"]] = None,
     clld_sensitivity: Optional[int] = None,
     z_air: Optional[List[float]] = None,
     tadm: Optional[PrepCmd.TadmParameters] = None,
-    tadm_storage_level: Optional[Literal["errors_only", "all"]] = None,
     container_segments: Optional[List[List[PrepCmd.SegmentDescriptor]]] = None,
     command_version: Optional[Literal["v1", "v2"]] = None,
   ) -> None:
@@ -6669,12 +6669,12 @@ class Pipettes:
       x_grouping_tolerance: containers within this X distance share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_storage_level: which TADM curves the channel keeps. None records none; only None until
+        TADM is verified on the device.
       clld_sensitivity: the capacitive search's sensitivity. `default_clld_sensitivity` when None.
       z_air: the tip bottom height to draw transport air at, in mm, in place of the pull-out
         distance. The aspirate height plus the pull-out distance when None.
       tadm: TADM settings; given, the aspiration is monitored.
-      tadm_storage_level: which TADM curves the channel keeps. None records none; only None until
-        TADM is verified on the device.
       container_segments: each container's cross-sections, sent as they are, per container. None
         builds them from each container's profile.
       command_version: "v1" or "v2" aspirate commands. What the firmware supports when None.

@@ -6549,13 +6549,13 @@ class Pipettes:
     pull_out_distances_transport_air: Optional[Sequence[float]] = None,
     transport_air_volumes: Optional[Sequence[float]] = None,
     limit_curve_indices: Optional[Sequence[int]] = None,
-    tadm_monitoring: bool = False,
-    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_start: Optional[float] = None,
     minimum_traverse_height_during: Optional[float] = None,
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
   ) -> None:
     """Draw liquid from each container with a channel's tip.
 
@@ -6627,10 +6627,6 @@ class Pipettes:
         10.0 when None.
       transport_air_volumes: air drawn after the liquid, in uL. The class's, else 0.0, when None.
       limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
-      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
-        checked against `limit_curve_indices` where those are above 0.
-      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
-        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -6640,6 +6636,10 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
+        checked against `limit_curve_indices` where those are above 0.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
 
     Raises:
       ValueError: An argument out of range, lists that do not match, both or neither of `volumes`
@@ -7410,13 +7410,13 @@ class Pipettes:
     swap_speeds: Optional[Sequence[float]] = None,
     pull_out_distances_transport_air: Optional[Sequence[float]] = None,
     limit_curve_indices: Optional[Sequence[int]] = None,
-    tadm_monitoring: bool = False,
-    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_start: Optional[float] = None,
     minimum_traverse_height_during: Optional[float] = None,
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     jet: Optional[Sequence[bool]] = None,
     blow_out: Optional[Sequence[bool]] = None,
   ) -> None:
@@ -7487,10 +7487,6 @@ class Pipettes:
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
       limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
-      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
-        checked against `limit_curve_indices` where those are above 0.
-      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
-        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -7500,6 +7496,10 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
+        checked against `limit_curve_indices` where those are above 0.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       jet: deprecated, use `jets`.
       blow_out: deprecated, give `blow_out_air_volumes`.
 
