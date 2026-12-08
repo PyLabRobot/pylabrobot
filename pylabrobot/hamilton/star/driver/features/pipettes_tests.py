@@ -3448,9 +3448,12 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(await self.pipettes.request_channel_pressure(7), -123)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "RP"})
 
-  async def test_auto_adjust_pressure_sensor(self):
-    await self.pipettes.auto_adjust_pressure_sensor(7)
-    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AC"})
+  async def test_auto_adjust_pressure_sensors(self):
+    await self.pipettes.auto_adjust_pressure_sensors(use_channels=[6, 7])
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [{"module": "P7", "command": "AC"}, {"module": "P8", "command": "AC"}],
+    )
 
   async def test_set_tadm_limit_curves(self):
     # the band a device stored and read back with `QR`, and its `QQ` reply: index 1
@@ -3540,32 +3543,70 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
     with self.assertWarns(DeprecationWarning):
       await self.pipettes.reset_tadm_limit_curves(channel=6)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P7", "command": "AQ"})
-
-  async def test_monitoring_session(self):
-    await self.pipettes.start_tadm_monitoring(7)
-    self.assertEqual(
-      self.send.call_args.kwargs,
-      {"module": "P8", "command": "BG", "gi": "000", "gj": "1", "gk": "2"},
-    )
-    await self.pipettes.start_tadm_monitoring(
-      7, storage_level="errors_only", limit_curve_index=5, measurement_id="REF0"
-    )
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.auto_adjust_pressure_sensor(7)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AC"})
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.start_tadm_monitoring(
+        7, storage_level="errors_only", limit_curve_index=5, measurement_id="REF0"
+      )
     self.assertEqual(
       self.send.call_args.kwargs,
       {"module": "P8", "command": "BG", "gi": "005", "gj": "1", "gk": "1", "nr": "REF0"},
     )
-    await self.pipettes.stop_tadm_monitoring(7)
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.stop_tadm_monitoring(7)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "BH"})
 
+  async def test_a_list_and_the_deprecated_channel_together_are_refused(self):
+    for method in (
+      self.pipettes.reset_tadm_limit_curves,
+      self.pipettes.start_tadm_monitoring,
+      self.pipettes.stop_tadm_monitoring,
+    ):
+      with self.subTest(method=method.__name__), self.assertRaises(ValueError):
+        await method(use_channels=[6], channel=7)
+    self.send.assert_not_called()
+
+  async def test_monitoring_session(self):
+    await self.pipettes.start_tadm_monitoring(use_channels=[6, 7])
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [
+        {"module": "P7", "command": "BG", "gi": "000", "gj": "1", "gk": "2"},
+        {"module": "P8", "command": "BG", "gi": "000", "gj": "1", "gk": "2"},
+      ],
+    )
+    self.send.reset_mock()
+    await self.pipettes.start_tadm_monitoring(
+      use_channels=[6, 7],
+      tadm_storage_level="errors_only",
+      limit_curve_indices=[5, 0],
+      measurement_ids=["REF0", "REF1"],
+    )
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [
+        {"module": "P7", "command": "BG", "gi": "005", "gj": "1", "gk": "1", "nr": "REF0"},
+        {"module": "P8", "command": "BG", "gi": "000", "gj": "1", "gk": "1", "nr": "REF1"},
+      ],
+    )
+    self.send.reset_mock()
+    await self.pipettes.stop_tadm_monitoring(use_channels=[6, 7])
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [{"module": "P7", "command": "BH"}, {"module": "P8", "command": "BH"}],
+    )
+
   async def test_monitoring_rejects_what_the_firmware_cannot_do(self):
-    with self.assertRaises(ValueError):
-      await self.pipettes.start_tadm_monitoring(7, limit_curve_index=1000)
-    with self.assertRaises(ValueError):
-      await self.pipettes.start_tadm_monitoring(7, measurement_id="TOOLONG")
-    with self.assertRaises(ValueError):
-      await self.pipettes.start_tadm_monitoring(
-        7, enforce_limit_curve_control=False, storage_level="errors_only"
-      )
+    for kwargs in (
+      {"limit_curve_indices": [1000]},
+      {"measurement_ids": ["TOOLONG"]},
+      {"tadm_monitoring": False, "tadm_storage_level": "errors_only"},
+      {"tadm_monitoring": False, "tadm_storage_level": "all"},
+    ):
+      with self.subTest(**kwargs), self.assertRaises(ValueError):
+        await self.pipettes.start_tadm_monitoring(use_channels=[7], **kwargs)
     self.send.assert_not_called()
 
   async def test_read_tadm_curves(self):
@@ -3776,6 +3817,13 @@ class TestAspirateInOneMove(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ValueError):
       await self.pipettes._aspirate_in_one_move(
         [0, 1], self.locations, self.searches, self.floors, [10.0, 10.0], pre_mixes=[auto_mix, None]
+      )
+    self.fw.assert_not_awaited()
+
+  async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
+    with self.assertRaises(ValueError):
+      await self.pipettes._aspirate_in_one_move(
+        [0, 1], self.locations, self.searches, self.floors, [10.0, 10.0], tadm_storage_level="all"
       )
     self.fw.assert_not_awaited()
 
@@ -4923,6 +4971,13 @@ class TestDispenseInOneMove(unittest.IsolatedAsyncioTestCase):
     assert self.fw.await_args is not None
     return self.fw.await_args.kwargs
 
+  async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
+    with self.assertRaises(ValueError):
+      await self.pipettes._dispense_in_one_move(
+        [0, 1], self.locations, self.searches, self.floors, [10.0, 10.0], tadm_storage_level="all"
+      )
+    self.fw.assert_not_awaited()
+
   async def test_defaults_are_legacys_and_the_fields_are_tenths(self):
     await self.pipettes._dispense_in_one_move(
       [0, 1], self.locations, self.searches, self.floors, [100.0, 50.0]
@@ -5028,6 +5083,13 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     self.assertEqual([c[:4] for c in sent], ["C0AS", "C0DS"])
     for command in sent:
       self.assertIn("gj1gk2", command)
+
+  async def test_a_limit_curve_index_is_sent_with_tadm_monitoring(self):
+    sent = self._record("C0AS")
+    await self.pipettes.aspirate(
+      self.wells[:2], piston_volumes=[50.0, 20.0], limit_curve_indices=[3, 4], tadm_monitoring=True
+    )
+    self.assertIn("gi003 004 003&gj1gk0", sent[0])
 
   async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
     sent = self._record("C0AS")

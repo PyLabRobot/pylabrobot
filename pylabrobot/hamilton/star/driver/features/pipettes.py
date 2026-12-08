@@ -5298,22 +5298,47 @@ class Pipettes:
     resp = await self._driver.send_command(module=self.channel_id(channel), command="RP")
     return int(resp.split("rp")[-1].strip())
 
-  async def auto_adjust_pressure_sensor(self, channel: int) -> None:
-    """Auto-adjust a channel's pressure sensor gain and offset. `Px AC`.
+  async def auto_adjust_pressure_sensors(self, use_channels: List[int]) -> None:
+    """Auto-adjust each channel's pressure sensor gain and offset. `Px AC`.
 
-    The channel must be open to the air, tips off; under pressure the firmware refuses with
-    error 72.
+    The channels must be open to the air, tips off; under pressure the firmware refuses with
+    error 72. Run before TADM: a sensor stuck at its floor gives flat curves.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AC")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AC") for c in use_channels)
+    )
+
+  async def auto_adjust_pressure_sensor(self, channel: int) -> None:
+    """Deprecated, removed in January 2027; use `auto_adjust_pressure_sensors`."""
+    warnings.warn(
+      "`auto_adjust_pressure_sensor` is deprecated and will be removed in January 2027: replace "
+      "`auto_adjust_pressure_sensor(channel)` with "
+      "`auto_adjust_pressure_sensors(use_channels=[channel])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.auto_adjust_pressure_sensors(use_channels=[channel])
 
   # -- total aspiration and dispense monitoring (TADM) ---------------------------------------------
 
   # Index is the `gk` wire value.
   _TADM_STORAGE_LEVELS = ("none", "errors_only", "all")
+
+  def _check_tadm_storage_level(self, tadm_monitoring: bool, tadm_storage_level: str) -> None:
+    """Refuse an unknown storage level, and any but "none" without TADM monitoring."""
+    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
+      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
+    if tadm_storage_level != "none" and not tadm_monitoring:
+      raise ValueError(
+        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
+      )
 
   async def set_tadm_modes(
     self,
@@ -5343,9 +5368,11 @@ class Pipettes:
     )
 
   async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
-    """Deprecated, removed in 2027-01; use `set_tadm_modes`."""
+    """Deprecated, removed in January 2027; use `set_tadm_modes`."""
     warnings.warn(
-      "`set_tadm_mode` is deprecated and will be removed in 2027-01; use `set_tadm_modes`.",
+      "`set_tadm_mode` is deprecated and will be removed in January 2027: replace "
+      "`set_tadm_mode(channel, enabled)` with "
+      "`set_tadm_modes(use_channels=[channel], enabled=[enabled])`.",
       DeprecationWarning,
       stacklevel=2,
     )
@@ -5367,9 +5394,10 @@ class Pipettes:
     return ["qf1" in reply for reply in replies]
 
   async def request_tadm_mode(self, channel: int) -> bool:
-    """Deprecated, removed in 2027-01; use `request_tadm_modes`."""
+    """Deprecated, removed in January 2027; use `request_tadm_modes`."""
     warnings.warn(
-      "`request_tadm_mode` is deprecated and will be removed in 2027-01; use `request_tadm_modes`.",
+      "`request_tadm_mode` is deprecated and will be removed in January 2027: replace "
+      "`request_tadm_mode(channel)` with `request_tadm_modes(use_channels=[channel])[0]`.",
       DeprecationWarning,
       stacklevel=2,
     )
@@ -5392,9 +5420,10 @@ class Pipettes:
     )
 
   async def clear_tadm_fifo(self, channel: int) -> None:
-    """Deprecated, removed in 2027-01; use `clear_tadm_fifos`."""
+    """Deprecated, removed in January 2027; use `clear_tadm_fifos`."""
     warnings.warn(
-      "`clear_tadm_fifo` is deprecated and will be removed in 2027-01; use `clear_tadm_fifos`.",
+      "`clear_tadm_fifo` is deprecated and will be removed in January 2027: replace "
+      "`clear_tadm_fifo(channel)` with `clear_tadm_fifos(use_channels=[channel])`.",
       DeprecationWarning,
       stacklevel=2,
     )
@@ -5411,17 +5440,21 @@ class Pipettes:
 
     Args:
       use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
-        in 2027-01.
-      channel: deprecated, removed in 2027-01; use `use_channels`.
+        in January 2027.
+      channel: deprecated, removed in January 2027; use `use_channels`.
     """
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
     if isinstance(use_channels, int) or channel is not None:
+      one = use_channels if isinstance(use_channels, int) else cast(int, channel)
       warnings.warn(
-        "`reset_tadm_limit_curves` with one channel is deprecated and will be removed in "
-        "2027-01; pass `use_channels` as a list.",
+        "`reset_tadm_limit_curves` with one channel is deprecated and will be removed in January "
+        f"2027: replace `reset_tadm_limit_curves({one})` with "
+        f"`reset_tadm_limit_curves(use_channels=[{one}])`.",
         DeprecationWarning,
         stacklevel=2,
       )
-      use_channels = [use_channels if isinstance(use_channels, int) else cast(int, channel)]
+      use_channels = [one]
     if not use_channels:
       raise ValueError("use_channels must name at least one channel")
     if len(set(use_channels)) != len(use_channels):
@@ -5448,10 +5481,12 @@ class Pipettes:
     Args:
       use_channels: which channels, 0-indexed from the back.
       name: the curve's name in the bank: up to 36 capital letters and digits, padded with "0"
-        to 36. Writing a name already stored is untested.
-      sample_indices: the curve sample of each band point, 0 to 4999, rising.
-      lower_pressures: the band's lower edge at each point, in Pa, -9999 to 9999.
-      upper_pressures: the band's upper edge at each point, in Pa, not below the lower.
+        to 36, so "AB" and "AB00" are the same name. Writing a name already stored is untested.
+      sample_indices: the curve sample of each band point, 0 to 4999, rising; 1 to 2999 points.
+      lower_pressures: the band's lower edge at each point, in Pa, -9999 to 9999. Rounded to
+        whole Pa.
+      upper_pressures: the band's upper edge at each point, in Pa, not below the lower. Rounded
+        to whole Pa.
 
     Returns:
       Each channel's index of the curve, for `limit_curve_indices`.
@@ -5499,51 +5534,144 @@ class Pipettes:
 
   async def start_tadm_monitoring(
     self,
-    channel: int,
+    use_channels: Union[List[int], int, None] = None,
     *,
-    enforce_limit_curve_control: bool = True,
-    storage_level: Literal["none", "errors_only", "all"] = "all",
-    limit_curve_index: int = 0,
+    tadm_monitoring: bool = True,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "all",
+    limit_curve_indices: Optional[List[int]] = None,
+    measurement_ids: Optional[List[str]] = None,
+    channel: Optional[int] = None,
+    enforce_limit_curve_control: Optional[bool] = None,
+    storage_level: Optional[Literal["none", "errors_only", "all"]] = None,
+    limit_curve_index: Optional[int] = None,
     measurement_id: Optional[str] = None,
   ) -> None:
-    """Record every aspirate and dispense on a channel until `stop_tadm_monitoring`. `Px BG`.
+    """Monitor every aspirate and dispense on each channel until `stop_tadm_monitoring`. `Px BG`.
 
-    Needs TADM mode on and a limit curve loaded. With enforcement off, nothing is recorded.
+    Needs TADM mode on and a limit curve loaded.
 
     Args:
-      channel: which channel, 0-indexed from the back.
-      enforce_limit_curve_control: TADM on (`gj`): the pressure is measured, and checked against
-        `limit_curve_index`.
-      storage_level: which curves the FIFO keeps (`gk`).
-      limit_curve_index: the limit curve enforced against, 0 to 999 (`gi`).
-      measurement_id: 4-character label stamped on each curve (`nr`). Omitted when None.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the FIFO keeps (`gk`).
+      limit_curve_indices: the limit curve each channel is checked against, 0 to 999 (`gi`). 0,
+        the default curve, never trips. 0 when None.
+      measurement_ids: a 4-character label stamped on each channel's curves (`nr`). Omitted when
+        None.
+      channel: deprecated, removed in January 2027; use `use_channels`.
+      enforce_limit_curve_control: deprecated, removed in January 2027; use `tadm_monitoring`.
+      storage_level: deprecated, removed in January 2027; use `tadm_storage_level`.
+      limit_curve_index: deprecated, removed in January 2027; use `limit_curve_indices`.
+      measurement_id: deprecated, removed in January 2027; use `measurement_ids`.
     """
-    self._require_channel(channel)
-    if storage_level not in self._TADM_STORAGE_LEVELS:
-      raise ValueError(f"storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if not 0 <= limit_curve_index <= 999:
-      raise ValueError(f"limit_curve_index must be in [0, 999], is {limit_curve_index}")
-    if measurement_id is not None and len(measurement_id) != 4:
-      raise ValueError(f"measurement_id must be 4 characters, is {measurement_id!r}")
-    if storage_level == "errors_only" and not enforce_limit_curve_control:
-      raise ValueError('storage_level="errors_only" keeps nothing without enforcement')
-    fields: Dict[str, Any] = {
-      "gi": f"{limit_curve_index:03}",
-      "gj": "1" if enforce_limit_curve_control else "0",
-      "gk": str(self._TADM_STORAGE_LEVELS.index(storage_level)),
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    old = {
+      "channel": channel if channel is not None else use_channels,
+      "enforce_limit_curve_control": enforce_limit_curve_control,
+      "storage_level": storage_level,
+      "limit_curve_index": limit_curve_index,
+      "measurement_id": measurement_id,
     }
-    if measurement_id is not None:
-      fields["nr"] = measurement_id
-    await self._driver.send_command(module=self.channel_id(channel), command="BG", **fields)
+    if isinstance(use_channels, int) or any(
+      v is not None for k, v in old.items() if k != "channel"
+    ):
+      one = cast(int, old["channel"])
+      warnings.warn(
+        "`start_tadm_monitoring(channel, enforce_limit_curve_control=..., storage_level=..., "
+        "limit_curve_index=..., measurement_id=...)` is deprecated and will be removed in January "
+        "2027: replace it with `start_tadm_monitoring(use_channels=[channel], "
+        "tadm_monitoring=..., tadm_storage_level=..., limit_curve_indices=[...], "
+        "measurement_ids=[...])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      if not isinstance(use_channels, list):
+        use_channels = [one]
+      if enforce_limit_curve_control is not None:
+        tadm_monitoring = enforce_limit_curve_control
+      if storage_level is not None:
+        tadm_storage_level = storage_level
+      if limit_curve_index is not None:
+        limit_curve_indices = [limit_curve_index] * len(use_channels)
+      if measurement_id is not None:
+        measurement_ids = [measurement_id] * len(use_channels)
+    elif channel is not None:
+      warnings.warn(
+        "`start_tadm_monitoring(channel=...)` is deprecated and will be removed in January 2027: "
+        "replace `channel=c` with `use_channels=[c]`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [channel]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
+    indices = limit_curve_indices if limit_curve_indices is not None else [0] * len(use_channels)
+    if len(indices) != len(use_channels):
+      raise ValueError(f"limit_curve_indices must be one per channel, is {indices}")
+    if any(not 0 <= i <= 999 for i in indices):
+      raise ValueError(f"limit_curve_indices must be in [0, 999], is {indices}")
+    if measurement_ids is not None and (
+      len(measurement_ids) != len(use_channels) or any(len(m) != 4 for m in measurement_ids)
+    ):
+      raise ValueError(
+        f"measurement_ids must be 4 characters, one per channel, is {measurement_ids}"
+      )
 
-  async def stop_tadm_monitoring(self, channel: int) -> None:
-    """End the monitoring `start_tadm_monitoring` began. `Px BH`.
+    async def start(k: int, c: int) -> None:
+      fields: Dict[str, Any] = {
+        "gi": f"{indices[k]:03}",
+        "gj": "1" if tadm_monitoring else "0",
+        "gk": str(self._TADM_STORAGE_LEVELS.index(tadm_storage_level)),
+      }
+      if measurement_ids is not None:
+        fields["nr"] = measurement_ids[k]
+      await self._driver.send_command(module=self.channel_id(c), command="BG", **fields)
+
+    await asyncio.gather(*(start(k, c) for k, c in enumerate(use_channels)))
+
+  async def stop_tadm_monitoring(
+    self,
+    use_channels: Union[List[int], int, None] = None,
+    channel: Optional[int] = None,
+  ) -> None:
+    """End the monitoring `start_tadm_monitoring` began on each channel. `Px BH`.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      channel: deprecated, removed in January 2027; use `use_channels`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="BH")
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    if isinstance(use_channels, int) or channel is not None:
+      one = use_channels if isinstance(use_channels, int) else cast(int, channel)
+      warnings.warn(
+        "`stop_tadm_monitoring` with one channel is deprecated and will be removed in January "
+        f"2027: replace `stop_tadm_monitoring({one})` with "
+        f"`stop_tadm_monitoring(use_channels=[{one}])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [one]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="BH") for c in use_channels)
+    )
 
   async def _advance_tadm_fifo(self, channel: int) -> bool:
     """Move the FIFO pointer to the next stored curve; whether there is one. `Px QM`."""
@@ -5608,13 +5736,14 @@ class Pipettes:
     return list(await asyncio.gather(*(read(c) for c in use_channels)))
 
   async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
-    """Deprecated, removed in 2027-01; use `read_tadm_curves`."""
+    """Deprecated, removed in January 2027; use `read_tadm_curves`."""
     warnings.warn(
-      "`read_tadm_curve` is deprecated and will be removed in 2027-01; use `read_tadm_curves`.",
+      "`read_tadm_curve` is deprecated and will be removed in January 2027: replace "
+      "`read_tadm_curve(channel)` with `read_tadm_curves(use_channels=[channel])[0]`.",
       DeprecationWarning,
       stacklevel=2,
     )
-    return (await self.read_tadm_curves([channel], points_per_read))[0]
+    return (await self.read_tadm_curves(use_channels=[channel], points_per_read=points_per_read))[0]
 
   # ----------------------------------------
   # Liquid handling
@@ -6263,6 +6392,9 @@ class Pipettes:
         unreachable position, or a tip filled past its capacity.
       RuntimeError: A channel used carries no tip.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     n = len(use_channels)
 
     def per_channel(name: str, given: Optional[Sequence[Any]], default: Any) -> List[Any]:
@@ -6789,6 +6921,9 @@ class Pipettes:
       NotImplementedError: DUAL.
       TooLittleVolumeError: A tip without room for what it is to draw.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     if resource_offsets is not None:
       warnings.warn(
         "`resource_offsets` is deprecated, use `offsets`.", DeprecationWarning, stacklevel=2
@@ -6851,12 +6986,6 @@ class Pipettes:
       """What is given, else what the liquid classes say, else nothing: legacy's own defaults."""
       return from_class(name, given, n, classes, ASPIRATE_CLASS_ATTRIBUTES)
 
-    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
-      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if tadm_storage_level != "none" and not tadm_monitoring:
-      raise ValueError(
-        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
-      )
     per_container_settings = {
       "flow_rates": by_class("flow_rates", flow_rates),
       "clot_detection_heights": by_class("clot_detection_heights", clot_detection_heights),
@@ -7275,6 +7404,9 @@ class Pipettes:
         unreachable position, or a pressure or dual LLD mode.
       RuntimeError: A channel used carries no tip.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     n = len(use_channels)
 
     def per_channel(name: str, given: Optional[Sequence[Any]], default: Any) -> List[Any]:
@@ -7654,6 +7786,9 @@ class Pipettes:
         container's top, a container the search found without the room, or no floor met where
         they touched.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     if resource_offsets is not None:
       warnings.warn(
         "`resource_offsets` is deprecated, use `offsets`.", DeprecationWarning, stacklevel=2
@@ -7737,12 +7872,6 @@ class Pipettes:
       """What is given, else what the liquid classes say, else nothing: legacy's own defaults."""
       return from_class(name, given, n, classes, DISPENSE_CLASS_ATTRIBUTES)
 
-    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
-      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if tadm_storage_level != "none" and not tadm_monitoring:
-      raise ValueError(
-        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
-      )
     per_container_settings = {
       "flow_rates": by_class("flow_rates", flow_rates),
       "transport_air_volumes": by_class("transport_air_volumes", transport_air_volumes),
