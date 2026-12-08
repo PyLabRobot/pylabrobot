@@ -3512,15 +3512,34 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AF", "af": "1"})
     await self.pipettes.set_tadm_modes([7], [False])
     self.assertEqual(self.send.call_args.kwargs["af"], "0")
-    self.answer("P8QFid0001qf1", "P8QFid0002qf0")
-    self.assertTrue(await self.pipettes.request_tadm_mode(7))
-    self.assertFalse(await self.pipettes.request_tadm_mode(7))
+    self.answer("P7QFid0001qf1", "P8QFid0002qf0")
+    self.assertEqual(await self.pipettes.request_tadm_modes(use_channels=[6, 7]), [True, False])
 
-  async def test_fifo_and_limit_curves(self):
-    await self.pipettes.clear_tadm_fifo(7)
+  async def test_fifos_and_limit_curves_take_a_list_of_channels(self):
+    await self.pipettes.clear_tadm_fifos(use_channels=[0, 7])
+    sent = [c.kwargs for c in self.send.call_args_list]
+    self.assertEqual(sent, [{"module": "P1", "command": "AN"}, {"module": "P8", "command": "AN"}])
+    self.send.reset_mock()
+    await self.pipettes.reset_tadm_limit_curves(use_channels=[0, 7])
+    sent = [c.kwargs for c in self.send.call_args_list]
+    self.assertEqual(sent, [{"module": "P1", "command": "AQ"}, {"module": "P8", "command": "AQ"}])
+    with self.assertRaises(ValueError):
+      await self.pipettes.reset_tadm_limit_curves(use_channels=[7, 7])
+
+  async def test_one_channel_tadm_helpers_are_deprecated(self):
+    self.answer("P8QFid0001qf1")
+    with self.assertWarns(DeprecationWarning):
+      self.assertTrue(await self.pipettes.request_tadm_mode(7))
+    self.send.side_effect = None
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.clear_tadm_fifo(7)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AN"})
-    await self.pipettes.reset_tadm_limit_curves(7)
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.reset_tadm_limit_curves(7)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AQ"})
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.reset_tadm_limit_curves(channel=6)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P7", "command": "AQ"})
 
   async def test_monitoring_session(self):
     await self.pipettes.start_tadm_monitoring(7)

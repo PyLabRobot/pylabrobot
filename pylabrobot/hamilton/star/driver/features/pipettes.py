@@ -5349,37 +5349,88 @@ class Pipettes:
       DeprecationWarning,
       stacklevel=2,
     )
-    await self.set_tadm_modes([channel], [enabled])
+    await self.set_tadm_modes(use_channels=[channel], enabled=[enabled])
+
+  async def request_tadm_modes(self, use_channels: List[int]) -> List[bool]:
+    """Whether each channel is in TADM mode. `Px QF`.
+
+    Args:
+      use_channels: which channels, 0-indexed from the back.
+    """
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    replies = await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="QF") for c in use_channels)
+    )
+    return ["qf1" in reply for reply in replies]
 
   async def request_tadm_mode(self, channel: int) -> bool:
-    """Whether a channel is in TADM mode. `Px QF`.
+    """Deprecated, removed in 2027-01; use `request_tadm_modes`."""
+    warnings.warn(
+      "`request_tadm_mode` is deprecated and will be removed in 2027-01; use `request_tadm_modes`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return (await self.request_tadm_modes(use_channels=[channel]))[0]
+
+  async def clear_tadm_fifos(self, use_channels: List[int]) -> None:
+    """Empty each channel's TADM curve FIFO. `Px AN`.
+
+    The FIFO gives its oldest curve first: clear it before the first stroke.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
     """
-    self._require_channel(channel)
-    resp = await self._driver.send_command(module=self.channel_id(channel), command="QF")
-    return "qf1" in resp
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AN") for c in use_channels)
+    )
 
   async def clear_tadm_fifo(self, channel: int) -> None:
-    """Empty a channel's TADM curve FIFO. `Px AN`.
+    """Deprecated, removed in 2027-01; use `clear_tadm_fifos`."""
+    warnings.warn(
+      "`clear_tadm_fifo` is deprecated and will be removed in 2027-01; use `clear_tadm_fifos`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.clear_tadm_fifos(use_channels=[channel])
+
+  async def reset_tadm_limit_curves(
+    self,
+    use_channels: Union[List[int], int, None] = None,
+    channel: Optional[int] = None,
+  ) -> None:
+    """Erase each channel's limit-curve bank and load the default curve at index 0. `Px AQ`.
+
+    TADM monitoring fails with an invalid-index error until the default is loaded.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in 2027-01.
+      channel: deprecated, removed in 2027-01; use `use_channels`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AN")
-
-  async def reset_tadm_limit_curves(self, channel: int) -> None:
-    """Erase a channel's limit-curve bank and load the default curve at index 0. `Px AQ`.
-
-    Enforcing a limit curve fails with an invalid-index error until the default is loaded.
-
-    Args:
-      channel: which channel, 0-indexed from the back.
-    """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AQ")
+    if isinstance(use_channels, int) or channel is not None:
+      warnings.warn(
+        "`reset_tadm_limit_curves` with one channel is deprecated and will be removed in "
+        "2027-01; pass `use_channels` as a list.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [use_channels if isinstance(use_channels, int) else cast(int, channel)]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AQ") for c in use_channels)
+    )
 
   async def set_tadm_limit_curves(
     self,
