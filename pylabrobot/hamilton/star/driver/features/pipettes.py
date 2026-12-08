@@ -5381,6 +5381,70 @@ class Pipettes:
     self._require_channel(channel)
     await self._driver.send_command(module=self.channel_id(channel), command="AQ")
 
+  async def set_tadm_limit_curves(
+    self,
+    use_channels: List[int],
+    name: str,
+    sample_indices: List[int],
+    lower_pressures: List[float],
+    upper_pressures: List[float],
+  ) -> List[int]:
+    """Write a named limit curve into each channel's bank. `Px AG`, `Px AR`, `Px QQ`.
+
+    With `tadm_monitoring`, a pressure outside the band aborts the aspirate or dispense: error 82
+    below it, 83 above it. `reset_tadm_limit_curves` erases the bank.
+
+    Args:
+      use_channels: which channels, 0-indexed from the back.
+      name: up to 36 capital letters and digits, padded with "0" to 36.
+      sample_indices: the curve sample of each band point, 0 to 4999, rising.
+      lower_pressures: the band's lower edge at each point, in Pa, -9999 to 9999.
+      upper_pressures: the band's upper edge at each point, in Pa, not below the lower.
+
+    Returns:
+      Each channel's index of the curve, for `limit_curve_indices`.
+    """
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    if re.fullmatch(r"[A-Z0-9]{1,36}", name) is None:
+      raise ValueError(f"name must be 1 to 36 capital letters and digits, is {name!r}")
+    n = len(sample_indices)
+    if not 1 <= n <= 2999 or len(lower_pressures) != n or len(upper_pressures) != n:
+      raise ValueError("sample_indices and both pressure lists must be equally long, 1 to 2999")
+    if any(not 0 <= i <= 4999 for i in sample_indices) or any(
+      a >= b for a, b in zip(sample_indices, sample_indices[1:])
+    ):
+      raise ValueError(f"sample_indices must rise within [0, 4999], is {sample_indices}")
+    lower = [round(p) for p in lower_pressures]
+    upper = [round(p) for p in upper_pressures]
+    if any(not -9999 <= p <= 9999 for p in lower + upper):
+      raise ValueError("pressures must be within [-9999, 9999] Pa")
+    if any(low > high for low, high in zip(lower, upper)):
+      raise ValueError("each lower pressure must not be above its upper pressure")
+    curve_name = name.ljust(36, "0")
+    pairs_per_write = 18  # `gr` holds at most 250 characters
+
+    async def write(channel: int) -> int:
+      module = self.channel_id(channel)
+      await self._driver.send_command(
+        module=module, command="AG", gd=curve_name, gb=f"{n:04}", gc=f"{n:04}"
+      )
+      for edge, pressures in (("0", lower), ("1", upper)):
+        for start in range(0, n, pairs_per_write):
+          gr = " ".join(
+            f"{sample_indices[j]:04} {pressures[j]:+05}"
+            for j in range(start, min(start + pairs_per_write, n))
+          )
+          await self._driver.send_command(
+            module=module, command="AR", gd=curve_name, ga=edge, ll=f"{start:04}", gr=gr
+          )
+      resp = await self._driver.send_command(module=module, command="QQ", gd=curve_name)
+      return int(resp.split("qq")[-1].split()[2])
+
+    return list(await asyncio.gather(*(write(c) for c in use_channels)))
+
   async def start_tadm_monitoring(
     self,
     channel: int,
@@ -5392,7 +5456,7 @@ class Pipettes:
   ) -> None:
     """Record every aspirate and dispense on a channel until `stop_tadm_monitoring`. `Px BG`.
 
-    Needs TADM mode on and a limit curve loaded.
+    Needs TADM mode on and a limit curve loaded. With enforcement off, nothing is recorded.
 
     Args:
       channel: which channel, 0-indexed from the back.
@@ -6135,9 +6199,9 @@ class Pipettes:
       clot_detection_heights: how far a clot may hold the tip back. 0.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       transport_air_volumes: air drawn after the liquid. 0.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
-      tadm_monitoring: TADM on (`gj`): the pressure is measured, and checked against
-        `limit_curve_indices` where those are above 0.
+      limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
       tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
@@ -6644,7 +6708,8 @@ class Pipettes:
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
       transport_air_volumes: air drawn after the liquid, in uL. The class's, else 0.0, when None.
-      limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
+        trips. 0 when None.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -6654,8 +6719,8 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
-      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
-        checked against `limit_curve_indices` where those are above 0.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured and
+        checked against `limit_curve_indices`. Nothing is stored with it off.
       tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
         Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
 
@@ -6736,8 +6801,10 @@ class Pipettes:
 
     if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
       raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if tadm_storage_level == "errors_only" and not tadm_monitoring:
-      raise ValueError('tadm_storage_level="errors_only" keeps nothing without TADM monitoring')
+    if tadm_storage_level != "none" and not tadm_monitoring:
+      raise ValueError(
+        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
+      )
     per_container_settings = {
       "flow_rates": by_class("flow_rates", flow_rates),
       "clot_detection_heights": by_class("clot_detection_heights", clot_detection_heights),
@@ -7144,9 +7211,9 @@ class Pipettes:
       settling_times: wait after the dispense. 0.0 when None.
       swap_speeds: speed of leaving the liquid. 10.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
-      tadm_monitoring: TADM on (`gj`): the pressure is measured, and checked against
-        `limit_curve_indices` where those are above 0.
+      limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
       tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
@@ -7504,7 +7571,8 @@ class Pipettes:
       swap_speeds: speed of leaving the liquid, in mm/s. The class's, else 10.0, when None.
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
+        trips. 0 when None.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -7514,8 +7582,8 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
-      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
-        checked against `limit_curve_indices` where those are above 0.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured and
+        checked against `limit_curve_indices`. Nothing is stored with it off.
       tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
         Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       jet: deprecated, use `jets`.
@@ -7619,8 +7687,10 @@ class Pipettes:
 
     if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
       raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if tadm_storage_level == "errors_only" and not tadm_monitoring:
-      raise ValueError('tadm_storage_level="errors_only" keeps nothing without TADM monitoring')
+    if tadm_storage_level != "none" and not tadm_monitoring:
+      raise ValueError(
+        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
+      )
     per_container_settings = {
       "flow_rates": by_class("flow_rates", flow_rates),
       "transport_air_volumes": by_class("transport_air_volumes", transport_air_volumes),

@@ -3452,6 +3452,49 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
     await self.pipettes.auto_adjust_pressure_sensor(7)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AC"})
 
+  async def test_set_tadm_limit_curves(self):
+    # the band a device stored and read back with `QR`, and its `QQ` reply: index 1
+    lower = "0000 -0064 0010 -0108 0021 -0196 0032 -0211 0043 -0216 0053 -0201 0064 -0226 0075 -0230 0086 -0240 0097 -0250 0107 -0206 0118 -0211 0129 -0216 0140 -0226 0151 -0226 0161 -0230 0172 -0240 0183 -0201 0194 -0191 0205 -0191"
+    upper = "0000 +0056 0010 +0012 0021 -0076 0032 -0091 0043 -0096 0053 -0081 0064 -0106 0075 -0110 0086 -0120 0097 -0130 0107 -0086 0118 -0091 0129 -0096 0140 -0106 0151 -0106 0161 -0110 0172 -0120 0183 -0081 0194 -0071 0205 -0071"
+    self.answer("", "", "", "", "", "P6QQid0260qq0020 0020 0001")
+    indices = await self.pipettes.set_tadm_limit_curves(
+      use_channels=[5],
+      name="TIGHTBAND",
+      sample_indices=[int(v) for v in lower.split()[::2]],
+      lower_pressures=[float(v) for v in lower.split()[1::2]],
+      upper_pressures=[float(v) for v in upper.split()[1::2]],
+    )
+    self.assertEqual(indices, [1])
+    sent = [c.kwargs for c in self.send.call_args_list]
+    name = "TIGHTBAND000000000000000000000000000"
+    self.assertEqual(
+      sent[0], {"module": "P6", "command": "AG", "gd": name, "gb": "0020", "gc": "0020"}
+    )
+    writes = [(c["ga"], c["ll"]) for c in sent if c["command"] == "AR"]
+    self.assertEqual(writes, [("0", "0000"), ("0", "0018"), ("1", "0000"), ("1", "0018")])
+    for edge, band in (("0", lower), ("1", upper)):
+      self.assertEqual(" ".join(c["gr"] for c in sent if c.get("ga") == edge), band)
+    self.assertEqual(sent[-1], {"module": "P6", "command": "QQ", "gd": name})
+
+  async def test_set_tadm_limit_curves_refuses_a_bad_band(self):
+    good: Dict[str, Any] = {"use_channels": [5], "name": "BAND", "sample_indices": [0, 10]}
+    bad_bands: List[Dict[str, Any]] = [
+      {**good, "name": "band", "lower_pressures": [0.0, 0.0], "upper_pressures": [1.0, 1.0]},
+      {
+        **good,
+        "sample_indices": [10, 0],
+        "lower_pressures": [0.0, 0.0],
+        "upper_pressures": [1.0, 1.0],
+      },
+      {**good, "lower_pressures": [0.0], "upper_pressures": [1.0, 1.0]},
+      {**good, "lower_pressures": [2.0, 0.0], "upper_pressures": [1.0, 1.0]},
+      {**good, "lower_pressures": [0.0, 0.0], "upper_pressures": [1.0, 10000.0]},
+    ]
+    for bad in bad_bands:
+      with self.subTest(bad=bad), self.assertRaises(ValueError):
+        await self.pipettes.set_tadm_limit_curves(**bad)
+    self.send.assert_not_called()
+
   async def test_set_tadm_modes_takes_a_mode_per_channel(self):
     await self.pipettes.set_tadm_modes([0, 1], [True, False])
     sent = [(c.kwargs["module"], c.kwargs["af"]) for c in self.send.call_args_list]
@@ -4967,11 +5010,12 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     for command in sent:
       self.assertIn("gj1gk2", command)
 
-  async def test_errors_only_tadm_storage_without_tadm_monitoring_is_refused(self):
+  async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
     sent = self._record("C0AS")
     for step in (self.pipettes.aspirate, self.pipettes.dispense):
-      with self.subTest(step=step.__name__), self.assertRaisesRegex(ValueError, "errors_only"):
-        await step(self.wells[:2], piston_volumes=[20.0, 20.0], tadm_storage_level="errors_only")
+      for level in ("errors_only", "all"):
+        with self.subTest(step=step.__name__, level=level), self.assertRaises(ValueError):
+          await step(self.wells[:2], piston_volumes=[20.0, 20.0], tadm_storage_level=level)
     self.assertEqual(sent, [])
 
   async def test_the_tips_give_and_the_wells_take_in_one_command(self):
