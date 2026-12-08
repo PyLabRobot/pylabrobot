@@ -5455,32 +5455,50 @@ class Pipettes:
     )
     return [int(value) for value in resp.split("qn")[-1].split()]
 
-  async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
-    """Read the next recorded curve from a channel's TADM FIFO.
+  async def read_tadm_curves(
+    self, use_channels: List[int], points_per_read: int = 50
+  ) -> List[Optional[TADMCurve]]:
+    """Read the next recorded curve from each channel's TADM FIFO.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
       points_per_read: pressures per `QN` request, 1 to 50.
 
     Returns:
-      The curve, or None when the FIFO is empty.
+      Each channel's curve, or None where its FIFO is empty.
     """
-    self._require_channel(channel)
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
     if not 1 <= points_per_read <= 50:
       raise ValueError(f"points_per_read must be in [1, 50], is {points_per_read}")
-    if not await self._advance_tadm_fifo(channel):
-      return None
-    n_points, operation, had_error, measurement_id = await self._request_tadm_curve_parameters(
-      channel
+
+    async def read(channel: int) -> Optional[TADMCurve]:
+      if not await self._advance_tadm_fifo(channel):
+        return None
+      n_points, operation, had_error, measurement_id = await self._request_tadm_curve_parameters(
+        channel
+      )
+      pressures: List[int] = []
+      while len(pressures) < n_points:
+        count = min(points_per_read, n_points - len(pressures))
+        values = await self._request_tadm_curve_data(channel, len(pressures), count)
+        if not values:  # an empty reply would otherwise loop forever
+          break
+        pressures.extend(values)
+      return TADMCurve(measurement_id, operation, had_error, pressures)
+
+    return list(await asyncio.gather(*(read(c) for c in use_channels)))
+
+  async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
+    """Deprecated, removed in 2027-01; use `read_tadm_curves`."""
+    warnings.warn(
+      "`read_tadm_curve` is deprecated and will be removed in 2027-01; use `read_tadm_curves`.",
+      DeprecationWarning,
+      stacklevel=2,
     )
-    pressures: List[int] = []
-    while len(pressures) < n_points:
-      count = min(points_per_read, n_points - len(pressures))
-      values = await self._request_tadm_curve_data(channel, len(pressures), count)
-      if not values:  # an empty reply would otherwise loop forever
-        break
-      pressures.extend(values)
-    return TADMCurve(measurement_id, operation, had_error, pressures)
+    return (await self.read_tadm_curves([channel], points_per_read))[0]
 
   # ----------------------------------------
   # Liquid handling
@@ -6638,7 +6656,7 @@ class Pipettes:
       resource_offsets: deprecated, use `offsets`.
       tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
         checked against `limit_curve_indices` where those are above 0.
-      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
         Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
 
     Raises:
@@ -7498,7 +7516,7 @@ class Pipettes:
       resource_offsets: deprecated, use `offsets`.
       tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
         checked against `limit_curve_indices` where those are above 0.
-      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
         Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       jet: deprecated, use `jets`.
       blow_out: deprecated, give `blow_out_air_volumes`.

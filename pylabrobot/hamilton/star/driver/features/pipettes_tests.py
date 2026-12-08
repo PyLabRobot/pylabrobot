@@ -3506,7 +3506,7 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
       )
     self.send.assert_not_called()
 
-  async def test_read_tadm_curve(self):
+  async def test_read_tadm_curves(self):
     self.answer(
       "P8QMid0001qm1",
       "P8QLid0002qm1ql0003 0001 0000 0000 0000nrMHD0gd00000000-0000-0000-0000-000000000000",
@@ -3514,24 +3514,29 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
       "P8QNid0004qn-0434",
       "P8QNid0005qn+0012",
     )
-    curve = await self.pipettes.read_tadm_curve(7, points_per_read=1)
+    (curve,) = await self.pipettes.read_tadm_curves([7], points_per_read=1)
     self.assertEqual(curve, TADMCurve("MHD0", "dispense", False, [-439, -434, 12]))
 
-  async def test_read_tadm_curve_in_batches(self):
+  async def test_read_tadm_curves_in_batches(self):
     self.answer(
       "P8QMid1qm1",
       "P8QLid2qm1ql0005 0000 0000 0000 0000nrAAAAgd00000000-0000-0000-0000-000000000000",
       "P8QNid3qn-0439 -0434 -0434",
       "P8QNid4qn-0439 +0012",
     )
-    curve = await self.pipettes.read_tadm_curve(7, points_per_read=3)
+    (curve,) = await self.pipettes.read_tadm_curves([7], points_per_read=3)
     self.assertEqual(curve, TADMCurve("AAAA", "aspirate", False, [-439, -434, -434, -439, 12]))
     qn = [call.kwargs for call in self.send.call_args_list if call.kwargs["command"] == "QN"]
     self.assertEqual([(c["li"], c["ln"]) for c in qn], [("0000", "03"), ("0003", "02")])
 
-  async def test_read_tadm_curve_from_an_empty_fifo(self):
+  async def test_read_tadm_curves_from_an_empty_fifo(self):
     self.answer("P8QMid0001qm0")
-    self.assertIsNone(await self.pipettes.read_tadm_curve(7))
+    self.assertEqual(await self.pipettes.read_tadm_curves([7]), [None])
+
+  async def test_read_tadm_curve_is_deprecated(self):
+    self.answer("P8QMid0001qm0")
+    with self.assertWarns(DeprecationWarning):
+      self.assertIsNone(await self.pipettes.read_tadm_curve(7))
 
 
 class TestAspirateFirmware(unittest.IsolatedAsyncioTestCase):
