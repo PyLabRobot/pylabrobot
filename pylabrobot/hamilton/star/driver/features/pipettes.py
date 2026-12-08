@@ -5315,19 +5315,41 @@ class Pipettes:
   # Index is the `gk` wire value.
   _TADM_STORAGE_LEVELS = ("none", "errors_only", "all")
 
-  async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
-    """Switch a channel between TADM mode and pressure/capacitive LLD mode. `Px AF`.
+  async def set_tadm_modes(
+    self,
+    use_channels: List[int],
+    enabled: List[bool],
+  ) -> None:
+    """Switch channels between TADM mode and pressure/capacitive LLD mode. `Px AF`.
 
-    A curve is recorded only in TADM mode, and the FIFO is readable only while the mode stays on.
+    Turn on before the tip pick-up: the aspirate's pressure reference is set there. A curve is
+    kept only in TADM mode, and the FIFO is readable only while the mode stays on.
 
     Args:
-      channel: which channel, 0-indexed from the back.
-      enabled: True for TADM mode, False for LLD mode.
+      use_channels: which channels, 0-indexed from the back.
+      enabled: True for TADM mode, False for LLD mode, per channel.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(
-      module=self.channel_id(channel), command="AF", af="1" if enabled else "0"
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    if len(enabled) != len(use_channels):
+      raise ValueError(f"enabled must be one per channel, is {enabled}")
+    await asyncio.gather(
+      *(
+        self._driver.send_command(module=self.channel_id(c), command="AF", af="1" if on else "0")
+        for c, on in zip(use_channels, enabled)
+      )
     )
+
+  async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
+    """Deprecated, removed in 2027-01; use `set_tadm_modes`."""
+    warnings.warn(
+      "`set_tadm_mode` is deprecated and will be removed in 2027-01; use `set_tadm_modes`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.set_tadm_modes([channel], [enabled])
 
   async def request_tadm_mode(self, channel: int) -> bool:
     """Whether a channel is in TADM mode. `Px QF`.
@@ -5370,11 +5392,12 @@ class Pipettes:
   ) -> None:
     """Record every aspirate and dispense on a channel until `stop_tadm_monitoring`. `Px BG`.
 
-    Needs TADM mode on and a limit curve loaded. With enforcement off, nothing is recorded.
+    Needs TADM mode on and a limit curve loaded.
 
     Args:
       channel: which channel, 0-indexed from the back.
-      enforce_limit_curve_control: abort the plunger when pressure leaves the limit curve (`gj`).
+      enforce_limit_curve_control: TADM on (`gj`): the pressure is measured, and checked against
+        `limit_curve_index`.
       storage_level: which curves the FIFO keeps (`gk`).
       limit_curve_index: the limit curve enforced against, 0 to 999 (`gi`).
       measurement_id: 4-character label stamped on each curve (`nr`). Omitted when None.
@@ -6053,14 +6076,15 @@ class Pipettes:
     pull_out_distances_transport_air: Optional[List[float]] = None,
     transport_air_volumes: Optional[List[float]] = None,
     limit_curve_indices: Optional[List[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
     """Aspirate at each place given, the channels together, in one `C0 AS`.
 
     Positions and heights on the deck in mm, volumes in uL, speeds in mm/s or uL/s, times in s.
     Arguments in the order the aspiration runs. No model update: `aspirate` does that. Fields
-    legacy never varied (aspiration type, TADM, recording, second-section search) go as it sent
-    them.
+    legacy never varied (aspiration type, second-section search) go as it sent them.
 
     Args:
       use_channels: which channels, 0-indexed from the back, ascending. Every list below is one
@@ -6094,6 +6118,9 @@ class Pipettes:
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       transport_air_volumes: air drawn after the liquid. 0.0 when None.
       limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured, and checked against
+        `limit_curve_indices` where those are above 0.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
 
@@ -6342,8 +6369,8 @@ class Pipettes:
         mix_speed=[tenths(v) for v in mix_speed],
         mix_surface_following_distance=[tenths(v) for v in mix_following],
         limit_curve_index=list(limit_curve),
-        tadm_algorithm=False,
-        recording_mode=0,
+        tadm_algorithm=tadm_monitoring,
+        recording_mode=self._TADM_STORAGE_LEVELS.index(tadm_storage_level),
         use_2nd_section_aspiration=[False] * n,
         retract_height_over_2nd_section_to_empty_tip=[0] * n,
         dispensation_speed_during_emptying_tip=[500] * n,
@@ -6522,6 +6549,8 @@ class Pipettes:
     pull_out_distances_transport_air: Optional[Sequence[float]] = None,
     transport_air_volumes: Optional[Sequence[float]] = None,
     limit_curve_indices: Optional[Sequence[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_start: Optional[float] = None,
     minimum_traverse_height_during: Optional[float] = None,
     minimum_traverse_height_end: Optional[float] = None,
@@ -6598,6 +6627,10 @@ class Pipettes:
         10.0 when None.
       transport_air_volumes: air drawn after the liquid, in uL. The class's, else 0.0, when None.
       limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
+        checked against `limit_curve_indices` where those are above 0.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -6683,6 +6716,10 @@ class Pipettes:
       """What is given, else what the liquid classes say, else nothing: legacy's own defaults."""
       return from_class(name, given, n, classes, ASPIRATE_CLASS_ATTRIBUTES)
 
+    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
+      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
+    if tadm_storage_level == "errors_only" and not tadm_monitoring:
+      raise ValueError('tadm_storage_level="errors_only" keeps nothing without TADM monitoring')
     per_container_settings = {
       "flow_rates": by_class("flow_rates", flow_rates),
       "clot_detection_heights": by_class("clot_detection_heights", clot_detection_heights),
@@ -6877,6 +6914,8 @@ class Pipettes:
         pre_mixes=batch_mixes,
         surface_following_distances=batch_following,
         minimum_traverse_height_end=end if last else during,
+        tadm_monitoring=tadm_monitoring,
+        tadm_storage_level=tadm_storage_level,
         **kwargs_to_start_from_current_positions,
         **per_channel_settings,
       )
@@ -7044,13 +7083,14 @@ class Pipettes:
     swap_speeds: Optional[List[float]] = None,
     pull_out_distances_transport_air: Optional[List[float]] = None,
     limit_curve_indices: Optional[List[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
     """Dispense at each place given, the channels together, in one `C0 DS`.
 
     Positions and heights on the deck in mm, volumes in uL, speeds in mm/s or uL/s, times in s.
-    Arguments in the order the dispense runs. No model update: `dispense` does that. TADM and
-    recording go as legacy sent them, off.
+    Arguments in the order the dispense runs. No model update: `dispense` does that.
 
     Args:
       use_channels: which channels, 0-indexed from the back, ascending. Every list below is one
@@ -7087,6 +7127,9 @@ class Pipettes:
       swap_speeds: speed of leaving the liquid. 10.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured, and checked against
+        `limit_curve_indices` where those are above 0.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
 
@@ -7328,8 +7371,8 @@ class Pipettes:
         mix_speed=[tenths(v) for v in mix_speed],
         mix_surface_following_distance=[tenths(v) for v in mix_following],
         limit_curve_index=list(limit_curve),
-        tadm_algorithm=False,
-        recording_mode=0,
+        tadm_algorithm=tadm_monitoring,
+        recording_mode=self._TADM_STORAGE_LEVELS.index(tadm_storage_level),
       )
     finally:
       await self._record_after_command(use_channels)
@@ -7367,6 +7410,8 @@ class Pipettes:
     swap_speeds: Optional[Sequence[float]] = None,
     pull_out_distances_transport_air: Optional[Sequence[float]] = None,
     limit_curve_indices: Optional[Sequence[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_start: Optional[float] = None,
     minimum_traverse_height_during: Optional[float] = None,
     minimum_traverse_height_end: Optional[float] = None,
@@ -7442,6 +7487,10 @@ class Pipettes:
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
       limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured, and
+        checked against `limit_curve_indices` where those are above 0.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curve`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -7550,6 +7599,10 @@ class Pipettes:
       """What is given, else what the liquid classes say, else nothing: legacy's own defaults."""
       return from_class(name, given, n, classes, DISPENSE_CLASS_ATTRIBUTES)
 
+    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
+      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
+    if tadm_storage_level == "errors_only" and not tadm_monitoring:
+      raise ValueError('tadm_storage_level="errors_only" keeps nothing without TADM monitoring')
     per_container_settings = {
       "flow_rates": by_class("flow_rates", flow_rates),
       "transport_air_volumes": by_class("transport_air_volumes", transport_air_volumes),
@@ -7744,6 +7797,8 @@ class Pipettes:
         post_mixes=batch_mixes,
         surface_following_distances=batch_following,
         minimum_traverse_height_end=end if last else during,
+        tadm_monitoring=tadm_monitoring,
+        tadm_storage_level=tadm_storage_level,
         **kwargs_to_start_from_current_positions,
         **per_channel_settings,
       )
