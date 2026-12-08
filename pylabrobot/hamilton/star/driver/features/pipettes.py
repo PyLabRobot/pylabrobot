@@ -5396,7 +5396,8 @@ class Pipettes:
 
     Args:
       use_channels: which channels, 0-indexed from the back.
-      name: up to 36 capital letters and digits, padded with "0" to 36.
+      name: the curve's name in the bank: up to 36 capital letters and digits, padded with "0"
+        to 36. Writing a name already stored is untested.
       sample_indices: the curve sample of each band point, 0 to 4999, rising.
       lower_pressures: the band's lower edge at each point, in Pa, -9999 to 9999.
       upper_pressures: the band's upper edge at each point, in Pa, not below the lower.
