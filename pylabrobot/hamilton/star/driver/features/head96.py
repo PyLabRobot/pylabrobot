@@ -1412,13 +1412,15 @@ class Head96(Head):
 
   @staticmethod
   def _get_channel_pattern_hex(channel_pattern: List[bool]) -> str:
-    """The channel mask as `cw` carries it: upper-case hex, the first flag the lowest bit.
+    """The channel mask as `cw` carries it: 24 upper-case hex digits, the first flag the lowest bit.
+
+    The firmware refuses a shorter mask.
 
     Args:
       channel_pattern: 96 flags, the channels that take part.
     """
     bits = "".join("1" if involved else "0" for involved in reversed(channel_pattern))
-    return f"{int(bits, 2):X}"
+    return f"{int(bits, 2):024X}"
 
   def _get_containers_under_channels(
     self, resource: Union[Plate, Container, List[Well]]

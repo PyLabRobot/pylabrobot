@@ -978,6 +978,8 @@ async def _get_legacy_wire(command: str, **kwargs: Any) -> str:
   else:
     await backend.dispense_core_96(**kwargs)
   wire = {key: value for key, value in sent.call_args.kwargs.items() if len(key) == 2}
+  # legacy drops the mask's leading zeros, which the firmware refuses; compare the padded mask
+  wire["cw"] = wire["cw"].zfill(24)
   return assemble_command(sent.call_args.kwargs["module"], command, **wire)
 
 
@@ -1088,6 +1090,12 @@ class TestHead96AspirateDispenseWire(unittest.IsolatedAsyncioTestCase):
         driver = _WireOnly()
         await Head96(cast(Any, driver))._unchecked_fw_dispense(**ours)
         self.assertEqual(driver.sent, [await _get_legacy_wire("ED", **legacy)])
+
+  def test_channel_pattern_keeps_its_leading_zeros(self):
+    # 24 tips on rows A, C, E, G of the odd columns, column 12 empty: the device refused the
+    # 22-digit mask with er01/32
+    pattern = [column % 2 == 0 and row % 2 == 0 for column in range(12) for row in range(8)]
+    self.assertEqual(Head96._get_channel_pattern_hex(pattern), "005500550055005500550055")
 
 
 class TestHead96PistonModel(unittest.IsolatedAsyncioTestCase):
