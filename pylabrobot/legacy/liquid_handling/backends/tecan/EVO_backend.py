@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from abc import ABCMeta, abstractmethod
 from typing import (
   Dict,
@@ -8,14 +9,17 @@ from typing import (
   Tuple,
   TypeVar,
   Union,
+  cast,
 )
 
 from pylabrobot.io.usb import USB
 from pylabrobot.legacy.liquid_handling.backends.backend import (
   LiquidHandlerBackend,
 )
+from pylabrobot.legacy.liquid_handling.backends.tecan import mca
 from pylabrobot.legacy.liquid_handling.backends.tecan.errors import (
   TecanError,
+  TecanTipsNotFetchedError,
   error_code_to_exception,
 )
 from pylabrobot.legacy.liquid_handling.liquid_classes.tecan import (
@@ -46,6 +50,7 @@ from pylabrobot.resources import (
   TecanTip,
   TecanTipRack,
   Tip,
+  TipRack,
   TipSpot,
   Trash,
 )
@@ -258,6 +263,27 @@ class EVOBackend(TecanLiquidHandler):
       raise RuntimeError("mca_connected not set, forgot to call `setup`?")
     return self._mca_connected
 
+  async def door_lock(self):
+    """Request both locks; a successful response does not verify physical engagement.
+
+    Failure stops the sequence and can leave the door only partially locked.
+    """
+    for lock in (1, 2):
+      try:
+        await self.send_command("O1", "ALO", [lock, 1])
+      except TecanError as exc:
+        if exc.module == "O1" and exc.error_code == 18:
+          logging.getLogger(__name__).warning(
+            "Door lock rejected (O1 error 18): door may be open; close the door and "
+            "check both locks. The lock state may be partial or unknown."
+          )
+        raise
+
+  async def door_unlock(self):
+    """Request both locks release, not physical opening; failures may leave partial state."""
+    await self.send_command("O1", "ALO", [1, 0])
+    await self.send_command("O1", "ALO", [2, 0])
+
   def serialize(self) -> dict:
     return {**super().serialize(), **self.io.serialize()}
 
@@ -278,10 +304,14 @@ class EVOBackend(TecanLiquidHandler):
       await self.roma.position_initialization_x()
       # move to home position (TBD) after initialization
       await self._park_roma()
+
+    self._head96_installed = self.mca_connected
     if self.mca_connected:
-      self.mca = Mca(self, EVO.MCA)
-      # await self.mca.position_initialization_x() # function does not work for mca.
+      self.mca = Mca(self, EVOBackend.MCA)
+      # move to home position (TBD) after initialization
       await self._park_mca()
+      # PIA does not initialize the plunger (MCA manual p.34); EVOware runs PID here.
+      await self.mca_initialize_head_drive()
 
     if self.liha_connected:
       self.liha = LiHa(self, EVOBackend.LIHA)
@@ -328,24 +358,11 @@ class EVOBackend(TecanLiquidHandler):
     await self.roma.action_move_vector_coordinate_position()
 
   async def _park_mca(self):
-    """Moves the MCA arm to a safe park position to prevent collision."""
-    # TODO CHANGE TO USE CORRECT FUNCTIONS
-
-    # Ensure MCA is initialized before moving
+    """Initialize the MCA axes (PIA leaves the head at Z travel height) and move it to X 6000,
+    Y 1000."""
     await self.send_command(EVO.MCA, command="PIA")
-    await asyncio.sleep(0.5)
-
-    # Raise MCA Z-axis first to avoid collision
-    await self.send_command(EVO.MCA, command="PAA", params=[None, None, 2000])  # Raise Z-axis
-    await asyncio.sleep(1)
-
-    # Move MCA to parking position (adjust X, Y as needed)
     await self.send_command(EVO.MCA, command="PAA", params=[6000, 1000, None])
-    await asyncio.sleep(1)
-
-    # Stop movement to prevent drifting
     await self.send_command(EVO.MCA, command="BMA", params=[0, 0, 0])
-    await asyncio.sleep(0.5)
 
   # ============== LiquidHandlerBackend methods ==============
 
@@ -557,19 +574,296 @@ class EVOBackend(TecanLiquidHandler):
     # TODO check channel positions match resource positions for z-axis
     await self.liha._drop_disposable_tip(self._bin_use_channels(use_channels), discard_height=0)
 
-  async def pick_up_tips96(self, pickup: PickupTipRack):
-    raise NotImplementedError("MCA not implemented yet")
+  # ============== MCA 96-channel head ==============
+  #
+  # Command sequences come from ``mca.py`` (reproducing EVOware captures). Every
+  # XY move is preceded by ``_clear_x_path("mca", x)``, and Z is at travel height
+  # before any XY move.
+  # The backend tracks the plunger; on any error its state becomes unknown and
+  # the next liquid operation is refused until tips are picked up again.
 
-  async def drop_tips96(self, drop: DropTipRack):
-    raise NotImplementedError("MCA not implemented yet")
+  async def _clear_x_path(self, arm: str, x: int) -> None:
+    """Called before every MCA move in X, with the target X in firmware units.
+
+    The arms share the X rail and nothing here checks that the path to ``x`` is clear of the
+    LiHa and RoMa: the caller must make sure it is.
+    """
+
+  def load_evoware_config(self, database_dir):
+    """Load the instrument's EVOware ``database`` folder: Carrier.cfg and
+    evoware.inf (MCA positions, computed exactly as EVOware does) and the liquid
+    classes DefaultLCs.XML / CustomLCs.XML."""
+    from pylabrobot.legacy.liquid_handling.backends.tecan import evoware_config
+    from pylabrobot.legacy.liquid_handling.backends.tecan.evoware_liquid_classes import (
+      LiquidClassLibrary,
+    )
+
+    self.evoware_config = evoware_config.load(database_dir)
+    self._mca_geometry_obj = mca.McaGeometry(self.evoware_config)
+    self.liquid_classes = LiquidClassLibrary.from_database(database_dir)
+
+  @property
+  def mca_geometry(self) -> "mca.McaGeometry":
+    geo = getattr(self, "_mca_geometry_obj", None)
+    if geo is None:
+      raise RuntimeError("MCA geometry needs the EVOware configuration: call load_evoware_config()")
+    return cast("mca.McaGeometry", geo)
+
+  def _mca_liquid_class(self, tip_model: str, volume: float, name: Optional[str]):
+    library = getattr(self, "liquid_classes", None)
+    if library is None:
+      raise RuntimeError(
+        "MCA liquid classes need the EVOware configuration: call load_evoware_config()"
+      )
+    return library.mca(name or mca.DEFAULT_CLASS[mca.tip_rack_name(tip_model)], volume)
+
+  def _mca_plunger(self) -> "mca.PlungerState":
+    if getattr(self, "_mca_plunger_state", None) is None:
+      self._mca_plunger_state = mca.PlungerState()
+    return self._mca_plunger_state
+
+  async def _mca_send(self, command: str, params=None):
+    # EVOware re-sends S-commands (SLP, SSM, SPA) every time; bypass the set-command cache.
+    self._cache.pop(EVOBackend.MCA + command, None)
+    return await self.send_command(EVOBackend.MCA, command=command, params=params)
+
+  async def mca_position(self) -> Tuple[int, int, int, int]:
+    """Current MCA X, Y, Z, G (firmware units, RPA 0)."""
+    data = (await self._mca_send("RPA", [0]))["data"]
+    if len(data) < 4 or any(type(v) is not int for v in data[:4]):
+      raise TecanError(f"unexpected MCA RPA response {data!r}", EVOBackend.MCA, 0)
+    return (data[0], data[1], data[2], data[3])
+
+  async def _mca_execute(self, plan: "mca.Plan"):
+    """Send a plan in order; verify plunger checks; clear X before XY moves."""
+    plunger = self._mca_plunger()
+    try:
+      for index, (command, params) in enumerate(plan.commands):
+        if command == "WAIT":
+          await asyncio.sleep(cast(int, params[0]) / 1000)
+          continue
+        if command == "PAA" and params and params[0] is not None:
+          await self._clear_x_path("mca", int(params[0]))
+        resp = await self._mca_send(command, params)
+        if index in plan.checks:
+          got = (resp or {}).get("data", [None])[0]
+          if type(got) is not int or abs(got - plan.checks[index]) > mca.PLUNGER_TOLERANCE:
+            raise TecanError(
+              f"MCA plunger at {got}, expected {plan.checks[index]}; stopping", EVOBackend.MCA, 0
+            )
+    except BaseException:
+      plunger.reset(None)
+      raise
+
+  async def _mca_z_speed(self) -> int:
+    return int((await self._mca_send("RPA", [2]))["data"][2])
+
+  @staticmethod
+  def _mca_tip_model(tips) -> str:
+    models = {getattr(t, "model", None) for t in tips if t is not None}
+    if len(models) != 1 or None in models:
+      raise ValueError(f"MCA needs one known tip type on all channels, got {models}")
+    return cast(str, models.pop())
+
+  def _mca_head_tip_model(self) -> str:
+    head = self.head96 or {}
+    return self._mca_tip_model([t.get_tip() for t in head.values() if t.has_tip])
+
+  @staticmethod
+  def _mix_spec(mix) -> Optional["mca.MixSpec"]:
+    if mix is None:
+      return None
+    return mca.MixSpec(mix.volume, mix.repetitions, mix.flow_rate)
+
+  async def pick_up_tips96(self, pickup: PickupTipRack):
+    here = await self.mca_position()
+    plan = mca.plan_pick_up(
+      self.mca_geometry, pickup.resource, pickup.offset, here[:3], self._mca_plunger()
+    )
+    try:
+      await self._mca_execute(plan)
+    except TecanTipsNotFetchedError:
+      # ATF leaves the head at Zend; raise it before reporting (as EVOware does)
+      await self._mca_send("PAA", [None, None, mca.Z_TRAVEL])
+      raise
+
+  async def drop_tips96(self, drop: DropTipRack, allow_liquid: bool = False):
+    """Return tips into a tip rack. Refused while the tips hold liquid (ATD would
+    push it into the rack) unless ``allow_liquid``."""
+    if not isinstance(drop.resource, TipRack):
+      raise NotImplementedError("MCA tip drop is supported into a tip rack (return) only")
+    here = await self.mca_position()
+    plan = mca.plan_drop(
+      self.mca_geometry,
+      drop.resource,
+      drop.offset,
+      here[:3],
+      self._mca_plunger(),
+      allow_liquid=allow_liquid,
+    )
+    await self._mca_execute(plan)
+
+  @staticmethod
+  def _mca_liquid_resource(op) -> Resource:
+    if isinstance(op, (MultiHeadAspirationPlate, MultiHeadDispensePlate)):
+      plate = op.wells[0].parent
+      if plate is None:
+        raise ValueError("MCA wells must belong to a plate")
+      return plate
+    return cast(Resource, op.container)
 
   async def aspirate96(
-    self, aspiration: Union[MultiHeadAspirationPlate, MultiHeadAspirationContainer]
+    self,
+    aspiration: Union[MultiHeadAspirationPlate, MultiHeadAspirationContainer],
+    liquid_class: Optional[str] = None,
+    multi_dispense: bool = False,
   ):
-    raise NotImplementedError("MCA not implemented yet")
+    """Aspirate with all 96 channels using an EVOware liquid class.
+
+    Args:
+      liquid_class: EVOware liquid class name (default: "Water free dispense" for
+        200 uL MCA96 tips, "Water wet contact" for 50 uL).
+      multi_dispense: use the class's multi-pipetting parameters (excess volume) so
+        the liquid can be dispensed in several portions; empty the excess with
+        ``mca_empty_tips``.
+    ``aspiration.mix`` mixes in the source before aspirating (EVOware "mix before aspirate").
+    Further aspirations into tips that already hold liquid are allowed.
+    """
+    tip = self._mca_tip_model(aspiration.tips)
+    lc = self._mca_liquid_class(tip, aspiration.volume, liquid_class)
+    target = mca.LiquidTarget(
+      self.mca_geometry,
+      self._mca_liquid_resource(aspiration),
+      aspiration.offset,
+      tip,
+      aspiration.liquid_height,
+    )
+    here = await self.mca_position()
+    z_speed = await self._mca_z_speed()
+    plan = mca.plan_aspirate(
+      target,
+      aspiration.volume,
+      lc,
+      here[:3],
+      self._mca_plunger(),
+      flow_rate=aspiration.flow_rate,
+      blow_out_air_volume=aspiration.blow_out_air_volume,
+      current_z_speed=z_speed,
+      mix=self._mix_spec(aspiration.mix),
+      multi=multi_dispense,
+    )
+    await self._mca_execute(plan)
 
   async def dispense96(self, dispense: Union[MultiHeadDispensePlate, MultiHeadDispenseContainer]):
-    raise NotImplementedError("MCA not implemented yet")
+    """Dispense with all 96 channels using the liquid class of the aspiration.
+
+    Partial volumes are allowed. Dispensing everything in single mode empties the
+    tips completely, as EVOware does. ``dispense.mix`` mixes after a full dispense.
+    """
+    tip = self._mca_tip_model(dispense.tips)
+    target = mca.LiquidTarget(
+      self.mca_geometry,
+      self._mca_liquid_resource(dispense),
+      dispense.offset,
+      tip,
+      dispense.liquid_height,
+    )
+    here = await self.mca_position()
+    z_speed = await self._mca_z_speed()
+    plan = mca.plan_dispense(
+      target,
+      dispense.volume,
+      here[:3],
+      self._mca_plunger(),
+      flow_rate=dispense.flow_rate,
+      current_z_speed=z_speed,
+      mix=self._mix_spec(dispense.mix),
+    )
+    await self._mca_execute(plan)
+
+  async def mca_empty_tips(self, resource: Resource, offset: Coordinate = Coordinate.zero()):
+    """Expel everything left in the tips (e.g. multi-pipetting excess) into ``resource``."""
+    tip = self._mca_head_tip_model()
+    target = mca.LiquidTarget(self.mca_geometry, resource, offset, tip)
+    here = await self.mca_position()
+    await self._mca_execute(mca.plan_empty(target, here[:3], self._mca_plunger()))
+
+  async def mix96(
+    self,
+    resource: Resource,
+    volume: float,
+    repetitions: int,
+    flow_rate: Optional[float] = None,
+    offset: Coordinate = Coordinate.zero(),
+    liquid_height: Optional[float] = None,
+    liquid_class: Optional[str] = None,
+  ):
+    """EVOware MCAMix: air gap, immerse, ``repetitions`` cycles of ``volume`` uL
+    without leaving the liquid, then raise to travel height.
+
+    ``resource`` is a plate or trough. ``flow_rate`` (uL/s) sets both strokes;
+    None keeps the liquid class speeds (EVOware: 50 uL/s in, 400 uL/s out).
+    """
+    tip = self._mca_head_tip_model()
+    lc = self._mca_liquid_class(tip, volume, liquid_class)
+    target = mca.LiquidTarget(self.mca_geometry, resource, offset, tip, liquid_height)
+    here = await self.mca_position()
+    plan = mca.plan_mix(
+      target, volume, repetitions, lc, here[:3], self._mca_plunger(), flow_rate=flow_rate
+    )
+    await self._mca_execute(plan)
+
+  # MCA96 plate gripper (optional hardware; not tested on hardware).
+  async def mca_pick_up_plate(
+    self, resource: Resource, z_grip: int, grip_width: int, open_width: int
+  ):
+    """Grip ``resource`` with the MCA96 gripper (firmware units: Z, G widths in 1/10 mm).
+    Fails with TecanError 9 "Plate not fetched" if no plate is gripped."""
+    here = await self.mca_position()
+    await self._mca_execute(
+      mca.plan_grip(self.mca_geometry, resource, here[:3], z_grip, grip_width, open_width)
+    )
+
+  async def mca_drop_plate(self, destination: Resource, z_release: int, open_width: int):
+    """Put a gripped plate down over ``destination`` and open the gripper."""
+    here = await self.mca_position()
+    await self._mca_execute(
+      mca.plan_release(self.mca_geometry, destination, here[:3], z_release, open_width)
+    )
+
+  async def mca_initialize_head_drive(self):
+    """Initialize the MCA plunger (EVOware sequence: G open, PID, ASH0 x2, PPA ready).
+
+    Needed once after power-on: PLR ``setup()`` sends ``PIA``, which does not
+    initialize the plunger. Requires the head at travel height and no tips.
+    """
+    here = await self.mca_position()
+    if here[2] != mca.Z_TRAVEL:
+      raise RuntimeError(
+        f"MCA must be at travel height Z {mca.Z_TRAVEL} for head drive init (Z={here[2]})"
+      )
+    if self.head96 and any(t.has_tip for t in self.head96.values()):
+      raise RuntimeError("remove MCA tips before initializing the head drive")
+    await self._mca_execute(mca.plan_initialize_head_drive(self._mca_plunger()))
+
+  async def mca_move_xyz(
+    self, x: Optional[int] = None, y: Optional[int] = None, z: Optional[int] = None
+  ):
+    """Move the MCA in firmware units. XY moves happen at Z travel height."""
+    here = await self.mca_position()
+    plan = mca.Plan()
+    if x is not None or y is not None:
+      mca.plan_move_xy(plan, here[0] if x is None else x, here[1] if y is None else y, here[:3])
+    if z is not None:
+      plan.add("PAA", None, None, z)
+    await self._mca_execute(plan)
+
+  async def mca_move_to(
+    self, resource: Resource, offset: Coordinate = Coordinate.zero(), z: Optional[int] = None
+  ):
+    """Move the MCA (channel A1) over ``resource``; Z stays at travel height unless given."""
+    x, y = self.mca_geometry.xy(resource, offset)
+    await self.mca_move_xyz(x, y, z)
 
   async def pick_up_resource(self, pickup: ResourcePickup):
     # TODO: implement PnP for moving tubes
@@ -1204,7 +1498,125 @@ class LiHa(EVOArm):
 
 
 class Mca(EVOArm):
-  pass
+  """Provides firmware commands for the MCA 96-channel arm."""
+
+  async def report_axis_parameter(self, selector: int) -> List[int]:
+    """Report axis parameter for all axes (X, Y, Z, G).
+
+    Args:
+      selector: Parameter selector:
+        0 - current position in 0.1 mm
+        1 - acceleration in 0.1 mm/s^2
+        2 - fast speed in 0.1 mm/s
+        3 - initialization speed in 0.1 mm/s
+        4 - initialization offset in 0.1 mm
+        5 - upper limit (range) in 0.1 mm
+        6 - initialization deviation in encoder increments
+        7 - displacement offset in 0.1 mm
+        8 - scale adjust factor
+        10 - lower limit in 0.1 mm
+        11 - target position in 0.1 mm
+        12 - scale factor
+
+    Returns:
+      List of [X, Y, Z, G] values for the selected parameter.
+    """
+    resp = await self.backend.send_command(module=self.module, command="RPA", params=[selector])
+    data = resp["data"]
+    # MCA RPA returns list of ints for X, Y, Z, G
+    data_int = [int(v) for v in data]  # type: ignore[return-value]
+    if len(data_int) < 4:
+      raise ValueError(f"Unexpected RPA response length: {len(data_int)}")
+    return data_int[:4]  # X, Y, Z, G
+
+  async def report_x_param(self, param: int) -> int:
+    """Report current parameter for X-axis.
+
+    Args:
+      param: 0 - current position, 5 - actual machine range
+    """
+    if param == 0:
+      return (await self.report_axis_parameter(0))[0]
+    elif param == 5:
+      return (await self.report_axis_parameter(5))[0]
+    else:
+      raise ValueError(f"Unsupported X parameter selector: {param}")
+
+  async def report_y_param(self, param: int) -> List[int]:
+    """Report current parameter for Y-axis.
+
+    Args:
+      param: 0 - current position, 5 - actual machine range
+    """
+    if param == 0:
+      return [(await self.report_axis_parameter(0))[1]]
+    elif param == 5:
+      return [(await self.report_axis_parameter(5))[1]]
+    else:
+      raise ValueError(f"Unsupported Y parameter selector: {param}")
+
+  async def report_z_param(self, param: int) -> List[int]:
+    """Report current parameter for Z-axis.
+
+    Args:
+      param: 0 - current position, 5 - actual machine range
+    """
+    if param == 0:
+      return [(await self.report_axis_parameter(0))[2]]
+    elif param == 5:
+      return [(await self.report_axis_parameter(5))[2]]
+    else:
+      raise ValueError(f"Unsupported Z parameter selector: {param}")
+
+  async def report_g_param(self, param: int) -> int:
+    """Report current parameter for G-axis (gripper).
+
+    Args:
+      param: 0 - current position, 5 - actual machine range
+    """
+    if param == 0:
+      return (await self.report_axis_parameter(0))[3]
+    elif param == 5:
+      return (await self.report_axis_parameter(5))[3]
+    else:
+      raise ValueError(f"Unsupported G parameter selector: {param}")
+
+  async def position_initialization_x(self):
+    """Reinitialize X-axis. MCA uses PIA for full initialization."""
+    await self.backend.send_command(module=self.module, command="PIA")
+
+  async def position_absolute_all_axis(
+    self, x: Optional[int], y: Optional[int], z: Optional[int], g: Optional[int] = None
+  ):
+    """Position absolute for MCA axes.
+
+    Args:
+      x: absolute X position in 1/10 mm, or None to keep current
+      y: absolute Y position in 1/10 mm, or None to keep current
+      z: absolute Z position in 1/10 mm, or None to keep current
+      g: absolute G position in 1/10 mm, or None to keep current
+    """
+    params = [x, y, z, g]
+    # Filter trailing None values
+    while params and params[-1] is None:
+      params.pop()
+    await self.backend.send_command(module=self.module, command="PAA", params=params)
+
+  async def break_all_movement(self):
+    """Stop all axis movement."""
+    await self.backend.send_command(module=self.module, command="BMA", params=[0, 0, 0, 0])
+
+  async def report_head_parameter(self, selector: int) -> List[int]:
+    """Report head parameter.
+
+    Args:
+      selector: Parameter selector (device-specific)
+    """
+    resp = await self.backend.send_command(module=self.module, command="RHP", params=[selector])
+    data = resp["data"]
+    if data is None:
+      return []
+    return [int(v) for v in data]  # type: ignore[return-value]
 
 
 class RoMa(EVOArm):
