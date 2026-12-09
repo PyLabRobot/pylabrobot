@@ -2473,6 +2473,20 @@ class TestTipHandling(unittest.IsolatedAsyncioTestCase):
       sent[-1], "C0TRxp00000 04554 00000&yp0000 1458 0000&tm0 1 0&tp2244tz2164th2828te2828ti1"
     )
 
+  async def test_a_sorted_tip_returns_to_the_spot_it_was_last_picked_up_from(self):
+    """Moved to another spot, a tip keeps the name of the spot that made it; picked up again by
+    another channel, what the first channel remembers of it is out of date."""
+    pipettes, rack, _ = await channels_over_a_rack()
+    source, destination = rack.get_item("A1"), rack.get_item("A2")
+    destination.unassign_tip()
+    tip = source.tip
+    await pipettes.pick_up_tips([source], use_channels=[0])
+    await pipettes.drop_tips([destination], use_channels=[0])
+    await pipettes.pick_up_tips([destination], use_channels=[1])
+    await pipettes.return_tips()
+    self.assertIs(tip.parent, destination)
+    self.assertIsNone(source.tip)
+
   async def test_returning_only_some_channels_leaves_the_others_carrying(self):
     pipettes, rack, _ = await channels_over_a_rack()
     spots = [rack.get_item("A1"), rack.get_item("B1")]

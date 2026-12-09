@@ -74,7 +74,6 @@ from pylabrobot.resources.tip_rack import (
   TipRack,
   TipSpot,
   check_tip_racks_available,
-  tip_origin,
 )
 from pylabrobot.resources.volume_tracker import VolumeTracker, does_volume_tracking
 from pylabrobot.resources.well import Well
@@ -461,6 +460,9 @@ class Pipettes:
     # The transport air each channel's tip holds, in uL, by channel: an aspirate adds its own, and
     # the next dispense pushes it all out ahead of the liquid, then draws its own.
     self._held_transport_air: Dict[int, float] = {}
+    # The tip each channel last picked up, and the spot it came from, by channel: `return_tips`
+    # puts a tip back there, on whichever channel that same tip is now.
+    self._tip_pick_up_spots: Dict[int, Tuple[Tip, TipSpot]] = {}
     self.configuration = configuration or PipettesConfiguration()
 
   # -- addressing ------------------------------------------------------------
@@ -4719,14 +4721,26 @@ class Pipettes:
           [hamilton_tips[index] for index in indices], minimum_traverse_height_start
         ),
       )
-      await self._pick_up_tips_in_one_move(
-        locations,
-        {channel: hamilton_tips[index] for channel, index in zip(in_batch, indices)},
-        begin_tip_pick_up_process=begin_tip_pick_up_process,
-        end_tip_pick_up_process=end_tip_pick_up_process,
-        minimum_traverse_height_start=minimum_traverse_height_start,
-        pickup_method=pickup_method,
-      )
+      batch_tips = {channel: hamilton_tips[index] for channel, index in zip(in_batch, indices)}
+      try:
+        await self._pick_up_tips_in_one_move(
+          locations,
+          batch_tips,
+          begin_tip_pick_up_process=begin_tip_pick_up_process,
+          end_tip_pick_up_process=end_tip_pick_up_process,
+          minimum_traverse_height_start=minimum_traverse_height_start,
+          pickup_method=pickup_method,
+        )
+      finally:
+        # Remembered for each channel that now carries its tip, also after a failure part way.
+        for channel, spot in zip(in_batch, spots):
+          tip = batch_tips[channel]
+          if self.get_mounted_tip(channel) is tip:
+            # One spot per tip: what another channel remembers of this tip is out of date.
+            self._tip_pick_up_spots = {
+              k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
+            }
+            self._tip_pick_up_spots[channel] = (tip, spot)
 
   # -- tip drop --------------------------------------------------
 
@@ -5046,7 +5060,8 @@ class Pipettes:
   async def return_tips(self, use_channels: Optional[List[int]] = None, **kwargs) -> None:
     """Put each channel's tip back in the tip spot it was picked up from, as legacy does.
 
-    The spot is found from the tip itself: a spot names the tips it makes after itself.
+    The spot is the one the channel picked the tip up from, wherever the tip was first
+    made.
 
     Args:
       use_channels: which channels. Of these, only those carrying a tip return one. Every channel,
@@ -5054,7 +5069,8 @@ class Pipettes:
       kwargs: passed on to `drop_tips`.
 
     Raises:
-      RuntimeError: If no channel carries a tip, or a tip's spot is not on the deck.
+      RuntimeError: If no channel carries a tip, or a tip was not picked up by these channels
+        from a spot on the deck.
     """
     deck = self._driver.deck
     if deck is None:
@@ -5066,10 +5082,11 @@ class Pipettes:
       tip = self.get_mounted_tip(channel)
       if tip is None:
         continue
-      spot = tip_origin(tip, deck)
-      if spot is None:
+      spot = next((s for picked, s in self._tip_pick_up_spots.values() if picked is tip), None)
+      if spot is None or not spot.is_in_subtree_of(deck):
         raise RuntimeError(
-          f"the spot channel {channel}'s tip {tip.name} came from is not on the deck"
+          f"channel {channel}'s tip {tip.name} was not picked up by these channels from a spot on "
+          "the deck, so where to return it is not known"
         )
       spots.append(spot)
       carrying.append(channel)

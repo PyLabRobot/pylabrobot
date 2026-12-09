@@ -484,6 +484,22 @@ class TestHead96Tips(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.sent, ["C0ERxs00639xd0yh4698za2310zh2450ze2450"])
     self.assertEqual([spot.tip for spot in rack.get_all_items()], tips)
 
+  async def test_sorted_tips_return_to_the_rack_they_were_last_picked_up_from(self):
+    """Moved to another rack, tips keep the names of the spots that made them."""
+    from pylabrobot.resources.hamilton import hamilton_96_tiprack_300uL_filter
+
+    other_rack = hamilton_96_tiprack_300uL_filter(name="tip_rack_02")
+    for spot in other_rack.get_all_items():
+      spot.unassign_tip()
+    self.tip_car[2] = other_rack
+    tips = [spot.tip for spot in self.tip_rack.get_all_items()]
+    await self.head.pick_up_tips(self.tip_rack)
+    await self.head.drop_tips(other_rack)
+    await self.head.pick_up_tips(other_rack)
+    await self.head.return_tips()
+    self.assertEqual([spot.tip for spot in other_rack.get_all_items()], tips)
+    self.assertTrue(all(spot.tip is None for spot in self.tip_rack.get_all_items()))
+
   async def test_discard_tips_drops_them_in_the_96_trash(self):
     await self.head.pick_up_tips(self.tip_rack)
     self.sent.clear()
