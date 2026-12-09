@@ -6,6 +6,7 @@
 !tc
 !tc/make.py
 !tc/make_lc.py
+!tc/make_evo_liquid_classes.py
 !maker.py
 !writer.py
 !.gitignore

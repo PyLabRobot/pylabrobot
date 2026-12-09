@@ -87,6 +87,7 @@ class TecanTipRack(TipRack, TecanResource):
     ordered_items: Optional[Dict[str, TipSpot]] = None,
     category: str = "tecan_plate",
     model: Optional[str] = None,
+    z_travel: Optional[float] = None,
   ):
     super().__init__(name, size_x, size_y, size_z, ordered_items, category=category, model=model)
 
@@ -94,6 +95,7 @@ class TecanTipRack(TipRack, TecanResource):
     self.z_dispense = z_dispense
     self.z_max = z_max
     self.area = area
+    self.z_travel = z_travel
 
 
 def DiTi_100ul_Te_MO(name: str) -> TecanTipRack:
@@ -411,7 +413,7 @@ def DiTi_200ul_Filter_MCA96(name: str) -> TecanTipRack:
 
 
 def DiTi_200ul_MCA96(name: str) -> TecanTipRack:
-  """Tecan part no. 10612340 or 10612341"""
+  """Factory Carrier.cfg geometry; Tecan part no. 10612340 or 10612341"""
   return TecanTipRack(
     name=name,
     size_x=120.6,
@@ -421,16 +423,17 @@ def DiTi_200ul_MCA96(name: str) -> TecanTipRack:
     z_start=1541.0,
     z_dispense=1531.0,
     z_max=1735.0,
+    z_travel=1380.0,
     area=33.2,
     ordered_items=create_ordered_items_2d(
       TipSpot,
       num_items_x=12,
       num_items_y=8,
       dx=6.3,
-      dy=5.8,
+      dy=7.1,
       dz=43.1,
       item_dx=9.0,
-      item_dy=9.0,
+      item_dy=63.6 / 7,
       size_x=9.0,
       size_y=9.0,
       make_tip=DiTi_200ul_MCA96_tip,
@@ -440,7 +443,7 @@ def DiTi_200ul_MCA96(name: str) -> TecanTipRack:
 
 
 def DiTi_50ul_MCA96(name: str) -> TecanTipRack:
-  """Tecan part no. 10612343"""
+  """Factory Carrier.cfg geometry; Tecan part no. 10612343"""
   return TecanTipRack(
     name=name,
     size_x=120.6,
@@ -450,16 +453,17 @@ def DiTi_50ul_MCA96(name: str) -> TecanTipRack:
     z_start=1541.0,
     z_dispense=1531.0,
     z_max=1735.0,
+    z_travel=1380.0,
     area=33.2,
     ordered_items=create_ordered_items_2d(
       TipSpot,
       num_items_x=12,
       num_items_y=8,
       dx=6.3,
-      dy=5.8,
+      dy=7.1,
       dz=29.6,
       item_dx=9.0,
-      item_dy=9.0,
+      item_dy=63.6 / 7,
       size_x=9.0,
       size_y=9.0,
       make_tip=DiTi_50ul_MCA96_tip,
@@ -1215,7 +1219,7 @@ def DiTi_1000ul_Filter_LiHa(name: str) -> TecanTipRack:
 
 
 def DiTi_1000ul_LiHa(name: str) -> TecanTipRack:
-  """Tecan part no. 10612554 or 30000630"""
+  """Factory Carrier.cfg geometry; Tecan part no. 10612554 or 30000630"""
   return TecanTipRack(
     name=name,
     size_x=123.4,
@@ -1225,13 +1229,14 @@ def DiTi_1000ul_LiHa(name: str) -> TecanTipRack:
     z_start=877.0,
     z_dispense=865.0,
     z_max=1087.0,
+    z_travel=807.0,
     area=33.2,
     ordered_items=create_ordered_items_2d(
       TipSpot,
       num_items_x=12,
       num_items_y=8,
       dx=7.7,
-      dy=8.7,
+      dy=4.8,
       dz=32.6,
       item_dx=9.0,
       item_dy=9.0,

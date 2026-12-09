@@ -1,6 +1,27 @@
+from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
 from pylabrobot.resources.resource import Resource
+
+
+@dataclass(frozen=True)
+class TipPositions:
+  """Tip-position grid, with first and last centres in the labware frame (mm)."""
+
+  columns: int
+  rows: int
+  x1: float
+  y1: float
+  x2: float
+  y2: float
+  count: Optional[int] = None
+  """Addressable positions when not ``columns * rows`` (a chute takes all 8 tips at one spot)."""
+
+  def __post_init__(self):
+    if self.columns < 1 or self.rows < 1:
+      raise ValueError("Tip-position grid dimensions must be positive")
+    if self.count is not None and self.count < 1:
+      raise ValueError("Tip-position count must be positive")
 
 
 class TecanResource(Resource):

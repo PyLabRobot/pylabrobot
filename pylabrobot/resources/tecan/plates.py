@@ -7,7 +7,7 @@ https://labautomation.io/t/pylabrobot-tecan-error-in-adding-labware-to-carrier/2
 from typing import Dict, Optional
 
 from pylabrobot.resources.plate import Lid, Plate
-from pylabrobot.resources.tecan.tecan_resource import TecanResource
+from pylabrobot.resources.tecan.tecan_resource import TecanResource, TipPositions
 from pylabrobot.resources.utils import create_ordered_items_2d
 from pylabrobot.resources.well import Well
 
@@ -29,6 +29,8 @@ class TecanPlate(Plate, TecanResource):
     category: str = "tecan_plate",
     lid: Optional[Lid] = None,
     model: Optional[str] = None,
+    z_travel: Optional[float] = None,
+    tip_positions: Optional[TipPositions] = None,
   ):
     super().__init__(
       name,
@@ -45,6 +47,8 @@ class TecanPlate(Plate, TecanResource):
     self.z_dispense = z_dispense
     self.z_max = z_max
     self.area = area
+    self.z_travel = z_travel
+    self.tip_positions = tip_positions
 
 
 def Microplate_96_Well_Lid(name: str) -> Lid:
@@ -919,6 +923,43 @@ def Microplate_48_Well(name: str, with_lid: bool = False) -> TecanPlate:
       size_x=13.0,
       size_y=13.0,
       size_z=17.3,
+      name_prefix=name,
+    ),
+  )
+
+
+def Trough_300ml_MCA96(name: str) -> TecanPlate:
+  """EVOware labware "Trough 300ml MCA96" (one reservoir for the 96-channel MCA).
+
+  Positions, heights and area from the instrument Carrier.cfg (z_max 2034, z_start 1791,
+  z_dispense 1857, z_travel 1640, area 9760; Tecan units). The reservoir
+  outline and height in PLR are approximate (SBS footprint).
+  """
+  return TecanPlate(
+    name=name,
+    size_x=127.8,
+    size_y=85.4,
+    size_z=40.0,
+    model="Trough_300ml_MCA96",
+    z_start=1791.0,
+    z_dispense=1857.0,
+    z_max=2034.0,
+    z_travel=1640.0,
+    area=9760.0,
+    tip_positions=TipPositions(12, 8, 12.8, 75.5, 116.3, 8.0),
+    ordered_items=create_ordered_items_2d(
+      Well,
+      num_items_x=1,
+      num_items_y=1,
+      dx=3.9,
+      dy=2.7,
+      dz=1.0,
+      item_dx=120.0,
+      item_dy=80.0,
+      size_x=120.0,
+      size_y=80.0,
+      size_z=39.0,
+      max_volume=300000,
       name_prefix=name,
     ),
   )
