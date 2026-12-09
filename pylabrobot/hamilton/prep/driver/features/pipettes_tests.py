@@ -702,6 +702,7 @@ def test_a_sorted_tip_returns_to_the_spot_it_was_last_picked_up_from():
       source, destination = tip_rack.get_item("A1"), tip_rack.get_item("A2")
       destination.unassign_tip()
       tip = source.tip
+      assert tip is not None
       await p.pipettes.pick_up_tips([source], use_channels=[0])
       await p.pipettes.drop_tips([destination], use_channels=[0])
       await p.pipettes.pick_up_tips([destination], use_channels=[1])
