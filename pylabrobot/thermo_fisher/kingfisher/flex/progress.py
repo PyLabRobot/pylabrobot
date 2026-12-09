@@ -4,6 +4,7 @@ Annotations never generate commands or authorize execution. Unknown sequences re
 ordinary execution and raw script labels without inventing a semantic outcome.
 """
 
+import logging
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -13,6 +14,8 @@ from typing import Any, Optional
 from pylabrobot.thermo_fisher.kingfisher.bdz_container import parse_xml
 
 from .protocol import FlexCommand, FlexProtocol
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -38,7 +41,7 @@ def _duration(text: str) -> Optional[int]:
   return int(ticks) if ticks == int(ticks) else None
 
 
-def _mixing_speed_name(preset: Optional[str]) -> Optional[str]:
+def _mixing_preset_name(preset: Optional[str]) -> Optional[str]:
   """Name known Flex presets without borrowing another instrument's speed mapping."""
   return {
     "563b24fa-2eb7-4497-928b-5e91b740a01e": "medium",
@@ -108,7 +111,7 @@ def _substeps(
           "phase": phase,
           "iteration": iteration,
           "duration": int(command.text.split()[4]) / 100,
-          "mixing_speed": _mixing_speed_name(speed),
+          "mixing_preset_name": _mixing_preset_name(speed),
           "mixing_speed_preset": speed,
         },
       )
@@ -254,7 +257,11 @@ def progress_spans(protocol: FlexProtocol, commands: tuple[FlexCommand, ...]) ->
         "step", commands[start].line_number, commands[end - 1].line_number, plate_id, details
       )
     )
-    spans.extend(_substeps(step, commands[start:end], plate_id, details))
+    try:
+      spans.extend(_substeps(step, commands[start:end], plate_id, details))
+    except Exception:
+      logger.exception("Skipping KingFisher substep annotations for step %s", step_index + 1)
+      details["unmapped_features"] = ["substeps"]
 
   # These are the complete observed 96DW comb pickup/return sequences, not a
   # heuristic based on a negative magnet position that other operations also use.
@@ -295,8 +302,12 @@ def progress_spans(protocol: FlexProtocol, commands: tuple[FlexCommand, ...]) ->
     operation = "return_tip_comb" if picked_up else "pick_up_tip_comb"
     pattern = patterns[operation]
     block = commands[index : index + len(pattern)]
-    plate_id = tip.plate_ids[-1 if picked_up else 0]
-    if orientation == plate_slots.get(plate_id) and [c.text for c in block] == pattern:
+    if [c.text for c in block] != pattern:
+      continue
+    if tip.plate_ids:
+      plate_id = tip.plate_ids[-1 if picked_up else 0]
+      if orientation is None or orientation != plate_slots.get(plate_id):
+        continue
       spans.append(
         ProgressSpan(
           operation,
@@ -306,7 +317,8 @@ def progress_spans(protocol: FlexProtocol, commands: tuple[FlexCommand, ...]) ->
           {"tip_name": tip.name, "tip_index": tip_index + 1},
         )
       )
-      if picked_up:
-        tip_index += 1
-      picked_up = not picked_up
+    # A complete pattern advances the tip sequence even if its plate is unspecified.
+    if picked_up:
+      tip_index += 1
+    picked_up = not picked_up
   return sorted(spans, key=lambda s: (s.first_line, -s.last_line))

@@ -56,7 +56,7 @@ class ProgressTests(unittest.TestCase):
         protocol = read_flex_bdz(bdz_bytes(f'TXT 8 "Mix1"\n{motion}\n', steps=steps))
         spans = progress_spans(protocol, protocol.preflight())
         mix = next(span for span in spans if span.operation == "mix")
-        self.assertEqual(mix.details["mixing_speed"], label)
+        self.assertEqual(mix.details["mixing_preset_name"], label)
         self.assertEqual(mix.details["mixing_speed_preset"], preset)
         self.assertEqual(mix.details["duration"], 60)
         self.assertEqual(mix.details["phase"], "mixing")
@@ -76,7 +76,7 @@ class ProgressTests(unittest.TestCase):
     spans = [s for s in progress_spans(protocol, protocol.preflight()) if s.operation != "step"]
     self.assertEqual([s.details["segment_index"] for s in spans], [1, 2, 3, 4, 5, 6])
     mixes = [s for s in spans if s.operation == "mix"]
-    self.assertEqual([s.details["mixing_speed"] for s in mixes], ["medium", "slow"] * 2)
+    self.assertEqual([s.details["mixing_preset_name"] for s in mixes], ["medium", "slow"] * 2)
     self.assertEqual([s.details["duration"] for s in mixes], [10, 5] * 2)
     self.assertEqual([s.details["iteration"] for s in mixes], [1, 1, 2, 2])
     self.assertEqual(
@@ -92,7 +92,7 @@ class ProgressTests(unittest.TestCase):
       bdz_bytes(SCRIPT, steps=STEPS.replace('speed="medium"', 'speed="custom"'))
     )
     mixes = [s for s in progress_spans(protocol, protocol.preflight()) if s.operation == "mix"]
-    self.assertTrue(all(s.details["mixing_speed"] is None for s in mixes))
+    self.assertTrue(all(s.details["mixing_preset_name"] is None for s in mixes))
     self.assertTrue(all(s.details["mixing_speed_preset"] == "custom" for s in mixes))
 
   def test_duplicate_names_keep_metadata_order(self) -> None:
@@ -135,7 +135,7 @@ class ProgressTests(unittest.TestCase):
     )
     mix = next(s for s in spans if s.operation == "mix")
     self.assertEqual(mix.details["phase"], "unspecified")
-    self.assertIsNone(mix.details["mixing_speed"])
+    self.assertIsNone(mix.details["mixing_preset_name"])
     self.assertIsNone(mix.details["mixing_speed_preset"])
 
   def test_precollection_release_loops_and_postmix(self) -> None:
@@ -165,7 +165,7 @@ class ProgressTests(unittest.TestCase):
     mixes = [s for s in spans if s.operation == "mix"]
     self.assertEqual([s.details["segment_index"] for s in mixes], [2, 3, 4, 5])
     self.assertEqual(
-      [s.details["mixing_speed"] for s in mixes], ["slow", "medium", "medium", "fast"]
+      [s.details["mixing_preset_name"] for s in mixes], ["slow", "medium", "medium", "fast"]
     )
     self.assertFalse(spans[0].details["unmapped_features"])
 

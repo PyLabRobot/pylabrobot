@@ -2,15 +2,17 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import ExitStack
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from contextvars import Context, copy_context
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
+from uuid import uuid4
 
 from pylabrobot.events import (
   device_reference,
   emit_event,
+  event_context,
   event_operation,
   evented_operation,
   is_event_bus_active,
@@ -31,13 +33,13 @@ from pylabrobot.thermo_fisher.kingfisher.flex.connection import (
   validate_timeout,
   wait_for_completion,
 )
+from pylabrobot.thermo_fisher.kingfisher.flex.progress import ProgressSpan, progress_spans
 from pylabrobot.thermo_fisher.kingfisher.flex.protocol import (
   FlexBoundProtocol,
   FlexCommand,
   FlexProtocolError,
   loading_slot,
 )
-from pylabrobot.thermo_fisher.kingfisher.flex.progress import ProgressSpan, progress_spans
 from pylabrobot.thermo_fisher.kingfisher.flex.resource_model import create_carousel
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,20 @@ class FlexRunResult:
   completed_commands: int
   host_confirmations: int = 0
   source_kind: Literal["bdz"] = "bdz"
+
+
+@dataclass
+class _OpenProgressSpan:
+  """Keep a span's event identity independent of overlapping command intervals."""
+
+  span: ProgressSpan
+  data: dict[str, Any]
+  context: dict[str, Any]
+
+  def publish(self, lifecycle: str, **extra: Any) -> None:
+    """Use the same identity and resource snapshot at both boundaries."""
+    with event_context(**self.context):
+      emit_event(f"kingfisher.{self.span.operation}.{lifecycle}", **self.data, **extra)
 
 
 def _device_event_data(flex: "KingFisherFlex") -> dict[str, Any]:
@@ -144,6 +160,54 @@ class KingFisherFlex:
       "first_line": span.first_line,
       "last_line": span.last_line,
     }
+
+  @contextmanager
+  def _command_progress(
+    self,
+    command: FlexCommand,
+    protocol: FlexBoundProtocol,
+    starting: list[ProgressSpan],
+    active: list[_OpenProgressSpan],
+  ) -> Iterator[None]:
+    """Observe one command, allowing sibling intervals to share a boundary command."""
+    for span in starting:
+      if not is_event_bus_active():
+        break
+      try:
+        data = self._span_data(span, protocol)
+      except Exception:
+        logger.exception(
+          "Skipping KingFisher %s annotation at line %s", span.operation, span.first_line
+        )
+        continue
+      enclosing = next(
+        (entry.context for entry in reversed(active) if entry.span.last_line >= span.last_line), {}
+      )
+      entry = _OpenProgressSpan(
+        span,
+        data,
+        {
+          **enclosing,
+          **data,
+          "operation": f"kingfisher.{span.operation}",
+          "operation_id": uuid4().hex,
+        },
+      )
+      entry.publish("started")
+      active.append(entry)
+
+    try:
+      with event_context(**active[-1].context) if active else nullcontext():
+        self._telemetry_context = copy_context()
+        yield
+    except BaseException as error:
+      for entry in reversed(active):
+        entry.publish("failed", error_type=type(error).__name__, error_message=str(error))
+      raise
+    else:
+      for index in reversed(range(len(active))):
+        if active[index].span.last_line == command.line_number:
+          active.pop(index).publish("completed")
 
   def _action_data(self, action: FlexAction, mode: str) -> dict[str, Any]:
     """Capture the requested action and current modeled transfer endpoints."""
@@ -452,6 +516,7 @@ class KingFisherFlex:
     if self._initialized:
       return
     async with self._operations:
+      self._telemetry_context = copy_context()
       self.state = "initializing"
       self._processing_slot = None
       try:
@@ -460,7 +525,6 @@ class KingFisherFlex:
             await self._rotate(FlexCommand(0, command), self._inventory_snapshot())
           else:
             await self._connection.command(command, self.operation_timeout)
-        self._telemetry_context = None
         self._processing_slot = 1
         self._initialized = True
         self.state = "ready"
@@ -608,10 +672,13 @@ class KingFisherFlex:
       parsed = protocol.protocol
       commands = parsed.preflight()
       actions = create_actions(protocol, self.carousel, commands)
-      spans = progress_spans(parsed, commands) if is_event_bus_active() else []
       starts: dict[int, list[ProgressSpan]] = {}
-      for span in spans:
-        starts.setdefault(span.first_line, []).append(span)
+      if is_event_bus_active():
+        try:
+          for span in progress_spans(parsed, commands):
+            starts.setdefault(span.first_line, []).append(span)
+        except Exception:
+          logger.exception("Could not annotate KingFisher protocol %s", parsed.name)
       self._check_operation()
       if not self._initialized:
         raise FlexError("Call initialize() explicitly before running a protocol")
@@ -634,16 +701,11 @@ class KingFisherFlex:
             await self._connection.command(line, self.operation_timeout)
             self._require_inventory()
           expected = self._inventory_snapshot()
-          active: list[tuple[ProgressSpan, ExitStack]] = []
-          with ExitStack() as progress:
-            for command_index, command in enumerate(commands):
-              for span in starts.get(command.line_number, []):
-                scope = progress.enter_context(ExitStack())
-                scope.enter_context(
-                  event_operation(f"kingfisher.{span.operation}", **self._span_data(span, protocol))
-                )
-                active.append((span, scope))
-              self._telemetry_context = copy_context()
+          active: list[_OpenProgressSpan] = []
+          for command_index, command in enumerate(commands):
+            with self._command_progress(
+              command, protocol, starts.get(command.line_number, []), active
+            ):
               self._require_inventory()
               self._current_command = command
               if command.opcode == "PAU":
@@ -701,9 +763,6 @@ class KingFisherFlex:
                 self._current_prompt = None
                 self._action_acknowledgement = None
                 self.state = "running"
-                while active and active[-1][0].last_line == command.line_number:
-                  active.pop()[1].close()
-                self._telemetry_context = copy_context()
                 continue
               fields = command.text.split()
               deadline: Optional[float] = self.operation_timeout
@@ -724,9 +783,7 @@ class KingFisherFlex:
                 await self._connection.command(command.text, deadline)
               self._require_inventory()
               completed += 1
-              while active and active[-1][0].last_line == command.line_number:
-                active.pop()[1].close()
-              self._telemetry_context = copy_context()
+          self._telemetry_context = copy_context()
           self._current_command = None
           for line in ('TXT "END_OF_RUN"', "TEM 0 300", "TEM 0 300"):
             self._require_inventory()

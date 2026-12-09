@@ -551,8 +551,8 @@ Run and resource data are compact references, not live objects or complete BDZ f
 | `kingfisher.load`, `kingfisher.unload`, `kingfisher.pause` | `bdz_plate_id`, `bdz_plate_name`, `source_sha256`, `line_number`, `label`, `acknowledgement`, `processing_slot`, `loading_slot`, `presented_holder`, `plate_location`, `additions` | Fulfillment returned and expected occupancy was verified. `plate_location` is refreshed on completion, which also includes `inventory_verified`. |
 | `kingfisher.rotate` | `line_number`, `target_processing_slot`, `target_loading_slot`, `processing`, `loading`, `inventory_verified`, `requested_plate` | MOR terminal response received and orientation published. |
 | `kingfisher.step` | Common span fields below; `unmapped_features` | Last command associated with the named exported step completed. |
-| `kingfisher.mix` | Common span fields; `phase`, `iteration`, `segment_index`, `duration` | One timed mixing command completed. |
-| `kingfisher.collect_beads` | Common span fields; `phase`, `cycle_index`, `cycle_count`; `duration` for timed collection | Recognized collection cycle completed. |
+| `kingfisher.mix` | Common span fields, `phase`, `iteration`, `segment_index`, `duration`, `mixing_speed_preset`, `mixing_preset_name` | One timed mixing command completed. |
+| `kingfisher.collect_beads` | Common span fields, `phase`, `segment_index`, `cycle_index`, `cycle_count`, and `duration` for timed collection | Recognized collection cycle completed. |
 | `kingfisher.pick_up_tip_comb`, `kingfisher.return_tip_comb` | Common span fields excluding step fields; `tip_name`, `tip_index` | Recognized 96DW pickup/return command sequence completed. |
 
 Common span fields: `protocol_name`, `source_sha256`, `first_line`, `last_line`,
@@ -561,6 +561,12 @@ Named step and substep spans also include `step_name`, `step_type`, `step_index`
 and `script_label`. Source lines and all indices are one-based. Mixing phases are
 `release`, `mixing`, `postmix`, or `unspecified`; `iteration` is `None` outside
 identified main-mixing loops. Collection phases are `collection` or `precollection`.
+`segment_index` numbers recognized mixing and collection segments together in execution
+order, starting at 1 for each step. `cycle_index` numbers cycles within collection.
+For mixing, `mixing_speed_preset` preserves the original BindIt value (usually a UUID).
+`mixing_preset_name` is its readable label, such as `half mix`. An unknown preset
+retains its original value and has a null name. Both fields are null when the preset
+cannot be attributed to the segment.
 Durations are seconds: mixing duration is the motion command's timed duration;
 collection duration is its collection hold, excluding positioning and settling.
 

@@ -53,9 +53,15 @@ For example, `kingfisher.mix.started` carries `step_name="Initial Bead Mix"` and
 `phase="mixing"`. The event name is not constructed from the arbitrary BDZ name.
 Use `step_name` as the display label and `step_index` to distinguish repeated names.
 `script_label` preserves the exported firmware label, which may replace spaces with
-underscores. Mixing `iteration` identifies the loop iteration where known;
-`segment_index` distinguishes timed segments within a step. Collection events include
-`cycle_index` and `cycle_count`. Indices are one-based; durations are in seconds.
+underscores. Within each step, `segment_index` counts recognized mixing and bead
+collection segments together, starting at 1. For example, two mixes followed by a
+collection produce segments 1, 2 and 3. That first collection still has
+`cycle_index=1`. Collection events also give `cycle_count`. Mixing events give the
+loop `iteration` when known. Durations are in seconds.
+
+For a mixing segment, `mixing_speed_preset` is the original BindIt value, usually a
+UUID. `mixing_preset_name` is its readable name, such as `half mix`. An unfamiliar
+preset keeps its original value and gets a null name.
 
 `.started` means PLR is entering the operation before issuing its commands, not that
 physical motion has been independently detected. `kingfisher.step.started` precedes
@@ -98,14 +104,17 @@ Three observations have no lifecycle suffix:
   assigned undocumented sensor meanings.
 - `kingfisher.session_invalidated`: the connection/session became uncertain.
 
-Reader observations during execution retain the originating command's event context,
-including the application's run ID. Distinct device names and serial numbers distinguish
-multiple instruments. The existing single-consumer `flex.events()` stream remains
+Reader observations during initialization or protocol execution use the active command's
+EventBus and context, including the application's run ID. Between operations, reader
+observations use the setup session's context. Device names and serial numbers distinguish
+instruments. The existing single-consumer `flex.events()` stream remains
 available alongside EventBus subscribers.
 
 Annotations match step metadata to script labels and recognize the observed 96DW
-command sequences. They do not regenerate or change the BDZ script. Unknown labels
-remain visible through `script_label` observations. Within a matched step,
+command sequences. Each recognized interval ends when its last command completes, even
+when that command also begins the next interval. If PLR cannot annotate an interval,
+execution continues with the validated script. Unknown labels remain visible through
+`script_label` observations. Within a matched step,
 `unmapped_features` reports collection or mixing metadata that could not be reconciled
 with its commands. Timed mixing still reports its command duration with
 `phase="unspecified"` when phase attribution is uncertain; unmatched collection and

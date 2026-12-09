@@ -3,13 +3,15 @@
 import asyncio
 import json
 from collections import Counter
+from unittest.mock import patch
 
 from pylabrobot.events import EventBus, PLREvent, event_context, use_event_bus
 
 from .actions import FlexAction
 from .connection import FlexError
 from .flex import KingFisherFlex
-from .protocol import FlexCommand, read_flex_bdz
+from .progress import ProgressSpan
+from .protocol import FlexBoundProtocol, FlexCommand, read_flex_bdz
 from .test_helpers import HIDTestCase, bdz_bytes
 
 PICKUP = "\n".join(
@@ -118,7 +120,7 @@ class FlexEventTests(HIDTestCase):
     self.assertEqual(self.named("setup.completed")[0].data["serial_number"], "fixture")
     mixes = self.named("mix.started")
     self.assertEqual([e.data["iteration"] for e in mixes], [1, 2])
-    self.assertEqual([e.data["mixing_speed"] for e in mixes], ["medium", "medium"])
+    self.assertEqual([e.data["mixing_preset_name"] for e in mixes], ["medium", "medium"])
     self.assertEqual([e.data["segment_index"] for e in mixes], [1, 2])
     self.assertEqual(mixes[0].data["step_name"], "Arbitrary step 42")
     self.assertEqual(mixes[0].data["resources"][0]["name"], "fixture_plate")
@@ -139,6 +141,128 @@ class FlexEventTests(HIDTestCase):
     self.assertIsNone(before_load["loading"]["expected_plate"])
     self.assertIsNone(before_load["loading"]["actual_plate"])
     self.assertEqual(before_load["requested_plate"]["name"], "fixture_plate")
+
+  async def test_missing_tip_reference_only_omits_comb_annotations(self) -> None:
+    """An executable export sends identical commands with and without an observer."""
+    protocol = read_flex_bdz(bdz_bytes(SCRIPT, steps=STEPS, tip_plate_reference=False)).bind_plates(
+      self.plate_bindings
+    )
+    await self.ready()
+    self.commands.clear()
+    first = await self.flex.run_protocol(protocol, handle_action=self.transfer)
+    expected = self.commands.copy()
+    self.commands.clear()
+    with use_event_bus(self.bus):
+      second = await self.flex.run_protocol(protocol, handle_action=self.transfer)
+    self.assertEqual(first, second)
+    self.assertEqual(self.commands, expected)
+    self.assertEqual(self.flex.state, "ready")
+    self.assertFalse(self.named("pick_up_tip_comb.started"))
+    self.assertFalse(self.named("return_tip_comb.started"))
+    self.assertEqual(len(self.named("step.completed")), 1)
+    self.assertEqual(len(self.named("mix.completed")), 2)
+
+  async def test_unserializable_mix_only_skips_that_segment(self) -> None:
+    """A failing annotation still permits its sibling and enclosing step to finish."""
+    await self.ready()
+    serialize = self.flex._span_data
+
+    def fail_first_mix(span: ProgressSpan, protocol: FlexBoundProtocol) -> dict:
+      """Simulate an unavailable annotation for one otherwise valid segment."""
+      if span.operation == "mix" and span.details["segment_index"] == 1:
+        raise ValueError("fixture annotation error")
+      return serialize(span, protocol)
+
+    with (
+      use_event_bus(self.bus),
+      patch.object(self.flex, "_span_data", side_effect=fail_first_mix),
+      self.assertLogs("pylabrobot.thermo_fisher.kingfisher.flex.flex", level="ERROR"),
+    ):
+      await self.flex.run_protocol(self.protocol, handle_action=self.transfer)
+    for lifecycle in ("started", "completed"):
+      self.assertEqual([e.data["segment_index"] for e in self.named(f"mix.{lifecycle}")], [2])
+      self.assertEqual(len(self.named(f"step.{lifecycle}")), 1)
+      self.assertEqual(len(self.named(f"run_protocol.{lifecycle}")), 1)
+
+  def shared_boundary_protocol(self) -> FlexBoundProtocol:
+    """Start collection on the final positioning command of precollection."""
+    steps = STEPS.replace("<Mixing>", '<Precollect enabled="true" /><Mixing>')
+    script = SCRIPT.replace(COLLECT, "MOM 460\nMOH 650 8\n" + COLLECT, 1)
+    return read_flex_bdz(bdz_bytes(script, steps=steps)).bind_plates(self.plate_bindings)
+
+  async def test_shared_command_closes_each_span_at_its_own_boundary(self) -> None:
+    """A collection starts on the very command that finishes precollection."""
+    await self.ready()
+    last_command: dict[int, str] = {}
+
+    def record_command(event: PLREvent) -> None:
+      """Record which command the simulator had received when PLR published the event."""
+      last_command[event.sequence] = self.commands[-1]
+
+    self.bus.subscribe(record_command)
+    with use_event_bus(self.bus):
+      await self.flex.run_protocol(self.shared_boundary_protocol(), handle_action=self.transfer)
+    pre, first, second = self.named("collect_beads.completed")
+    self.assertEqual(
+      [e.data["phase"] for e in (pre, first, second)], ["precollection", "collection", "collection"]
+    )
+    self.assertEqual(last_command[pre.sequence], "MOH 627 100")
+    self.assertLess(self.named("collect_beads.started")[1].sequence, pre.sequence)
+    self.assertEqual(last_command[first.sequence], "WAI 1")
+    step = self.named("step.completed")[0]
+    self.assertEqual(last_command[step.sequence], "WAI 1")
+    self.assertLess(second.sequence, step.sequence)
+    self.assertLess(step.sequence, self.named("return_tip_comb.started")[0].sequence)
+    self.assertNotIn("step_name", self.named("unload.started")[0].context)
+    for event in (pre, first, second, step):
+      starts = [
+        e
+        for e in self.events
+        if e.name.endswith(".started")
+        and e.context["operation_id"] == event.context["operation_id"]
+      ]
+      self.assertEqual(len(starts), 1)
+      self.assertEqual(starts[0].data, event.data)
+
+  async def test_collection_failure_after_shared_boundary(self) -> None:
+    """An instrument failure leaves the already completed precollection intact."""
+    await self.ready()
+    self.responses["WAI 1 150"] = "WAI\r\nWAI END 13\r\n"
+    with use_event_bus(self.bus), self.assertRaises(FlexError):
+      await self.flex.run_protocol(self.shared_boundary_protocol(), handle_action=self.transfer)
+    self.assertEqual(
+      [e.data["phase"] for e in self.named("collect_beads.completed")], ["precollection"]
+    )
+    self.assertEqual([e.data["phase"] for e in self.named("collect_beads.failed")], ["collection"])
+    self.assertEqual(len(self.named("step.failed")), 1)
+    self.assertEqual(len(self.named("run_protocol.failed")), 1)
+
+  async def test_initialization_temperature_uses_initialization_bus(self) -> None:
+    """Initialization owns its reader observations even when setup used another bus."""
+    setup_bus = EventBus()
+    setup_events: list[PLREvent] = []
+    setup_bus.subscribe(setup_events.append)
+    with use_event_bus(setup_bus):
+      await self.flex.setup()
+    self.responses["TEM 0 300"] = "TEM\r\nTEM 24 22\r\nTEM END 0\r\n"
+    with use_event_bus(self.bus), event_context(run_id="initializing"):
+      await self.flex.initialize()
+    (temperature,) = self.named("temperature_report")
+    self.assertEqual(temperature.context["run_id"], "initializing")
+    self.assertEqual(
+      temperature.context["operation_id"],
+      self.named("initialize.started")[0].context["operation_id"],
+    )
+    self.assertFalse(any(e.name == "kingfisher.temperature_report" for e in setup_events))
+    idle_report = asyncio.Event()
+    setup_bus.subscribe(lambda event: idle_report.set())
+    self.emit("TEM 25 23\r\n")
+    await asyncio.wait_for(idle_report.wait(), 2)
+    self.assertEqual(
+      [e.data["report"] for e in setup_events if e.name == "kingfisher.temperature_report"],
+      ["TEM 25 23"],
+    )
+    self.assertEqual(len(self.named("temperature_report")), 1)
 
   async def test_mix_ack_and_temperature_are_not_completion(self) -> None:
     """Reader-task observations retain the run scope, and ACK cannot finish mixing."""
