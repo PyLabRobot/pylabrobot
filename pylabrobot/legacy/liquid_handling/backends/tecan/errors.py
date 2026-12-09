@@ -18,6 +18,11 @@ class TecanError(Exception):
     return f"{self.__class__.__name__}('{self.message}')"
 
 
+# Not a firmware code of any one arm: the instrument's door interlock refuses a move with 250 while
+# the door locks are open, whichever arm it is sent to.
+DOOR_LOCK_BLOCKED = "Command blocked due open doorlocks"
+
+
 def error_code_to_exception(module: str, error_code: int) -> TecanError:
   """Convert an error code to an exception"""
   table = None
@@ -53,6 +58,7 @@ def error_code_to_exception(module: str, error_code: int) -> TecanError:
       29: "Application switch and axes mismatch",
       30: "Wrong DC-Servo type",
       31: "Virtual Drive",
+      250: DOOR_LOCK_BLOCKED,
     }
   elif module == "C1":
     table = {
@@ -75,6 +81,24 @@ def error_code_to_exception(module: str, error_code: int) -> TecanError:
       25: "Download Error",
       28: "Sub device error",
       30: "Invalid servo version",
+      250: DOOR_LOCK_BLOCKED,
+    }
+  elif module == "W1":
+    # MCA, firmware manual 394562 V1.0 (command error lists, pp. 27-39).
+    table = {
+      1: "Initialization failed",
+      2: "Invalid command",
+      3: "Invalid operand",
+      4: "CAN acknowledge problems",
+      5: "Device not implemented",
+      6: "CAN answer timeout",
+      7: "Device not initialized",
+      9: "Plate not fetched",
+      10: "Drive no load",
+      16: "Sub-device error",
+      25: "Tips not fetched",
+      26: "Plunger blocked",
+      250: DOOR_LOCK_BLOCKED,
     }
 
   if table is not None and error_code in table:
