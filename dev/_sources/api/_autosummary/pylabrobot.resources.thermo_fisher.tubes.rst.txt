@@ -1,0 +1,31 @@
+﻿:orphan:
+
+pylabrobot.resources.thermo\_fisher.tubes
+=========================================
+
+.. currentmodule:: pylabrobot.resources.thermo_fisher
+
+.. automodule:: pylabrobot.resources.thermo_fisher.tubes
+
+   
+   
+   
+
+   
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+      :toctree:
+   
+      thermo_TS_low_dna_binding_tube_1500uL_Vb
+   
+   
+
+   
+   
+   
+
+   
+   
+   

@@ -1,0 +1,6 @@
+pylabrobot.resources.thermo\_fisher.tubes.thermo\_TS\_low\_dna\_binding\_tube\_1500uL\_Vb
+=========================================================================================
+
+.. currentmodule:: pylabrobot.resources.thermo_fisher.tubes
+
+.. autofunction:: thermo_TS_low_dna_binding_tube_1500uL_Vb
