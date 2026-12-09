@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Tecan EVO: LiHa firmware layer (`liha_firmware.LihaFirmware`): one method per command of the LiHa firmware command set (Tecan 392736 V1.80), each checked before sending for availability, hardware options, parameter types and the bounds of the specification. Flash-write, calibration, machine-configuration and service commands are left out. On a LiHa error the instrument's read-only reports are attached to the raised error: REE (axis and per-tip codes), RTS (mounted tips) or RDS (dilutors). The command table is generated from the specification by `tools/tecan_evo/gen_liha_firmware.py`.
+- Tecan EVO: LiHa errors are typed (`TecanLihaError` and subclasses, e.g. `TecanLihaNoLiquidError`, `TecanLihaTipNotFetchedError` as a `NoTipError`).
+- Tecan EVO: `EVOBackend.door_lock()` and `door_unlock()` engage and release both door locks (O1 `ALO`). A lock refused because the door is open (O1 error 18) logs a warning and raises; neither retries.
 - BMG Labtech VANTAstar plate reader (`pylabrobot.bmg_labtech.vantastar`): USB driver for absorbance (endpoint, spectra), top fluorescence intensity (endpoint, excitation and emission spectra) with automatic gain and focus and z-profiles, orbital and spiral well scanning, shaking and the incubator, and the reader's estimate of a read's run time, tested on one reader (firmware 1.12), and a luminescence read not tested on a reader with luminescence.
 - VANTAstar: simulation, `VANTAstar(simulation=True)`: nothing reaches a wire; the configuration comes from a declared configuration (by default the tested reader's recording), the drawer, shaker and temperature controller act at once, and absorbance (endpoint, spectra), fluorescence (endpoint) and luminescence reads return random values, or the values of an earlier result given as `simulated_data`, which a reader's reads take and ignore.
 - VANTAstar: `declared_configuration_json`: `setup` refuses a reader that disagrees with a configuration saved by `save_configuration` on what is fitted; the configuration decodes the fitted hardware (photomultipliers, temperature controller, pumps, spectrometer, monochromator, atmospheric control unit, stirrer, stacker, barcode readers), and the tested reader's is kept as a recording.
@@ -41,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Tecan EVO: MCA (W1) error codes are reported with their message instead of "Unknown error code", and error 250, the door interlock refusing a move while the door locks are open, is reported for the LiHa, RoMa and MCA.
 - `pylabrobot.io.USB.ctrl_transfer` writes data in host-to-device control transfers (`data_or_wLength` takes the bytes); recording such a transfer raised `TypeError: 'int' object is not iterable`.
 - Azenta XPeel (`pylabrobot.azenta.XPeel` and the legacy `XPeelBackend`): `request_status()` / `get_status()` read the three error codes from a ready line that carries its error description (`*ready:00,00,00 [No error]`), and `peel()` sends `adhere_time` as the peeler's code 1-4 (`*xpeel:41` for 2.5 s), which it accepts.
 - Imported `unittest.mock` in `pylabrobot/centrifuge/centrifuge_tests.py` (pre-existing bug that prevented the test class from running).
