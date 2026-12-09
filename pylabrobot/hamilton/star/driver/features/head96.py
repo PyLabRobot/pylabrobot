@@ -41,7 +41,7 @@ from pylabrobot.resources.n_channel_pipettes import TipMountingShaft
 from pylabrobot.resources.plate import Plate
 from pylabrobot.resources.resource import Resource
 from pylabrobot.resources.tip import Tip
-from pylabrobot.resources.tip_rack import TipRack, TipSpot, check_tip_racks_available, tip_origin
+from pylabrobot.resources.tip_rack import TipRack, TipSpot, check_tip_racks_available
 from pylabrobot.resources.volume_tracker import VolumeTracker, does_volume_tracking
 from pylabrobot.resources.well import Well
 
@@ -294,6 +294,9 @@ class Head96(Head):
       configuration: the head's device facts. Defaults to `Head96Configuration()`.
     """
     super().__init__(driver, configuration or Head96Configuration())
+    # The tip each channel last picked up, and the spot it came from, by channel name:
+    # `return_tips` puts a tip back there, on whichever channel that same tip is now.
+    self._tip_pick_up_spots: Dict[str, Tuple[Tip, TipSpot]] = {}
 
   # -- session / discovery -------------------------------------------------------------------------
 
@@ -637,7 +640,13 @@ class Head96(Head):
         # A tracked spot's own tip moves onto the channel, leaving it empty; an untracked spot
         # hands out a fresh one and stays as it is.
         for shaft, spot in pairs:
-          shaft.mount_tip(spot.tip_for_pickup())
+          tip = spot.tip_for_pickup()
+          shaft.mount_tip(tip)
+          # One spot per tip: what another channel remembers of this tip is out of date.
+          self._tip_pick_up_spots = {
+            k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
+          }
+          self._tip_pick_up_spots[shaft.name] = (tip, spot)
       await self._record_after_tip_command(command_error)
     await self.dispensing_drive_request_uL_position()
 
@@ -737,15 +746,16 @@ class Head96(Head):
   async def return_tips(self, **kwargs) -> None:
     """Put the head's tips back in the tip rack they were picked up from.
 
-    The rack, and the spot each channel stood over, are found from each tip's origin. Channels
-    without a tip are skipped.
+    The rack, and the spot each channel stood over, are the ones the head picked the tips up
+    from, wherever the tips were first made. Channels without a tip are skipped.
 
     Args:
       kwargs: passed on to `drop_tips`.
 
     Raises:
       RuntimeError: If the driver was given no deck, the head is not modelled or carries no tips,
-        or its tips did not all stand under their channels in one tip rack on the deck.
+        a tip was not picked up from a tip rack by this head, or its tips did not all stand under
+        their channels in one tip rack.
       ValueError: As `drop_tips`, e.g. if the rack does not track tips.
     """
     deck = self._driver.deck
@@ -757,9 +767,18 @@ class Head96(Head):
     carrying = next((shaft for shaft in shafts if isinstance(shaft.tip, Tip)), None)
     if carrying is None:
       raise RuntimeError("No tips have been picked up.")
-    origin = tip_origin(cast(Tip, carrying.tip), deck)
+
+    def picked_up_from(tip: Optional[Resource]) -> Optional[TipSpot]:
+      spots = (spot for picked, spot in self._tip_pick_up_spots.values() if picked is tip)
+      spot = next(spots, None)
+      return spot if spot is not None and spot.is_in_subtree_of(deck) else None
+
+    origin = picked_up_from(carrying.tip)
     if origin is None or not isinstance(origin.parent, TipRack):
-      raise RuntimeError(f"the tip on {carrying.name} did not come from a tip rack on the deck")
+      raise RuntimeError(
+        f"the tip on {carrying.name} was not picked up by this head from a tip rack on the deck, "
+        "so where to return it is not known"
+      )
     tip_rack = origin.parent
     # Any one tip names the pick-up: its channel stood over the spot it came from.
     channel = self.resource.get_child_identifier(carrying)
@@ -769,7 +788,7 @@ class Head96(Head):
     }
     for shaft in shafts:
       tip = shaft.tip
-      if isinstance(tip, Tip) and tip_origin(tip, deck) is not under.get(shaft.name):
+      if isinstance(tip, Tip) and picked_up_from(tip) is not under.get(shaft.name):
         raise RuntimeError(
           f"{shaft.name}'s tip {tip.name} did not stand under it in {tip_rack.name}; the head "
           "returns tips only as it picked them up from one rack"
