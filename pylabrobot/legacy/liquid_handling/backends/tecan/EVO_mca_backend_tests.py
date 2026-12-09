@@ -102,6 +102,7 @@ class McaBackendTests(_TipDiameter, unittest.IsolatedAsyncioTestCase):
     await self.lh.pick_up_tips96(self.racks[4])
     self.assertTrue(all(t.has_tip for t in self.lh.head96.values()))
     self.assertIn(("ATF", [714, 520, 2370, 0, 90]), self.w1("ATF"))
+    self.assertEqual(self.fake.x["C1"], 11871 + 2440)  # RoMa pushed before the MCA XY move
 
     await self.lh.aspirate96(self.dw, volume=100)
     self.assertEqual(self.fake.plunger, 50000 - 4000 - 21080 - 2000)

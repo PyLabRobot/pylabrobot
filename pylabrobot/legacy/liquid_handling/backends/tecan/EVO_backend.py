@@ -249,6 +249,41 @@ class EVOBackend(TecanLiquidHandler):
       68.7  # mm, is what was used to develop this but possibly too low
     )
 
+  def x_coordinator(self, **kwargs):
+    """The backend's X collision-avoidance coordinator (created on first use).
+
+    Keyword arguments are passed to ``EvoXCoordinator`` on first creation only. The default
+    planner covers the installed arms with the layout of ``x_layout``, measured on one EVO 200
+    with LiHa, MCA96 and RoMa; pass ``planner=x_layout.evo_planner(specs=..., separations=...)``
+    for other instruments.
+    Use ``await backend.x_coordinator().move_x("mca", 9100)``.
+    """
+    from .x_coordinator import EvoXCoordinator
+    from .x_layout import EVO_Z_TRAVEL, evo_planner, installed_layout
+
+    if getattr(self, "_x_coordinator", None) is None:
+      planner = kwargs.pop("planner", None)
+      if planner is None:
+        # Arms known to be absent are left out; before setup all are assumed present.
+        present = [
+          name
+          for name, connected in (
+            ("liha", self._liha_connected),
+            ("mca", self._mca_connected),
+            ("roma", self._roma_connected),
+          )
+          if connected is not False
+        ]
+        specs, separations = installed_layout(present)
+        planner = evo_planner(specs=specs, separations=separations)
+      kwargs.setdefault(
+        "z_travel", {k: v for k, v in EVO_Z_TRAVEL.items() if k in [a.name for a in planner.arms]}
+      )
+      self._x_coordinator = EvoXCoordinator(self, planner, **kwargs)
+    elif kwargs:
+      raise ValueError("x_coordinator already created; settings cannot be changed")
+    return self._x_coordinator
+
   @property
   def num_channels(self) -> int:
     """The number of pipette channels present on the robot."""
@@ -614,17 +649,10 @@ class EVOBackend(TecanLiquidHandler):
   # ============== MCA 96-channel head ==============
   #
   # Command sequences come from ``mca.py`` (reproducing EVOware captures). Every
-  # XY move is preceded by ``_clear_x_path("mca", x)``, and Z is at travel height
-  # before any XY move.
+  # XY move is preceded by ``x_coordinator().clear_path("mca", x)`` so LiHa and
+  # RoMa are pushed aside first, and Z is at travel height before any XY move.
   # The backend tracks the plunger; on any error its state becomes unknown and
   # the next liquid operation is refused until tips are picked up again.
-
-  async def _clear_x_path(self, arm: str, x: int) -> None:
-    """Called before every MCA move in X, with the target X in firmware units.
-
-    The arms share the X rail and nothing here checks that the path to ``x`` is clear of the
-    LiHa and RoMa: the caller must make sure it is.
-    """
 
   def _mca_correction(self, labware: Resource) -> Coordinate:
     return self.labware_correction(labware, "mca")
@@ -676,7 +704,7 @@ class EVOBackend(TecanLiquidHandler):
           await asyncio.sleep(cast(int, params[0]) / 1000)
           continue
         if command == "PAA" and params and params[0] is not None:
-          await self._clear_x_path("mca", int(params[0]))
+          await self.x_coordinator().clear_path("mca", int(params[0]))
         resp = await self._mca_send(command, params)
         if index in plan.checks:
           got = (resp or {}).get("data", [None])[0]
