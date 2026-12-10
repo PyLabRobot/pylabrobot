@@ -1,6 +1,7 @@
 """MantisDriver tests: the bytes sent, against replies recorded from a Mantis v4."""
 
 import asyncio
+import dataclasses
 import json
 import os
 import struct
@@ -24,6 +25,9 @@ from pylabrobot.formulatrix.mantis.driver.events import (
   SEQUENCE_STOPPED_EVENT,
   decode_sequence_stopped,
 )
+from pylabrobot.formulatrix.mantis.driver.features import arm as arm_module
+from pylabrobot.formulatrix.mantis.driver.features import plate_clamp as plate_clamp_module
+from pylabrobot.formulatrix.mantis.driver.features import rfid as rfid_module
 from pylabrobot.formulatrix.mantis.driver.features.led_bar import LedBar
 from pylabrobot.formulatrix.mantis.driver.features.pump import PressureController, Pump
 from pylabrobot.formulatrix.mantis.driver.features.rfid import (
@@ -126,6 +130,8 @@ RECORDED_REPLIES: Dict[Tuple[int, int, str], str] = {
   (12, 16, "0000"): "",
   (12, 17, "0000000056000100"): "0100",
   **{(12, 13, "00001400" + color * 20): "0100" for color in ("1f00", "e007", "0000")},
+  # The drop sensor enabled at startup.
+  (12, 53, "01000000"): "",
   # The sequencer aborted, and each motor stopped at its default deceleration.
   (0, 64, ""): "0000",
   (0, 24, "0000814e1be8b40a8a40"): "0000",
@@ -267,6 +273,7 @@ class FakeLink:
     self.reader = reader or FakeReader()
     self.written: List[bytes] = []
     self.incoming = bytearray()
+    self.replied = asyncio.Event()
     self.io = mock.create_autospec(FTDI, instance=True)
     self.io.device_id = "test"
     self.io.write.side_effect = self.write
@@ -285,9 +292,18 @@ class FakeLink:
       )
       for event in self.events.get((board, command, payload), []):
         self.incoming.extend(event)
+      self.replied.set()
     return len(data)
 
   async def read(self, num_bytes: int = 1) -> bytes:
+    if not self.incoming:
+      # Hand a reply over once written, not at the driver's next 10 ms poll.
+      self.replied.clear()
+      timer = asyncio.get_running_loop().call_later(0.01, self.replied.set)
+      try:
+        await self.replied.wait()  # awaited directly: a set ends it in one loop step
+      finally:
+        timer.cancel()
     data = bytes(self.incoming[:num_bytes])
     del self.incoming[:num_bytes]
     return data
@@ -309,6 +325,29 @@ class DriverTestCase(unittest.IsolatedAsyncioTestCase):
     patcher = mock.patch.object(Pump, "_sleep", autospec=True)
     self.pump_sleep = patcher.start()
     self.addCleanup(patcher.stop)
+    # The clamp's state is polled every 10 ms, not 100 ms.
+    poll_interval = mock.patch.object(plate_clamp_module, "CLAMP_STATE_POLL_INTERVAL", 0.01)
+    poll_interval.start()
+    self.addCleanup(poll_interval.stop)
+    # The RFID reader's setup commands are not waited after: their replies are cleared anyway.
+    setup_command_wait = mock.patch.object(rfid_module, "RFID_SETUP_COMMAND_WAIT", 0)
+    setup_command_wait.start()
+    self.addCleanup(setup_command_wait.stop)
+    # The arms' homing delay and the pauses between their position declarations are not waited.
+    declare_pass_interval = mock.patch.object(arm_module, "DECLARE_PASS_INTERVAL", 0)
+    declare_pass_interval.start()
+    self.addCleanup(declare_pass_interval.stop)
+    get_v3_arm_configuration = arm_module.Arm._get_v3_arm_configuration
+
+    def without_homing_delay(arm):
+      configuration = get_v3_arm_configuration(arm)
+      return dataclasses.replace(configuration, motor_xy_homing_delay=0.0)
+
+    homing_delay = mock.patch.object(
+      arm_module.Arm, "_get_v3_arm_configuration", autospec=True, side_effect=without_homing_delay
+    )
+    homing_delay.start()
+    self.addCleanup(homing_delay.stop)
 
   def make_driver(self, *, link: FakeLink, **kwargs) -> MantisDriver:
     driver = MantisDriver(io=link.io, rfid_io=link.reader.io, **kwargs)
@@ -552,6 +591,8 @@ class ReadTests(DriverTestCase):
 
   async def test_failed_read_fails_the_command_in_flight_and_the_one_waiting(self):
     self.link.io.read.side_effect = OSError("device unplugged")
+    self.link.replied.set()  # end the read already waiting, so the next one fails
+    await asyncio.sleep(0)
     in_flight, waiting = await asyncio.gather(
       self.driver.request_name(), self.driver.request_name(), return_exceptions=True
     )

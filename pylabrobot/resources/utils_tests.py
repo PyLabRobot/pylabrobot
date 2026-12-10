@@ -89,6 +89,20 @@ def test_deep():
   assert query(root, Resource) == [child1, grandchild]
 
 
+def test_query_finds_matches_below_a_resource_that_does_not_match():
+  root = Resource(name="root", size_x=10, size_y=10, size_z=10)
+  carrier = Resource(name="carrier", size_x=8, size_y=8, size_z=5)
+  well1 = Well(name="well1", size_x=3, size_y=3, size_z=3)
+  well2 = Well(name="well2", size_x=3, size_y=3, size_z=3)
+  root.assign_child_resource(carrier, location=Coordinate(1, 1, 0))
+  carrier.assign_child_resource(well1, location=Coordinate(0, 0, 0))
+  carrier.assign_child_resource(well2, location=Coordinate(4, 0, 0))
+
+  assert query(root, Well) == [well1, well2]
+  assert query(root, name=r"well\d") == [well1, well2]
+  assert query(root, Resource, x=4) == [well2]
+
+
 def test_item_spacing_none_for_single_item_dimension():
   """item_dx/item_dy=None declares a dimension that holds a single item: the item
   is placed at (dx, dy, dz) with no spacing, and passing None where the dimension

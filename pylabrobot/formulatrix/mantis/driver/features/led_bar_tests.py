@@ -282,6 +282,7 @@ class SetupAndStopTests(LedBarTestCase):
     driver.default_read_timeout = 0.25  # only the turn-off write is never answered
     with self.assertLogs("pylabrobot.formulatrix.mantis.driver.master", level="WARNING"):
       await driver.stop()
+    self.link.answers[color_write(colors=[OFF] * 20)] = [bytes.fromhex(SHOWN)]
     driver.default_read_timeout = self.default_read_timeout  # every write below is answered
     self.sent_before = len(self.link.written)
     await driver.setup(skip_arm=True)
@@ -458,9 +459,12 @@ class ActionTests(LedBarTestCase):
   async def test_the_fill_follows_the_played_wells_across_the_id_wrap(self):
     with mock.patch.object(led_bar, "FILL_INTERVAL", 0.01):
       follow = asyncio.create_task(self.bar._follow_fill(well_ends=[32766, 2], total=2))
-      for progress in (32765, 32767, 3):
+      for progress, shown in ((32765, 0), (32767, 1), (3, 2)):
         self.driver._sequence_progress = progress
-        await asyncio.sleep(0.1)
+        for _ in range(500):  # until the fill is shown, however slow the runner
+          await asyncio.sleep(0.01)
+          if len(self.states()) >= shown:
+            break
       follow.cancel()
       await asyncio.gather(follow, return_exceptions=True)
     self.assertEqual(self.states(), [[GREEN] * 10 + [OFF] * 10, GREEN])
