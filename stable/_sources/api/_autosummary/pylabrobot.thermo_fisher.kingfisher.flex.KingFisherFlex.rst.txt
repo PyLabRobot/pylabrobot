@@ -21,6 +21,9 @@ pylabrobot.thermo\_fisher.kingfisher.flex.KingFisherFlex
       ~KingFisherFlex.processing_holder
       ~KingFisherFlex.processing_slot
       ~KingFisherFlex.transcript
+      ~KingFisherFlex.name
+      ~KingFisherFlex.carousel
+      ~KingFisherFlex.operation_timeout
       ~KingFisherFlex.state
    
    
