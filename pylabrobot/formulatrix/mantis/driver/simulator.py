@@ -7,7 +7,6 @@ from typing import Dict, List, Literal, Optional, Set, Tuple
 
 from pylabrobot.io.ftdi import FTDI
 from pylabrobot.resources.formulatrix.mantis_chips import MantisChip
-from pylabrobot.resources.resource_holder import ResourceHolder
 
 from .arm_kinematics import compute_device_position, compute_device_rate
 from .configuration import (
@@ -28,6 +27,8 @@ from .features.arm import (
   Arm,
   MantisArmConfiguration,
 )
+from .features.carousel import MantisCarousel
+from .features.drop_sensor import DropSensor
 from .features.led_bar import LedBar
 from .features.plate_clamp import CLAMPING_DONE, UNCLAMPING_DONE, PlateClamp
 from .features.pump import PressureController, Pump
@@ -208,6 +209,19 @@ class MantisSimulationLedBar(LedBar):
     """Return at once: a simulated bar has nothing to show."""
 
 
+class MantisSimulationDropSensor(DropSensor):
+  """A drop sensor with no device behind it: enabling sends nothing, and each read of the count
+  finds one drop more, so a simulated drop-detection prime sees a drop every cycle."""
+
+  async def _unchecked_fw_enable_drop_detection(self) -> None:
+    """Send nothing."""
+
+  def _get_drop_count(self) -> int:
+    """One drop more than at the last read."""
+    self._drop_count += 1
+    return self._drop_count
+
+
 class MantisSimulationArm(Arm):
   """An arm with no device behind it: each command sets where its motors are, at once.
 
@@ -232,19 +246,24 @@ class MantisSimulationArm(Arm):
     self._absolute_positions: Dict[int, float] = self._get_idle_targets()
     self._statuses: Dict[int, int] = {0: 0, 1: 0, Z_MOTOR: 0}
     self._homed: Set[int] = set()
-    # The device's chip spots by slot, set by its setup; a pick-up or placement checks them.
-    self._chip_spots: Optional[Dict[int, ResourceHolder]] = None
+    # Each motor's following-error check (enabled, maximum) once set; power-on's until then.
+    self._following_errors: Dict[int, Tuple[bool, float]] = {}
 
   def _check_calibrated(self) -> None:
     """Pass: a simulated arm needs only its offsets, which it always has."""
 
   async def _check_chip_slot_tag(
-    self, *, slot: int, action: Literal["pick_up_chip", "place_chip"]
+    self,
+    *,
+    slot: int,
+    action: Literal["pick_up_chip", "place_chip"],
+    carousel: Optional[MantisCarousel] = None,
   ) -> None:
     """Check a chip slot against the device's chip spots instead of its tag: a pick-up needs a
     ``MantisChip`` there, a placement none. The chip on the head counts as out of its spot.
 
-    Without chip spots (a driver used without its device), nothing is checked.
+    Without chip spots (a driver used without its device), nothing is checked. An LC3 is not
+    simulated, so ``carousel`` is always None.
     """
     if self._chip_spots is None:
       logger.info(
@@ -256,7 +275,7 @@ class MantisSimulationArm(Arm):
       return
     chip_spot = self._chip_spots.get(slot)
     chip = chip_spot.resource if chip_spot is not None else None
-    held = isinstance(chip, MantisChip) and self._attached_chip != slot
+    held = isinstance(chip, MantisChip) and self._current_chip != slot
     if action == "pick_up_chip" and not held:
       raise MantisMotionError(
         f"{self._driver.name}: chip slot {slot} holds no chip in the model; nothing moves"
@@ -327,7 +346,8 @@ class MantisSimulationArm(Arm):
   async def _unchecked_fw_set_following_error_configuration(
     self, *, motor: int, enabled: bool, maximum: float
   ) -> None:
-    """Set nothing: a simulated motor does not slip."""
+    """Hold the check as set; a simulated motor never slips."""
+    self._following_errors[motor] = (enabled, maximum)
 
   async def _unchecked_fw_set_encoder_position(self, *, motor: int, position: float) -> None:
     """Set nothing: the controller's position is the one simulated."""
@@ -364,9 +384,10 @@ class MantisSimulationDriver(MantisDriver):
 
   Nothing reaches a wire. The configuration comes from ``declared_configuration_json``, and the
   reads answer from it; a board it leaves ``None`` does not answer. The plate clamp's state changes
-  at once, every RFID slot reads empty, and the LED bar takes every command and holds nothing. The
-  motors read idle at 0, as after power-on, and every awaited event comes at once. The device name and the motor reads the configuration
-  does not hold are not simulated.
+  at once, every RFID slot reads empty, the LED bar takes every command and holds nothing, and the
+  drop sensor sees a drop at every read. The motors read idle at 0, as after power-on, and every
+  awaited event comes at once. The device name and the motor reads the configuration does not hold
+  are not simulated.
 
   The sequencer holds ``SEQUENCER_QUEUE_SIZE`` items, stopped and empty after setup; started, it
   plays each item at once. Stop and abort keep what is queued, as on a v4; only a clear drops it.
@@ -476,9 +497,20 @@ class MantisSimulationDriver(MantisDriver):
     return 0.0
 
   async def request_following_error_configuration(self, *, motor: int) -> Tuple[bool, float]:
-    """Raise: the following-error check is not part of the configuration."""
+    """The simulated arm's following-error check for the motor, as last set or at power-on.
+
+    Raises:
+      NotImplementedError: without a simulated arm.
+    """
     self._check_index(name="motor", value=motor, allowed=MOTORS)
-    raise NotImplementedError(f"{self.name}: the following-error check is not simulated")
+    if not isinstance(self.arm, MantisSimulationArm):
+      raise NotImplementedError(f"{self.name}: the following-error check is not simulated")
+    if motor in self.arm._following_errors:
+      return self.arm._following_errors[motor]
+    # As captured at power-on: at most 4.0, but 100.0 for a v4's Z.
+    if motor == Z_MOTOR and self.arm._get_generation() == "v4":
+      return True, 100.0
+    return True, 4.0
 
   async def request_encoder_position(self, *, motor: int) -> float:
     """Where the simulated arm's motor is: where its controller holds it; 0 without one, as after
@@ -611,6 +643,10 @@ class MantisSimulationDriver(MantisDriver):
         number_of_leds=self.led_bar.number_of_leds,
         show_actions=self.led_bar.show_actions,
       )
+    if self.drop_sensor is not None and not isinstance(
+      self.drop_sensor, MantisSimulationDropSensor
+    ):
+      self.drop_sensor = MantisSimulationDropSensor(driver=self)
     if self.arm is not None and not isinstance(self.arm, MantisSimulationArm):
       self.arm = MantisSimulationArm(driver=self, configuration=self.arm.configuration)
     if self.rfid is None:
@@ -628,6 +664,14 @@ class MantisSimulationDriver(MantisDriver):
       self.rfid = MantisSimulationRfid(
         driver=self, slot_to_antenna=slot_to_antenna, multiplexer_delay_raw=multiplexer_delay_raw
       )
+
+  async def _discover_carousel(
+    self, *, name: Literal["left_carousel", "right_carousel"]
+  ) -> Optional[MantisCarousel]:
+    """None: an LC3 is not simulated, so a declared carousel is logged and left out."""
+    if name in self._unit_blocks:
+      logger.info("[%s] simulated: the %s block is not simulated", self.name, name)
+    return None
 
   async def _open(self) -> None:
     """Open nothing: there is no link. The sequencer is stopped and empty."""

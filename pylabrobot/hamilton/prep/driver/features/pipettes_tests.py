@@ -688,6 +688,34 @@ def test_a_tip_holding_liquid_is_dropped_with_a_warning():
   _run(_t())
 
 
+def test_a_sorted_tip_returns_to_the_spot_it_was_last_picked_up_from():
+  """Moved to another spot, a tip keeps the name of the spot that made it; picked up again by
+  another channel, what the first channel remembers of it is out of date."""
+
+  async def _t():
+    set_tip_tracking(True)
+    try:
+      deck = PrepDeck()
+      tip_rack = deck[3] = hamilton_96_tiprack_50uL_NTR(name="ntr", with_tips=True)
+      p = PrepSimulationDriver(deck=deck)
+      await p.setup()
+      assert p.pipettes is not None
+      source, destination = tip_rack.get_item("A1"), tip_rack.get_item("A2")
+      destination.unassign_tip()
+      tip = source.tip
+      assert tip is not None
+      await p.pipettes.pick_up_tips([source], use_channels=[0])
+      await p.pipettes.drop_tips([destination], use_channels=[0])
+      await p.pipettes.pick_up_tips([destination], use_channels=[1])
+      await p.pipettes.return_tips()
+      assert tip.parent is destination and source.tip is None
+      await p.stop()
+    finally:
+      set_tip_tracking(False)
+
+  _run(_t())
+
+
 def test_aspirate_refuses_a_clot_check_until_it_is_verified():
   """0.0 sends the capacitive block as before; any other height is refused before sending."""
 

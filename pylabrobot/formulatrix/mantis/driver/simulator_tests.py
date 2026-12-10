@@ -19,6 +19,7 @@ from pylabrobot.formulatrix.mantis.driver.errors import (
   MantisMotionError,
   MantisTimeoutError,
 )
+from pylabrobot.formulatrix.mantis.driver.features import arm as arm_module
 from pylabrobot.formulatrix.mantis.driver.features.arm import SHUTDOWN_Z
 from pylabrobot.formulatrix.mantis.driver.features.plate_clamp import PlateClamp
 from pylabrobot.formulatrix.mantis.driver.master import SEQUENCER_QUEUE_SIZE
@@ -40,6 +41,7 @@ from pylabrobot.formulatrix.mantis.driver.stage_transform import (
 )
 from pylabrobot.resources import Coordinate
 from pylabrobot.resources.corning import cor_96_wellplate_360uL_Fb
+from pylabrobot.resources.formulatrix.mantis_chips import mantis_chip_low_volume_hi_fi
 
 
 async def request_head_position(*, arm) -> Tuple[float, float, float]:
@@ -51,6 +53,13 @@ async def request_head_position(*, arm) -> Tuple[float, float, float]:
 
 # The synthetic stage's reference height, mm.
 REFERENCE_HEIGHT = SYNTHETIC_STAGE_BLOCK["reference_height"]
+
+
+def setUpModule():
+  # The pauses between the arms' position declarations are not waited.
+  declare_pass_interval = mock.patch.object(arm_module, "DECLARE_PASS_INTERVAL", 0)
+  declare_pass_interval.start()
+  unittest.addModuleCleanup(declare_pass_interval.stop)
 
 
 class SimulationTests(unittest.IsolatedAsyncioTestCase):
@@ -115,6 +124,7 @@ class SimulationTests(unittest.IsolatedAsyncioTestCase):
       self.addAsyncCleanup(mantis.stop)
     self.assertEqual(mantis.driver.configuration.generation, "v3")
     self.assertIsNone(mantis.led_bar)
+    self.assertIsNone(mantis.drop_sensor)
     with self.assertRaises(MantisTimeoutError):
       await mantis.driver.request_firmware_version(board=11)
 
@@ -507,18 +517,23 @@ class SimulatedRouteTests(unittest.IsolatedAsyncioTestCase):
     # As captured, both end at (15, 30) at the safe height, the chip still on the head.
     arm, pump = self.arm, self.mantis.pump
     assert pump is not None
-    arm._attached_chip, arm._attached_chip_type = 1, "low_volume_hi_fi"
+    arm._current_chip, arm._attached_chip = 1, mantis_chip_low_volume_hi_fi(name="chip")
 
     def remove_chip() -> None:  # stop refuses a chip on the head
-      arm._attached_chip = None
+      arm._current_chip, arm._attached_chip = None, None
 
     self.addCleanup(remove_chip)
     for operation in (pump.prime_chip, pump.recover_reagent):
       with self.subTest(operation=operation.__name__):
-        await operation(volume=6.0)
+        await operation(chip_number=1, volume=6.0)
         await self.assert_head_at(x=15.0, y=30.0, z=1.57)
         self.assertFalse(await pump.request_pump_on())
-        self.assertEqual(arm.attached_chip, 1)
+        self.assertEqual(arm.current_chip, 1)
+    # Without a volume, the simulated drop sensor sees a drop every cycle: the prime ends after
+    # its drops in a row.
+    await pump.prime_chip(chip_number=1)
+    await self.assert_head_at(x=15.0, y=30.0, z=1.57)
+    self.assertTrue(pump.is_primed)
 
 
 class SimulatedWellplateTests(unittest.IsolatedAsyncioTestCase):

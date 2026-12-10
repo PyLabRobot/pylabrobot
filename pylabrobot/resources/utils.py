@@ -334,17 +334,14 @@ def query(
   """
   matched: List[U] = []
   for resource in root.children:
-    if type_ is not None and not isinstance(resource, type_):
-      continue
-    if name is not None and not re.match(name, resource.name):
-      continue
-    if x is not None and (resource.location is None or resource.location.x != x):
-      continue
-    if y is not None and (resource.location is None or resource.location.y != y):
-      continue
-    if z is not None and (resource.location is None or resource.location.z != z):
-      continue
-    matched.append(resource)
+    if (
+      (type_ is None or isinstance(resource, type_))
+      and (name is None or re.match(name, resource.name))
+      and (x is None or (resource.location is not None and resource.location.x == x))
+      and (y is None or (resource.location is not None and resource.location.y == y))
+      and (z is None or (resource.location is not None and resource.location.z == z))
+    ):
+      matched.append(resource)
 
     matched.extend(
       query(
