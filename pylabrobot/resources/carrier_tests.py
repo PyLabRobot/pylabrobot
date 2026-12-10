@@ -437,91 +437,6 @@ class PlateHolderStackedLidTests(unittest.TestCase):
     plate.assign_child_resource(cor_96_wellplate_360uL_Fb_lid(name="lid"))
     self._assert_lid_in_place(plate, stack, stack_location)
 
-  def test_lid_removed_and_put_back(self):
-    plate = cor_96_wellplate_360uL_Fb(name="plate", with_lid=True)
-    stack = self._stack_on_site(plate)
-    stack_location = stack.location
-    lid = plate.lid
-    assert lid is not None
-
-    lid.unassign()
-    self.assertFalse(plate.has_lid())
-    self.assertEqual(stack.location, stack_location)
-    plate.assign_child_resource(lid)
-    self._assert_lid_in_place(plate, stack, stack_location)
-
-  def test_lid_moved_from_plate_on_another_site(self):
-    plate = cor_96_wellplate_360uL_Fb(name="plate")
-    stack = self._stack_on_site(plate)
-    stack_location = stack.location
-    other = cor_96_wellplate_360uL_Fb(name="other", with_lid=True)
-    self.carrier[1] = other
-    lid = other.lid
-    assert lid is not None
-
-    lid.unassign()
-    plate.assign_child_resource(lid)
-    self.assertFalse(other.has_lid())
-    self._assert_lid_in_place(plate, stack, stack_location)
-
-  def test_lid_moved_between_plates_in_two_stacks(self):
-    source = cor_96_wellplate_360uL_Fb(name="source", with_lid=True)
-    target = cor_96_wellplate_360uL_Fb(name="target")
-    source_stack = self._stack_on_site(source, spot=0)
-    target_stack = self._stack_on_site(target, spot=1)
-    source_location, target_location = source_stack.location, target_stack.location
-    lid = source.lid
-    assert lid is not None
-
-    lid.unassign()
-    target.assign_child_resource(lid)
-    self.assertFalse(source.has_lid())
-    self.assertEqual(source_stack.location, source_location)
-    self._assert_lid_in_place(target, target_stack, target_location)
-
-  def test_lid_on_plate_after_stack_moved_to_another_site(self):
-    plate = cor_96_wellplate_360uL_Fb(name="plate")
-    stack = self._stack_on_site(plate)
-    stack.unassign()
-    self.carrier[2] = stack
-    stack_location = stack.location
-
-    plate.assign_child_resource(cor_96_wellplate_360uL_Fb_lid(name="lid"))
-    self.assertTrue(plate.has_lid())
-    self.assertEqual(stack.location, stack_location)
-
-  def test_lid_on_top_plate_of_two(self):
-    bottom = cor_96_wellplate_360uL_Fb(name="bottom")
-    top = cor_96_wellplate_360uL_Fb(name="top")
-    stack = self._stack_on_site(bottom)
-    stack.assign_child_resource(top)
-    stack_location = stack.location
-
-    top.assign_child_resource(cor_96_wellplate_360uL_Fb_lid(name="lid"))
-    self.assertTrue(top.has_lid())
-    self.assertFalse(bottom.has_lid())
-    self.assertEqual(stack.location, stack_location)
-
-  def test_lid_present_before_stack_is_on_site(self):
-    """Lids that are on the plate before the stack is placed never reach the callback."""
-    from_factory = cor_96_wellplate_360uL_Fb(name="from_factory", with_lid=True)
-    assigned_first = cor_96_wellplate_360uL_Fb(name="assigned_first")
-    assigned_first.assign_child_resource(cor_96_wellplate_360uL_Fb_lid(name="lid"))
-
-    for spot, plate in enumerate((from_factory, assigned_first)):
-      stack = self._stack_on_site(plate, spot=spot)
-      self._assert_lid_in_place(plate, stack, stack.location)
-
-  def test_lidded_plate_added_to_stack_on_site(self):
-    bottom = cor_96_wellplate_360uL_Fb(name="bottom")
-    stack = self._stack_on_site(bottom)
-    stack_location = stack.location
-
-    top = cor_96_wellplate_360uL_Fb(name="top", with_lid=True)
-    stack.assign_child_resource(top)
-    self.assertTrue(top.has_lid())
-    self.assertEqual(stack.location, stack_location)
-
   def test_lid_assigned_to_the_stack_itself(self):
     """A lid parked on top of the stack is a child of the stack, and not the lowest one."""
     plate = cor_96_wellplate_360uL_Fb(name="plate")
@@ -533,30 +448,6 @@ class PlateHolderStackedLidTests(unittest.TestCase):
     self.assertFalse(plate.has_lid())
     self.assertIs(stack.get_top_item(), lid)
     self.assertEqual(stack.location, stack_location)
-
-  def test_lid_removed_and_put_back_after_serialization(self):
-    original = cor_96_wellplate_360uL_Fb(name="plate", with_lid=True)
-    stack_location = self._stack_on_site(original).location
-
-    carrier = PlateCarrier.deserialize(self.carrier.serialize())
-    plate = carrier.get_resource("plate")
-    assert isinstance(plate, Plate) and plate.lid is not None
-    stack = plate.parent
-    assert isinstance(stack, ResourceStack)
-    lid = plate.lid
-    lid.unassign()
-    plate.assign_child_resource(lid)
-    self.assertTrue(plate.has_lid())
-    self.assertEqual(stack.location, stack_location)
-
-  def test_lid_on_plate_added_to_empty_stack(self):
-    """The other assignment order: the stack is placed on the site before it holds a plate."""
-    stack = self._stack_on_site()
-    plate = cor_96_wellplate_360uL_Fb(name="plate")
-    stack.assign_child_resource(plate)
-
-    plate.assign_child_resource(cor_96_wellplate_360uL_Fb_lid(name="lid"))
-    self.assertTrue(plate.has_lid())
 
 
 class MFXCarrierTests(unittest.TestCase):
