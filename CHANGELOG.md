@@ -41,7 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- `EVOBackend` parks the RoMa and the MCA short of their firmware-reported X range instead of at fixed positions (RoMa X 9000, MCA X 6000) that are out of reach on a smaller deck such as the EVO 100. The margin and the other park axes are constructor arguments (`roma_park_x_margin`, `mca_park_x_margin`, ...).
+- `EVOBackend` parks the RoMa and the MCA short of their firmware-reported X range instead of at fixed positions (RoMa X 9000, MCA X 6000) that are out of reach on a smaller deck such as the EVO 100. The arms are ordered by their X range: the rightmost parks short of its range and each arm to its left parks next to it, at most the X travel it takes on the rail (`EVOBackend.ARM_X_WIDTH`: 130 mm, 230 mm for an MCA96, from the Freedom EVO Operating Manual, Tab. 3-5) plus `arm_park_clearance` left of it; parking raises if there is no room or the LiHa is not the leftmost arm. The margins and the other park axes are constructor arguments (`roma_park_x_margin`, `mca_park_x_margin`, ...).
 - `pylabrobot.io.USB.ctrl_transfer` writes data in host-to-device control transfers (`data_or_wLength` takes the bytes); recording such a transfer raised `TypeError: 'int' object is not iterable`.
 - Azenta XPeel (`pylabrobot.azenta.XPeel` and the legacy `XPeelBackend`): `request_status()` / `get_status()` read the three error codes from a ready line that carries its error description (`*ready:00,00,00 [No error]`), and `peel()` sends `adhere_time` as the peeler's code 1-4 (`*xpeel:41` for 2.5 s), which it accepts.
 - Imported `unittest.mock` in `pylabrobot/centrifuge/centrifuge_tests.py` (pre-existing bug that prevented the test class from running).

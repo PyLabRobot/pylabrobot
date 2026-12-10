@@ -183,6 +183,11 @@ class EVOBackend(TecanLiquidHandler):
   MCA = "W1"
   PNP = "W2"
 
+  # X travel in 1/10 mm that each arm takes from the others on the rail: Freedom EVO Operating
+  # Manual (doc 392886, V10.1), p. 3-6, Tab. 3-5, footnotes a) "each additional arm reduces the
+  # range by 130 mm" (LiHa, Air LiHa, RoMa, PnP) and b) "MCA96 reduces the range by 230 mm".
+  ARM_X_WIDTH = {LIHA: 1300, ROMA: 1300, PNP: 1300, MCA: 2300}
+
   def __init__(
     self,
     diti_count: int = 0,
@@ -195,6 +200,7 @@ class EVOBackend(TecanLiquidHandler):
     roma_park_r: int = 1800,
     mca_park_x_margin: int = 1500,
     mca_park_y: int = 1000,
+    arm_park_clearance: int = 150,
   ):
     """Create a new EVO interface.
 
@@ -209,6 +215,8 @@ class EVOBackend(TecanLiquidHandler):
       roma_park_r: RoMa park R (rotation) position in 1/10 mm.
       mca_park_x_margin: as `roma_park_x_margin`, for the MCA.
       mca_park_y: MCA park Y position in 1/10 mm.
+      arm_park_clearance: X clearance in 1/10 mm between parked neighbouring arms, beyond the
+        width of the left one (`ARM_X_WIDTH`).
     """
 
     super().__init__(
@@ -237,6 +245,7 @@ class EVOBackend(TecanLiquidHandler):
     self._roma_park_r = roma_park_r
     self._mca_park_x_margin = mca_park_x_margin
     self._mca_park_y = mca_park_y
+    self._arm_park_clearance = arm_park_clearance
 
   @property
   def num_channels(self) -> int:
@@ -296,12 +305,12 @@ class EVOBackend(TecanLiquidHandler):
     if self.roma_connected:  # position_initialization_x in reverse order from setup_arm
       self.roma = RoMa(self, EVOBackend.ROMA)
       await self.roma.position_initialization_x()
-      # move to home position (TBD) after initialization
-      await self._park_roma()
     if self.mca_connected:
       self.mca = Mca(self, EVO.MCA)
       # await self.mca.position_initialization_x() # function does not work for mca.
-      await self._park_mca()
+    # Right to left, so no arm moves towards a neighbour that is not parked yet.
+    for module in await self._arm_park_x():
+      await (self._park_roma() if module == EVOBackend.ROMA else self._park_mca())
 
     if self.liha_connected:
       self.liha = LiHa(self, EVOBackend.LIHA)
@@ -343,10 +352,45 @@ class EVOBackend(TecanLiquidHandler):
     await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
     await self.liha.position_absolute_all_axis(45, 1031, 90, [self._z_range] * self.num_channels)
 
+  async def _arm_park_x(self) -> Dict[str, int]:
+    """Park X of the RoMa and the MCA, keyed by module from right to left.
+
+    Arms are ordered on the rail by their firmware X range (RPX5), which ends where the arm to the
+    right stops them. The rightmost arm parks its `*_park_x_margin` short of its range, each arm to
+    its left at most its own width (`ARM_X_WIDTH`) plus `arm_park_clearance` left of it.
+    """
+    connected = [
+      module
+      for module, is_connected in (
+        (EVOBackend.LIHA, self._liha_connected),
+        (EVOBackend.MCA, self._mca_connected),
+        (EVOBackend.ROMA, self._roma_connected),
+      )
+      if is_connected
+    ]
+    ranges = {module: await EVOArm(self, module).report_x_param(5) for module in connected}
+    order = sorted(connected, key=lambda module: ranges[module])  # left to right
+    if EVOBackend.LIHA in order and order[0] != EVOBackend.LIHA:
+      raise NotImplementedError(
+        f"Parking needs the LiHa to be the leftmost arm; arms by X range, left to right: {order}."
+      )
+    margins = {EVOBackend.ROMA: self._roma_park_x_margin, EVOBackend.MCA: self._mca_park_x_margin}
+    park_x: Dict[str, int] = {}
+    right_x: Optional[int] = None
+    for module in reversed(order):
+      if module == EVOBackend.LIHA:
+        break
+      x = ranges[module] - margins[module]
+      if right_x is not None:
+        x = min(x, right_x - EVOBackend.ARM_X_WIDTH[module] - self._arm_park_clearance)
+      if x < 0:
+        raise RuntimeError(f"No room to park {module} left of the arm to its right (X {x}).")
+      park_x[module] = x
+      right_x = x
+    return park_x
+
   async def _park_roma(self):
-    # Park short of the firmware-reported X range: rail travel differs per deck size.
-    roma_x_range = await self.roma.report_x_param(5)
-    park_x = max(roma_x_range - self._roma_park_x_margin, 0)
+    park_x = (await self._arm_park_x())[EVOBackend.ROMA]
     await self.roma.set_vector_coordinate_position(
       1, park_x, self._roma_park_y, self._roma_park_z, self._roma_park_r, None, 1, 0
     )
@@ -355,6 +399,7 @@ class EVOBackend(TecanLiquidHandler):
   async def _park_mca(self):
     """Moves the MCA arm to a safe park position to prevent collision."""
     # TODO CHANGE TO USE CORRECT FUNCTIONS
+    park_x = (await self._arm_park_x())[EVOBackend.MCA]
 
     # Ensure MCA is initialized before moving
     await self.send_command(EVO.MCA, command="PIA")
@@ -364,9 +409,6 @@ class EVOBackend(TecanLiquidHandler):
     await self.send_command(EVO.MCA, command="PAA", params=[None, None, 2000])  # Raise Z-axis
     await asyncio.sleep(1)
 
-    # Park short of the firmware-reported X range: rail travel differs per deck size.
-    mca_x_range = await self.mca.report_x_param(5)
-    park_x = max(mca_x_range - self._mca_park_x_margin, 0)
     await self.send_command(EVO.MCA, command="PAA", params=[park_x, self._mca_park_y, None])
     await asyncio.sleep(1)
 
