@@ -484,6 +484,22 @@ class TestHead96Tips(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.sent, ["C0ERxs00639xd0yh4698za2310zh2450ze2450"])
     self.assertEqual([spot.tip for spot in rack.get_all_items()], tips)
 
+  async def test_sorted_tips_return_to_the_rack_they_were_last_picked_up_from(self):
+    """Moved to another rack, tips keep the names of the spots that made them."""
+    from pylabrobot.resources.hamilton import hamilton_96_tiprack_300uL_filter
+
+    other_rack = hamilton_96_tiprack_300uL_filter(name="tip_rack_02")
+    for spot in other_rack.get_all_items():
+      spot.unassign_tip()
+    self.tip_car[2] = other_rack
+    tips = [spot.tip for spot in self.tip_rack.get_all_items()]
+    await self.head.pick_up_tips(self.tip_rack)
+    await self.head.drop_tips(other_rack)
+    await self.head.pick_up_tips(other_rack)
+    await self.head.return_tips()
+    self.assertEqual([spot.tip for spot in other_rack.get_all_items()], tips)
+    self.assertTrue(all(spot.tip is None for spot in self.tip_rack.get_all_items()))
+
   async def test_discard_tips_drops_them_in_the_96_trash(self):
     await self.head.pick_up_tips(self.tip_rack)
     self.sent.clear()
@@ -978,6 +994,8 @@ async def _get_legacy_wire(command: str, **kwargs: Any) -> str:
   else:
     await backend.dispense_core_96(**kwargs)
   wire = {key: value for key, value in sent.call_args.kwargs.items() if len(key) == 2}
+  # legacy drops the mask's leading zeros, which the firmware refuses; compare the padded mask
+  wire["cw"] = wire["cw"].zfill(24)
   return assemble_command(sent.call_args.kwargs["module"], command, **wire)
 
 
@@ -1088,6 +1106,12 @@ class TestHead96AspirateDispenseWire(unittest.IsolatedAsyncioTestCase):
         driver = _WireOnly()
         await Head96(cast(Any, driver))._unchecked_fw_dispense(**ours)
         self.assertEqual(driver.sent, [await _get_legacy_wire("ED", **legacy)])
+
+  def test_channel_pattern_keeps_its_leading_zeros(self):
+    # 24 tips on rows A, C, E, G of the odd columns, column 12 empty: the device refused the
+    # 22-digit mask with er01/32
+    pattern = [column % 2 == 0 and row % 2 == 0 for column in range(12) for row in range(8)]
+    self.assertEqual(Head96._get_channel_pattern_hex(pattern), "005500550055005500550055")
 
 
 class TestHead96PistonModel(unittest.IsolatedAsyncioTestCase):
