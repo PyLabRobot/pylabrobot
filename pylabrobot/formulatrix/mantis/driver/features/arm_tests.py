@@ -6,6 +6,8 @@ offsets declared are the ones the recorded idle targets imply, so the moves are 
 """
 
 import asyncio
+import contextlib
+import dataclasses
 import json
 import math
 import os
@@ -38,12 +40,19 @@ from pylabrobot.formulatrix.mantis.driver.features.arm import (
   Arm,
   MantisArmConfiguration,
 )
+from pylabrobot.formulatrix.mantis.driver.features.carousel import MantisCarousel
+from pylabrobot.formulatrix.mantis.driver.features.carousel_tests import (
+  CAROUSEL_PICK_UP_PATH,
+  RFID_CONFIGURATION,
+)
 from pylabrobot.formulatrix.mantis.driver.features.led_bar_tests import (
   BLUE,
   CYAN,
   GREEN,
   OFF,
+  RECORDED_COLOR_WRITES,
   RED,
+  SHOWN,
   START_IDLE_ANIMATION,
   STOP_ANIMATION,
   VIOLET,
@@ -52,7 +61,11 @@ from pylabrobot.formulatrix.mantis.driver.features.led_bar_tests import (
   led_bar_frames,
   make_led_bar_answers,
 )
-from pylabrobot.formulatrix.mantis.driver.features.rfid_tests import LOW_VOLUME_HI_FI_TAG_REPLY
+from pylabrobot.formulatrix.mantis.driver.features.rfid import describe_tag
+from pylabrobot.formulatrix.mantis.driver.features.rfid_tests import (
+  LOW_VOLUME_HI_FI_TAG_REPLY,
+  compute_tag,
+)
 from pylabrobot.formulatrix.mantis.driver.framing import build_frame, parse_frame
 from pylabrobot.formulatrix.mantis.driver.master_tests import (
   RECORDED_MOTOR_ERROR_EVENTS,
@@ -470,21 +483,32 @@ class SetupDisplayTests(ArmTestCase):
     driver = self.make_driver(
       link=link, declared_configuration_json=self.declare(arm_block=SYNTHETIC_ARM_BLOCK)
     )
-    with self.assertRaisesRegex(MantisMotionError, "moved to idle only from x"):
-      await driver.setup()
+    with wait_briefly_for_unpower(driver=driver):
+      with self.assertRaisesRegex(MantisMotionError, "moved to idle only from x"):
+        await driver.setup()
     self.assertEqual(bar_states(written=link.written), [BLUE, RED, OFF])
 
   async def test_a_led_bar_fault_does_not_stop_the_bring_up(self):
     link = self.startup_link(answers=make_answers())
-    del link.answers[color_write(colors=[BLUE] * 20)]
-    with self.assertLogs(
-      "pylabrobot.formulatrix.mantis.driver.features.led_bar", level="WARNING"
-    ) as logs:
-      driver = await self.set_up_driver(
-        link=link,
-        skip_arm=False,
-        declared_configuration_json=self.declare(arm_block=SYNTHETIC_ARM_BLOCK),
-      )
+    blue = color_write(colors=[BLUE] * 20)
+    del link.answers[blue]
+    driver = self.make_driver(
+      link=link, declared_configuration_json=self.declare(arm_block=SYNTHETIC_ARM_BLOCK)
+    )
+    send_command = driver._send_command
+
+    async def send(**kwargs):
+      # Only the blue colour write, never answered, waits briefly: an answered command cannot time out.
+      if (kwargs["board"], kwargs["command"], kwargs.get("payload", b"")) == blue:
+        kwargs["timeout"] = 0.25
+      return await send_command(**kwargs)
+
+    with mock.patch.object(driver, "_send_command", side_effect=send):
+      with self.assertLogs(
+        "pylabrobot.formulatrix.mantis.driver.features.led_bar", level="WARNING"
+      ) as logs:
+        await driver.setup(skip_arm=False)
+    self.addAsyncCleanup(driver.stop, accept_chip_left_on_head=True)
     self.assertTrue(any("did not show 'setup'" in line for line in logs.output))
     assert driver.arm is not None
     self.assertTrue(driver.arm.is_initialized)
@@ -2066,6 +2090,7 @@ class V3Link(FakeLink):
       return await super().write(data)
     self.written.append(data)
     self.incoming.extend(build_frame(packet_number=packet_number, board=board, command=0xFFFF))
+    self.replied.set()
     return len(data)
 
 
@@ -2452,6 +2477,134 @@ class V3ArmTests(DriverTestCase):
     self.assertEqual(len(queued), route_length)
     self.assertIsNone(driver.arm.current_chip)
 
+  def set_up_carousel(self, *, driver, name: str = "left_carousel"):
+    """Declare a carousel and fit a stand-in for it, the arm's calls to it noted in order: its
+    home, its tag reads (the Mantis reader's captured low-volume Hi-Fi tag) and its hold."""
+    calls: List[object] = []
+    carousel = mock.Mock(spec=MantisCarousel)
+    path = [MantisArmCoordinate(x=x, y=y, z=z) for x, y, z in CAROUSEL_PICK_UP_PATH]
+    carousel.configuration = dataclasses.replace(RFID_CONFIGURATION, pick_up_path=path)
+    carousel.home = mock.AsyncMock(side_effect=lambda: calls.append("home"))
+    carousel.tag = describe_tag(tag=compute_tag(reply=LOW_VOLUME_HI_FI_TAG_REPLY))
+
+    async def request_tag(*, slot: int):
+      calls.append(("tag", slot))
+      return carousel.tag
+
+    @contextlib.asynccontextmanager
+    async def hold_at_slot(*, slot: int):
+      calls.append(("hold", slot))
+      yield
+      calls.append("released")
+
+    carousel.request_tag = mock.AsyncMock(side_effect=request_tag)
+    carousel._hold_at_slot = hold_at_slot
+    block = {**dataclasses.asdict(RFID_CONFIGURATION), "pick_up_path": CAROUSEL_PICK_UP_PATH}
+    driver._unit_blocks[name] = block
+    if name == "left_carousel":
+      driver.left_carousel = carousel
+    else:
+      driver.right_carousel = carousel
+    driver._wait_for_queue_item.side_effect = lambda **_: calls.append("played")
+    return carousel, calls
+
+  async def test_a_v3_picks_up_and_places_a_carousel_chip(self):
+    """The carousel homed, the slot's tag read, then the slot held at the head while the measured
+    path plays, in to its attach line and out; placed back along it reversed."""
+    driver, queued = await self.set_up_chip_slots()
+    carousel, calls = self.set_up_carousel(driver=driver)
+    route_length = 2 * (2 + len(arm_module.CHIP_CHANGER_ROUTE)) + len(CAROUSEL_PICK_UP_PATH)
+    first_path_line = 2 + len(arm_module.CHIP_CHANGER_ROUTE)
+    await driver.arm.pick_up_chip(chip_number=7)  # the left carousel's slot 1
+    played = len(driver._wait_for_queue_item.await_args_list)
+    self.assertEqual(calls, ["home", ("tag", 1), ("hold", 1), *["played"] * played, "released"])
+    self.assertEqual(len(queued), route_length)
+    around = driver.arm._get_route_moves(route=arm_module.CHIP_CHANGER_ROUTE)
+    self.assertEqual(queued[2:first_path_line], around)  # at -1.57 mm, as a v3 ran it
+    self.assertEqual(queued[-2 - len(around) : -2], around)
+    waited = [call.kwargs["item"] for call in driver._wait_for_queue_item.await_args_list]
+    self.assertEqual(waited[0] - 1, first_path_line + 6)
+    self.assertEqual(driver.arm.current_chip, 7)
+    assert driver.arm.attached_chip is not None
+    self.assertEqual(driver.arm.attached_chip.chip_type, "low_volume_hi_fi")
+    self.assertEqual(self.tag_reads(), 0)
+    calls.clear()
+    await driver.arm.pick_up_chip(chip_number=driver.arm.attached_chip)  # the chip on the head
+    self.assertEqual(calls, [])
+    carousel.tag = None  # the chip is on the head
+    queued.clear()
+    driver._wait_for_queue_item.reset_mock()
+    await driver.arm.place_chip(chip_number=7)
+    played = len(driver._wait_for_queue_item.await_args_list)
+    self.assertEqual(calls, ["home", ("tag", 1), ("hold", 1), *["played"] * played, "released"])
+    self.assertEqual(len(queued), route_length)
+    waited = [call.kwargs["item"] for call in driver._wait_for_queue_item.await_args_list]
+    self.assertEqual(waited[0] - 1, first_path_line + len(CAROUSEL_PICK_UP_PATH) - 1 - 6)
+    self.assertIsNone(driver.arm.current_chip)
+
+  async def test_a_v3_places_a_carousel_chip_from_where_its_prime_left_the_head(self):
+    """From (15, 30) the head first moves to idle by the captured placement's first two moves;
+    only then does the carousel turn. From anywhere else nothing moves or turns."""
+    driver, queued = await self.set_up_chip_slots(parked=False)
+    carousel, calls = self.set_up_carousel(driver=driver)
+    carousel.tag = None  # the chip is on the head
+    driver.arm._current_chip = 7
+    with self.assertRaisesRegex(NotImplementedError, "a chip only from idle"):
+      await driver.arm.place_chip(chip_number=7)
+    self.assertEqual((queued, calls), ([], []))
+    driver.arm._request_is_at = mock.AsyncMock(return_value=True)
+    await driver.arm.place_chip(chip_number=7)
+    self.assertEqual(calls[:4], ["played", "home", ("tag", 1), ("hold", 1)])
+    for targets, move in zip(
+      queued, parse_captured_moves(captured=CAPTURED_V3_CHIP_SLOT_PLACE)[:2]
+    ):
+      for motor in range(3):
+        self.assertEqual(targets[motor][1] != 0, motor in move)
+        if motor in move:
+          self.assertAlmostEqual(targets[motor][0], move[motor], places=9)
+    self.assertIsNone(driver.arm.current_chip)
+
+  async def test_a_carousel_slot_whose_tag_rules_the_move_out_is_not_entered(self):
+    """An empty slot is not picked up from; a slot read with a chip, or not read whole, is not
+    placed into."""
+    driver, queued = await self.set_up_chip_slots()
+    carousel, calls = self.set_up_carousel(driver=driver)
+    tag = carousel.tag
+    carousel.tag = None
+    with self.assertRaisesRegex(MantisMotionError, "left carousel slot 1 holds no chip"):
+      await driver.arm.pick_up_chip(chip_number=7)
+    driver.arm._current_chip = 7
+    carousel.tag = tag
+    with self.assertRaisesRegex(MantisMotionError, "already holds a low_volume_hi_fi chip"):
+      await driver.arm.place_chip(chip_number=7)
+    carousel.request_tag.side_effect = MantisTimeoutError("the RFID reader did not answer in time")
+    with self.assertRaises(MantisTimeoutError):
+      await driver.arm.place_chip(chip_number=7)
+    self.assertEqual(queued, [])
+    self.assertNotIn(("hold", 1), calls)
+
+  async def test_chip_numbers_follow_the_declared_carousels(self):
+    """The right carousel's slots follow the declared left one's, which did not answer: its
+    numbers refuse, nothing sent, and are never the right carousel's."""
+    driver, queued = await self.set_up_chip_slots()
+    right, calls = self.set_up_carousel(driver=driver, name="right_carousel")
+    driver._unit_blocks["left_carousel"] = dataclasses.asdict(RFID_CONFIGURATION)
+    with self.assertRaisesRegex(MantisConfigurationError, "declared left_carousel's slot 1"):
+      await driver.arm.pick_up_chip(chip_number=7)
+    self.assertEqual((queued, calls), ([], []))
+    capacity = RFID_CONFIGURATION.capacity
+    self.assertEqual(driver.arm._get_carousel_slot(chip_number=7 + capacity), (right, 1))
+    self.assertIsNone(driver.arm._get_carousel_slot(chip_number=7 + 2 * capacity))
+
+  async def test_a_v4_refuses_a_carousel_chip(self):
+    """No v4 has run a carousel pick-up: nothing is sent, not even the tag read."""
+    driver, queued = await self.set_up_chip_slots()
+    _, calls = self.set_up_carousel(driver=driver)
+    with mock.patch.object(driver.arm, "_get_generation", return_value="v4"):
+      with self.assertRaisesRegex(NotImplementedError, "a v4 has not picked up"):
+        await driver.arm.pick_up_chip(chip_number=7)
+    self.assertEqual((queued, calls), ([], []))
+
 
 # A v3 unit's path through its chip slot 3, in the arm frame, as its chip changer routes give it.
 V3_CHIP_SLOT_PATH: List[List[Optional[float]]] = [
@@ -2718,6 +2871,8 @@ class ChipSlotTests(ArmTestCase):
   async def set_up_chip_slots(self, *, link: RouteLink):
     driver = await self.set_up_arm(link=link, approach_paths={"chip_slot_1": CHIP_SLOT_1_PATH})
     link.reader.tags = {0: LOW_VOLUME_HI_FI_TAG_REPLY}  # slot 1's antenna
+    for colors in RECORDED_COLOR_WRITES:  # cyan and violet are shown, not waited out
+      link.answers[color_write(colors=colors)] = [bytes.fromhex(SHOWN)]
     driver.arm._initialized = True
     driver.arm.request_is_parked = mock.AsyncMock(return_value=True)  # type: ignore[method-assign]
     driver._wait_for_queue_item = mock.AsyncMock()  # type: ignore[method-assign]

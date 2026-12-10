@@ -319,6 +319,34 @@ def test_return_tips_restores_original_column(use_channels):
   asyncio.run(_run())
 
 
+def test_sorted_tips_return_to_the_column_they_were_last_picked_up_from():
+  """Moved to another column, tips keep the names of the spots that made them."""
+
+  async def _run() -> None:
+    deck, tip_rack, _, _ = _make_deck()
+    p = PrepSimulationDriver(deck=deck, declared_configuration_json=RECORDING_PREP_HEAD8)
+    await p.setup()
+    assert p.head8 is not None
+    tracking = does_tip_tracking()
+    set_tip_tracking(True)
+    try:
+      source, destination = tip_rack.column(0), tip_rack.column(5)
+      for spot in destination:
+        spot.unassign_tip()
+      tips = [spot.tip for spot in source]
+      await p.head8.pick_up_tips(source)
+      await p.head8.drop_tips(destination)
+      await p.head8.pick_up_tips(destination)
+      await p.head8.return_tips()
+      assert all(spot.tip is tip for spot, tip in zip(destination, tips))
+      assert all(spot.tip is None for spot in source)
+    finally:
+      set_tip_tracking(tracking)
+      await p.stop()
+
+  asyncio.run(_run())
+
+
 @pytest.mark.parametrize("invalid_state", ["empty", "partial", "missing_origin", "occupied"])
 def test_return_tips_rejects_invalid_state_before_sending(invalid_state):
   """Validate all eight tips and their destinations before sending a command."""

@@ -103,8 +103,8 @@ class PlateClampTests(DriverTestCase):
         (31, STATES_AFTER_RELEASE_WHILE_LOCKED),
       ],
     )
-    # 9 polls end the wait before the recorded clamping done (the 15th read)
-    with mock.patch.object(plate_clamp, "CLAMPING_TIMEOUT", 0.3):
+    # 9 polls (10 ms apart in these tests) end the wait before the recorded clamping done
+    with mock.patch.object(plate_clamp, "CLAMPING_TIMEOUT", 0.03):
       with self.assertRaisesRegex(MantisTimeoutError, "level 1; last state 2"):
         await self.clamp.lock(level=1)
     self.assertEqual(self.sent()[-3:], [RELEASE, STATE_READ, STATE_READ])
@@ -113,7 +113,11 @@ class PlateClampTests(DriverTestCase):
     self.assertEqual(self.clamp.default_lock_level, 1)
     answer_states_in_turn(
       link=self.link,
-      turns=[(31, STATES_AFTER_RELEASE_WHILE_RELEASED), (30, STATES_AFTER_LOCK_AT_LEVEL_2)],
+      turns=[
+        (31, STATES_AFTER_RELEASE_WHILE_RELEASED),
+        (30, STATES_AFTER_LOCK_AT_LEVEL_2),
+        (31, STATES_AFTER_RELEASE_WHILE_LOCKED),  # the release at stop
+      ],
     )
     self.clamp.default_lock_level = 2
     await self.clamp.lock()
@@ -235,6 +239,7 @@ class ClampLink(FakeLink):
     if board in self.absent_boards:
       self.written.append(data)
       self.incoming.extend(build_frame(packet_number=packet_number, board=board, command=0xFFFF))
+      self.replied.set()
       return len(data)
     command = parse_frame(frame=data)[1:]
     for change, read, reply in (
