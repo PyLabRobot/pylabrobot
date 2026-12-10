@@ -2,7 +2,7 @@
 
 PyLabRobot device methods are asynchronous. `asyncio` can initialize independent devices at the same time or overlap an operation on one device with an operation on another.
 
-Concurrency is not a scheduler. It does not choose a safe order for robot movements, and it does not make a shared serial connection safe for simultaneous commands.
+Concurrency is not a scheduler: it does not choose a safe order for robot movements. Overlap commands to different devices only. Commands to the same device, for example two STAR commands, share one connection and must be awaited one after the other.
 
 ## Initialize independent devices
 
@@ -11,71 +11,42 @@ Concurrency is not a scheduler. It does not choose a safe order for robot moveme
 ```python
 import asyncio
 
+devices = [star, scila]
 
-async def main():
-    devices = [liquid_handler, incubator]
-
-    try:
-        await asyncio.gather(*(device.setup() for device in devices))
-        # Run the protocol here.
-    finally:
-        await asyncio.gather(
-            *(device.stop() for device in devices),
-            return_exceptions=True,
-        )
-
-
-asyncio.run(main())
+try:
+    await asyncio.gather(*(device.setup() for device in devices))
+    # Run the protocol here.
+finally:
+    await asyncio.gather(
+        *(device.stop() for device in devices),
+        return_exceptions=True,
+    )
 ```
 
 The example uses `return_exceptions=True` during cleanup so that one failing `stop()` does not prevent the other devices from stopping. Check the returned exceptions and handle them in your application when cleanup needs to be audited.
 
 ## Overlap independent work
 
-Create a task for an operation that can run while the robot prepares a plate. Await the task before the protocol depends on its result or on the completed operation.
+`asyncio.gather()` also runs operations on different devices at the same time. Here a STAR picks up a plate with its CoRe grippers while an Inheco SCILA opens a drawer, and the plate is placed once both are done:
 
 ```python
-import asyncio
+async def pick_up_plate():
+    await star.core_grippers.pick_up_tools()
+    await star.core_grippers.pick_up_resource(plate)
 
 
-async def transfer_plate():
-    # Replace these calls with the plate-transfer methods of your robot.
-    await robot.pick_up_plate(plate)
-    await robot.move_to(incubator)
-    await robot.place_plate()
-
-
-async def main():
-    door_task = asyncio.create_task(incubator.open_door())
-
-    try:
-        await transfer_plate()
-        await door_task
-        # The incubator is open and the robot is at the transfer position.
-    finally:
-        if not door_task.done():
-            door_task.cancel()
-            await asyncio.gather(door_task, return_exceptions=True)
-
-
-asyncio.run(main())
+drawer = scila.drawers[1]
+# The drawer opens while the STAR picks up the plate.
+await asyncio.gather(drawer.open(), pick_up_plate())
+# Both are done: the drawer is open and the plate is held.
+await star.core_grippers.place_resource(drawer)
 ```
 
-The method names in `transfer_plate()` are illustrative because plate handling differs between drivers. Use the methods and coordinates exposed by your device.
+![The SCILA drawer opens while the STAR picks up the plate; the STAR places the plate once the drawer is open.](img/asyncio/gather-timeline.png)
 
-In this example, opening the incubator must be safe while the robot moves. If the door and robot share workspace or an interlock, await the required prerequisite instead of overlapping the operations.
+Opening the drawer must be safe while the grippers move. If the drawer and the grippers share workspace or an interlock, await one before starting the other instead of overlapping them.
 
-## Await prerequisites explicitly
-
-Do not start the next physical step until every required task has finished:
-
-```python
-door_task = asyncio.create_task(incubator.open_door())
-await door_task  # The door is open before the transfer starts.
-await robot.place_plate()
-```
-
-If several tasks can fail, handle their exceptions. An unawaited task can fail silently until its exception is retrieved.
+If one of the operations fails, `gather()` raises its exception at once, and the other operation keeps running.
 
 ## Cancellation and cleanup
 
