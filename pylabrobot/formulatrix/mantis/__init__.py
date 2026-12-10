@@ -1,6 +1,5 @@
 """Formulatrix Mantis liquid dispenser."""
 
-from .carousel import MantisCarousel
 from .device import RECORDING_MANTIS_V4, Mantis, MantisDevice
 from .driver import (
   CLAMP_STATE_DESCRIPTIONS,
@@ -14,9 +13,11 @@ from .driver import (
   ChecksumError,
   CommandRefusedError,
   DeviceConfiguration,
+  DropSensor,
   FrameError,
   InvalidQueueItemError,
   LedBar,
+  MantisCarousel,
   MantisConfigurationError,
   MantisConnectionLostError,
   MantisCoordinateError,
@@ -29,6 +30,7 @@ from .driver import (
   MantisPrimeError,
   MantisSimulationArm,
   MantisSimulationDriver,
+  MantisSimulationDropSensor,
   MantisSimulationLedBar,
   MantisSimulationPlateClamp,
   MantisSimulationPump,

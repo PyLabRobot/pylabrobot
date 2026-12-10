@@ -74,7 +74,6 @@ from pylabrobot.resources.tip_rack import (
   TipRack,
   TipSpot,
   check_tip_racks_available,
-  tip_origin,
 )
 from pylabrobot.resources.volume_tracker import VolumeTracker, does_volume_tracking
 from pylabrobot.resources.well import Well
@@ -461,6 +460,9 @@ class Pipettes:
     # The transport air each channel's tip holds, in uL, by channel: an aspirate adds its own, and
     # the next dispense pushes it all out ahead of the liquid, then draws its own.
     self._held_transport_air: Dict[int, float] = {}
+    # The tip each channel last picked up, and the spot it came from, by channel: `return_tips`
+    # puts a tip back there, on whichever channel that same tip is now.
+    self._tip_pick_up_spots: Dict[int, Tuple[Tip, TipSpot]] = {}
     self.configuration = configuration or PipettesConfiguration()
 
   # -- addressing ------------------------------------------------------------
@@ -756,7 +758,8 @@ class Pipettes:
   def _min_pair_spacing(self, i: int, j: int) -> float:
     """The smallest Y gap two channels may sit at by themselves, in mm, whatever lies between them.
 
-    The wider of the two, rounded up to 0.1 mm, since neither may overlap the other.
+    The wider of the two, rounded up to 0.1 mm, since neither may overlap the other. A channel
+    carrying a CoRe gripper tool keeps `CoreGrippers.tool_width_margin` more.
 
     Args:
       i: one channel, 0-indexed from the back.
@@ -771,7 +774,12 @@ class Pipettes:
     widths = [self.configuration.channels[channel].width for channel in (i, j)]
     if any(width is None for width in widths):
       raise RuntimeError(f"channels {i} and {j} have no width read yet; run discovery first")
-    return math.ceil(max(cast(List[float], widths)) * 10) / 10
+    margin = 0.0
+    grippers = self.arm.core_grippers
+    if grippers is not None and grippers._tools_taken_from is not None:
+      if {i, j} & {grippers._back_channel, grippers._front_channel}:
+        margin = grippers.tool_width_margin
+    return math.ceil((max(cast(List[float], widths)) + margin) * 10) / 10
 
   def _min_spacing_between(self, i: int, j: int) -> float:
     """The smallest allowed Y gap two channels may sit at, in mm.
@@ -798,7 +806,9 @@ class Pipettes:
   def minimum_y_spacings(self) -> List[float]:
     """The smallest Y gap each channel keeps from the one in front of it, in mm, one per channel.
 
-    What `plan_batches` asks for; the last channel has nothing in front of it.
+    One gap per pair, the last channel having nothing in front of it. `plan_batches` reads one
+    value per channel instead, and takes the larger of each pair: it is given
+    `_min_pair_spacing(i=channel, j=channel)` for each channel.
 
     Returns:
       One gap per channel, back to front.
@@ -1831,7 +1841,11 @@ class Pipettes:
     for channel, z in enumerate(lowest):
       if z < height:
         stop_disc = await self.request_stop_disc_z_position(channel)
-        targets[channel] = round(stop_disc + height - z, 2)
+        target = round(stop_disc + height - z, 2)
+        # The lowest point reads to 0.1 mm, the stop disc finer: raised to the top, the sum can pass
+        # it by that much.
+        top = self.configuration.z_range[1]
+        targets[channel] = top if top < target <= top + 0.1 else target
         self._check_reachable("z", targets[channel])
     return targets
 
@@ -3714,7 +3728,10 @@ class Pipettes:
       for batch in plan_batches(
         use_channels=use_channels[: len(dealt)],
         containers=dealt,
-        channel_spacings=self.minimum_y_spacings,
+        # One value per channel, as `plan_batches` reads it: a pair takes the larger of its two.
+        channel_spacings=[
+          self._min_pair_spacing(i=channel, j=channel) for channel in range(self.num_channels)
+        ],
         wrt_resource=deck,
         x_tolerance=tolerance,
         resource_offsets=offsets,
@@ -4356,8 +4373,8 @@ class Pipettes:
       ys.append(round(centre.y * 10))
       placed[channel] = (centre.x, centre.y)
 
-    # Each pair taking part by itself, as legacy checks them; the firmware arranges the channels
-    # between. Distances in tenths, as the command carries them: 9.0 mm is 9.0 mm, float or not.
+    # Each pair taking part by itself, as legacy checks them; the channels between are placed first,
+    # except around a discard's places. Distances in tenths: 9.0 mm is 9.0 mm, float or not.
     for i, (xi, yi) in placed.items():
       for j, (xj, yj) in placed.items():
         # Channels in different columns are separate moves on the device.
@@ -4602,7 +4619,8 @@ class Pipettes:
 
     The spots may hold tips of different models: a command carries one tip type, so the spots are
     grouped by the model of tip they hold and each group is planned into its own commands. The
-    commands go out in ascending X, whichever group they came from, so the arm sweeps once.
+    commands go out in ascending X, whichever group they came from, so the arm sweeps once. Before
+    each one, every channel is placed in Y by its width, so the device moves none aside itself.
 
     Heights as legacy's `STARBackend.pick_up_tips`: the process begins a collar's height above the
     highest spot and ends at the spot. Once the device has picked them up, each tip is taken out of
@@ -4628,10 +4646,17 @@ class Pipettes:
       NoTipError: If a spot holds no tip while tip tracking is on.
       HasTipError: If a channel already carries a tip.
       ValueError: If a position cannot be reached.
+      RuntimeError: If the CoRe grippers hold a resource.
     """
     deck = self._driver.deck
     if deck is None:
       raise RuntimeError("tip commands are placed from the deck; this driver was given none")
+    # The channels are placed before each command: a gripped plate would be squeezed or let fall.
+    grippers = self.arm.core_grippers
+    if grippers is not None and grippers._held_resource is not None:
+      raise RuntimeError(
+        f"the CoRe grippers hold {grippers._held_resource.name}; place it before a tip command"
+      )
     use_channels = list(range(len(tip_spots))) if use_channels is None else list(use_channels)
     offsets = [Coordinate.zero()] * len(tip_spots) if offsets is None else list(offsets)
 
@@ -4667,7 +4692,10 @@ class Pipettes:
         for batch in plan_batches(
           use_channels=[use_channels[index] for index in group],
           containers=cast(List[Container], [tip_spots[index] for index in group]),
-          channel_spacings=self.minimum_y_spacings,
+          # One value per channel, as `plan_batches` reads it: a pair takes the larger of its two.
+          channel_spacings=[
+            self._min_pair_spacing(i=channel, j=channel) for channel in range(self.num_channels)
+          ],
           wrt_resource=deck,
           x_tolerance=ANY_COLUMN if x_tolerance is None else x_tolerance,
           resource_offsets=[offsets[index] for index in group],
@@ -4679,17 +4707,40 @@ class Pipettes:
       indices = [group[index] for index in batch.indices]
       spots = [tip_spots[index] for index in indices]
       in_batch = list(batch.channels)
-      await self._pick_up_tips_in_one_move(
-        {
-          channel: spot.get_location_wrt(deck, x="c", y="c", z="b") + offsets[index]
-          for spot, channel, index in zip(spots, in_batch, indices)
-        },
-        {channel: hamilton_tips[index] for channel, index in zip(in_batch, indices)},
-        begin_tip_pick_up_process=begin_tip_pick_up_process,
-        end_tip_pick_up_process=end_tip_pick_up_process,
-        minimum_traverse_height_start=minimum_traverse_height_start,
-        pickup_method=pickup_method,
+      locations = {
+        channel: spot.get_location_wrt(deck, x="c", y="c", z="b") + offsets[index]
+        for spot, channel, index in zip(spots, in_batch, indices)
+      }
+      # Every channel placed first, by its width, over the batch's first column and at the height
+      # the command travels at: the command then only goes down and up.
+      await self.move_to_xy_positions(
+        x=min(location.x for location in locations.values()),
+        ys=batch.y_positions,
+        make_space=True,
+        minimum_traverse_height_start=self._tip_traverse_height(
+          [hamilton_tips[index] for index in indices], minimum_traverse_height_start
+        ),
       )
+      batch_tips = {channel: hamilton_tips[index] for channel, index in zip(in_batch, indices)}
+      try:
+        await self._pick_up_tips_in_one_move(
+          locations,
+          batch_tips,
+          begin_tip_pick_up_process=begin_tip_pick_up_process,
+          end_tip_pick_up_process=end_tip_pick_up_process,
+          minimum_traverse_height_start=minimum_traverse_height_start,
+          pickup_method=pickup_method,
+        )
+      finally:
+        # Remembered for each channel that now carries its tip, also after a failure part way.
+        for channel, spot in zip(in_batch, spots):
+          tip = batch_tips[channel]
+          if self.get_mounted_tip(channel) is tip:
+            # One spot per tip: what another channel remembers of this tip is out of date.
+            self._tip_pick_up_spots = {
+              k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
+            }
+            self._tip_pick_up_spots[channel] = (tip, spot)
 
   # -- tip drop --------------------------------------------------
 
@@ -4876,7 +4927,8 @@ class Pipettes:
     The channels may carry tips of different kinds: a `DROP` lowers them all to one height, so the
     channels are grouped by the collar height of the tip they carry and each group is planned into
     its own commands, in ascending X. A `PLACE_SHIFT` lets go from a height of its own, so a
-    discard takes whatever the channels carry in one command.
+    discard takes whatever the channels carry in one command. Before each command into spots,
+    every channel is placed in Y by its width, so the device moves none aside itself.
 
     Args:
       destinations: where each channel's tip goes: a `TipSpot`, which receives it, or a place on
@@ -4898,12 +4950,19 @@ class Pipettes:
       NoTipError: If a channel carries no tip in the model.
       HasTipError: If a tip spot already holds a tip.
       ValueError: If two tips would go into one spot.
+      RuntimeError: If the CoRe grippers hold a resource.
     """
     if not destinations:
       return
     deck = self._driver.deck
     if deck is None:
       raise RuntimeError("tip commands are placed from the deck; this driver was given none")
+    # The channels are placed before each command: a gripped plate would be squeezed or let fall.
+    grippers = self.arm.core_grippers
+    if grippers is not None and grippers._held_resource is not None:
+      raise RuntimeError(
+        f"the CoRe grippers hold {grippers._held_resource.name}; place it before a tip command"
+      )
     use_channels = list(range(len(destinations))) if use_channels is None else list(use_channels)
     offsets = [Coordinate.zero()] * len(destinations) if offsets is None else list(offsets)
 
@@ -4947,26 +5006,43 @@ class Pipettes:
           for batch in plan_batches(
             use_channels=[use_channels[index] for index in of_one_collar],
             containers=cast(List[Container], [spots[index] for index in of_one_collar]),
-            channel_spacings=self.minimum_y_spacings,
+            # One value per channel, as `plan_batches` reads it: a pair takes the larger of its two.
+            channel_spacings=[
+              self._min_pair_spacing(i=channel, j=channel) for channel in range(self.num_channels)
+            ],
             wrt_resource=deck,
             x_tolerance=ANY_COLUMN if x_tolerance is None else x_tolerance,
             resource_offsets=[offsets[index] for index in of_one_collar],
           )
         ]
       planned.sort(key=lambda p: (p[0].x_position, min(p[1][i] for i in p[0].indices)))
-      groups = [
-        ([of_one_collar[index] for index in batch.indices], list(batch.channels))
+      groups: List[Tuple[List[int], List[int], Optional[ChannelBatch]]] = [
+        ([of_one_collar[index] for index in batch.indices], list(batch.channels), batch)
         for batch, of_one_collar in planned
       ]
     else:
-      groups = [(list(range(len(destinations))), use_channels)]
+      groups = [(list(range(len(destinations))), use_channels, None)]
 
-    for indices, channels_in_group in groups:
+    for indices, channels_in_group, batch in groups:
+      # Spots: every channel placed first, by its width. Places given as coordinates, such as a
+      # discard's, are not planned, and the firmware arranges the channels around them.
+      locations = {channel: where(index) for channel, index in zip(channels_in_group, indices)}
+      carried = [self.get_mounted_tip(channel) for channel in channels_in_group]
+      # A channel without a tip is refused by the drop itself, before anything moves.
+      if batch is not None and all(tip is not None for tip in carried):
+        await self.move_to_xy_positions(
+          x=min(location.x for location in locations.values()),
+          ys=batch.y_positions,
+          make_space=True,
+          minimum_traverse_height_start=self._tip_traverse_height(
+            [tip for tip in carried if tip is not None], minimum_traverse_height_start
+          ),
+        )
       # Held now, because the command takes each tip off its shaft: what is put into the spot is
       # the tip the channel came with.
       held = {channel: self.get_mounted_tip(channel) for channel in channels_in_group}
       dropped = await self._drop_tips_in_one_move(
-        {channel: where(index) for channel, index in zip(channels_in_group, indices)},
+        locations,
         drop_method,
         begin_tip_deposit_process=begin_tip_deposit_process,
         end_tip_deposit_process=end_tip_deposit_process,
@@ -4984,7 +5060,8 @@ class Pipettes:
   async def return_tips(self, use_channels: Optional[List[int]] = None, **kwargs) -> None:
     """Put each channel's tip back in the tip spot it was picked up from, as legacy does.
 
-    The spot is found from the tip itself: a spot names the tips it makes after itself.
+    The spot is the one the channel picked the tip up from, wherever the tip was first
+    made.
 
     Args:
       use_channels: which channels. Of these, only those carrying a tip return one. Every channel,
@@ -4992,7 +5069,8 @@ class Pipettes:
       kwargs: passed on to `drop_tips`.
 
     Raises:
-      RuntimeError: If no channel carries a tip, or a tip's spot is not on the deck.
+      RuntimeError: If no channel carries a tip, or a tip was not picked up by these channels
+        from a spot on the deck.
     """
     deck = self._driver.deck
     if deck is None:
@@ -5004,10 +5082,11 @@ class Pipettes:
       tip = self.get_mounted_tip(channel)
       if tip is None:
         continue
-      spot = tip_origin(tip, deck)
-      if spot is None:
+      spot = next((s for picked, s in self._tip_pick_up_spots.values() if picked is tip), None)
+      if spot is None or not spot.is_in_subtree_of(deck):
         raise RuntimeError(
-          f"the spot channel {channel}'s tip {tip.name} came from is not on the deck"
+          f"channel {channel}'s tip {tip.name} was not picked up by these channels from a spot on "
+          "the deck, so where to return it is not known"
         )
       spots.append(spot)
       carrying.append(channel)
@@ -5236,113 +5315,380 @@ class Pipettes:
     resp = await self._driver.send_command(module=self.channel_id(channel), command="RP")
     return int(resp.split("rp")[-1].strip())
 
-  async def auto_adjust_pressure_sensor(self, channel: int) -> None:
-    """Auto-adjust a channel's pressure sensor gain and offset. `Px AC`.
+  async def auto_adjust_pressure_sensors(self, use_channels: List[int]) -> None:
+    """Auto-adjust each channel's pressure sensor gain and offset. `Px AC`.
 
-    The channel must be open to the air, tips off; under pressure the firmware refuses with
-    error 72.
+    The channels must be open to the air, tips off; under pressure the firmware refuses with
+    error 72. Run before TADM: a sensor stuck at its floor gives flat curves.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AC")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AC") for c in use_channels)
+    )
+
+  async def auto_adjust_pressure_sensor(self, channel: int) -> None:
+    """Deprecated, removed in January 2027; use `auto_adjust_pressure_sensors`."""
+    warnings.warn(
+      "`auto_adjust_pressure_sensor` is deprecated and will be removed in January 2027: replace "
+      "`auto_adjust_pressure_sensor(channel)` with "
+      "`auto_adjust_pressure_sensors(use_channels=[channel])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.auto_adjust_pressure_sensors(use_channels=[channel])
 
   # -- total aspiration and dispense monitoring (TADM) ---------------------------------------------
 
   # Index is the `gk` wire value.
   _TADM_STORAGE_LEVELS = ("none", "errors_only", "all")
 
-  async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
-    """Switch a channel between TADM mode and pressure/capacitive LLD mode. `Px AF`.
+  def _check_tadm_storage_level(self, tadm_monitoring: bool, tadm_storage_level: str) -> None:
+    """Refuse an unknown storage level, and any but "none" without TADM monitoring."""
+    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
+      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
+    if tadm_storage_level != "none" and not tadm_monitoring:
+      raise ValueError(
+        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
+      )
 
-    A curve is recorded only in TADM mode, and the FIFO is readable only while the mode stays on.
+  async def set_tadm_modes(
+    self,
+    use_channels: List[int],
+    enabled: List[bool],
+  ) -> None:
+    """Switch channels between TADM mode and pressure/capacitive LLD mode. `Px AF`.
+
+    Turn on before the tip pick-up: the aspirate's pressure reference is set there. A curve is
+    kept only in TADM mode, and the FIFO is readable only while the mode stays on.
 
     Args:
-      channel: which channel, 0-indexed from the back.
-      enabled: True for TADM mode, False for LLD mode.
+      use_channels: which channels, 0-indexed from the back.
+      enabled: True for TADM mode, False for LLD mode, per channel.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(
-      module=self.channel_id(channel), command="AF", af="1" if enabled else "0"
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    if len(enabled) != len(use_channels):
+      raise ValueError(f"enabled must be one per channel, is {enabled}")
+    await asyncio.gather(
+      *(
+        self._driver.send_command(module=self.channel_id(c), command="AF", af="1" if on else "0")
+        for c, on in zip(use_channels, enabled)
+      )
     )
 
-  async def request_tadm_mode(self, channel: int) -> bool:
-    """Whether a channel is in TADM mode. `Px QF`.
+  async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
+    """Deprecated, removed in January 2027; use `set_tadm_modes`."""
+    warnings.warn(
+      "`set_tadm_mode` is deprecated and will be removed in January 2027: replace "
+      "`set_tadm_mode(channel, enabled)` with "
+      "`set_tadm_modes(use_channels=[channel], enabled=[enabled])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.set_tadm_modes(use_channels=[channel], enabled=[enabled])
+
+  async def request_tadm_modes(self, use_channels: List[int]) -> List[bool]:
+    """Whether each channel is in TADM mode. `Px QF`.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
     """
-    self._require_channel(channel)
-    resp = await self._driver.send_command(module=self.channel_id(channel), command="QF")
-    return "qf1" in resp
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    replies = await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="QF") for c in use_channels)
+    )
+    return ["qf1" in reply for reply in replies]
+
+  async def request_tadm_mode(self, channel: int) -> bool:
+    """Deprecated, removed in January 2027; use `request_tadm_modes`."""
+    warnings.warn(
+      "`request_tadm_mode` is deprecated and will be removed in January 2027: replace "
+      "`request_tadm_mode(channel)` with `request_tadm_modes(use_channels=[channel])[0]`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return (await self.request_tadm_modes(use_channels=[channel]))[0]
+
+  async def clear_tadm_fifos(self, use_channels: List[int]) -> None:
+    """Empty each channel's TADM curve FIFO. `Px AN`.
+
+    The FIFO gives its oldest curve first: clear it before the first stroke.
+
+    Args:
+      use_channels: which channels, 0-indexed from the back.
+    """
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AN") for c in use_channels)
+    )
 
   async def clear_tadm_fifo(self, channel: int) -> None:
-    """Empty a channel's TADM curve FIFO. `Px AN`.
+    """Deprecated, removed in January 2027; use `clear_tadm_fifos`."""
+    warnings.warn(
+      "`clear_tadm_fifo` is deprecated and will be removed in January 2027: replace "
+      "`clear_tadm_fifo(channel)` with `clear_tadm_fifos(use_channels=[channel])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.clear_tadm_fifos(use_channels=[channel])
+
+  async def reset_tadm_limit_curves(
+    self,
+    use_channels: Union[List[int], int, None] = None,
+    channel: Optional[int] = None,
+  ) -> None:
+    """Erase each channel's limit-curve bank and load the default curve at index 0. `Px AQ`.
+
+    TADM monitoring fails with an invalid-index error until the default is loaded.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      channel: deprecated, removed in January 2027; use `use_channels`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AN")
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    if isinstance(use_channels, int) or channel is not None:
+      one = use_channels if isinstance(use_channels, int) else cast(int, channel)
+      warnings.warn(
+        "`reset_tadm_limit_curves` with one channel is deprecated and will be removed in January "
+        f"2027: replace `reset_tadm_limit_curves({one})` with "
+        f"`reset_tadm_limit_curves(use_channels=[{one}])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [one]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AQ") for c in use_channels)
+    )
 
-  async def reset_tadm_limit_curves(self, channel: int) -> None:
-    """Erase a channel's limit-curve bank and load the default curve at index 0. `Px AQ`.
+  async def set_tadm_limit_curves(
+    self,
+    use_channels: List[int],
+    name: str,
+    sample_indices: List[int],
+    lower_pressures: List[float],
+    upper_pressures: List[float],
+  ) -> List[int]:
+    """Write a named limit curve into each channel's bank. `Px AG`, `Px AR`, `Px QQ`.
 
-    Enforcing a limit curve fails with an invalid-index error until the default is loaded.
+    With `tadm_monitoring`, a pressure outside the band aborts the aspirate or dispense: error 82
+    below it, 83 above it. `reset_tadm_limit_curves` erases the bank.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
+      name: the curve's name in the bank: up to 36 capital letters and digits, padded with "0"
+        to 36, so "AB" and "AB00" are the same name. Writing a name already stored is untested.
+      sample_indices: the curve sample of each band point, 0 to 4999, rising; 1 to 2999 points.
+      lower_pressures: the band's lower edge at each point, in Pa, -9999 to 9999. Rounded to
+        whole Pa.
+      upper_pressures: the band's upper edge at each point, in Pa, not below the lower. Rounded
+        to whole Pa.
+
+    Returns:
+      Each channel's index of the curve, for `limit_curve_indices`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AQ")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    if re.fullmatch(r"[A-Z0-9]{1,36}", name) is None:
+      raise ValueError(f"name must be 1 to 36 capital letters and digits, is {name!r}")
+    n = len(sample_indices)
+    if not 1 <= n <= 2999 or len(lower_pressures) != n or len(upper_pressures) != n:
+      raise ValueError("sample_indices and both pressure lists must be equally long, 1 to 2999")
+    if any(not 0 <= i <= 4999 for i in sample_indices) or any(
+      a >= b for a, b in zip(sample_indices, sample_indices[1:])
+    ):
+      raise ValueError(f"sample_indices must rise within [0, 4999], is {sample_indices}")
+    lower = [round(p) for p in lower_pressures]
+    upper = [round(p) for p in upper_pressures]
+    if any(not -9999 <= p <= 9999 for p in lower + upper):
+      raise ValueError("pressures must be within [-9999, 9999] Pa")
+    if any(low > high for low, high in zip(lower, upper)):
+      raise ValueError("each lower pressure must not be above its upper pressure")
+    curve_name = name.ljust(36, "0")
+    pairs_per_write = 18  # `gr` holds at most 250 characters
+
+    async def write(channel: int) -> int:
+      module = self.channel_id(channel)
+      await self._driver.send_command(
+        module=module, command="AG", gd=curve_name, gb=f"{n:04}", gc=f"{n:04}"
+      )
+      for edge, pressures in (("0", lower), ("1", upper)):
+        for start in range(0, n, pairs_per_write):
+          gr = " ".join(
+            f"{sample_indices[j]:04} {pressures[j]:+05}"
+            for j in range(start, min(start + pairs_per_write, n))
+          )
+          await self._driver.send_command(
+            module=module, command="AR", gd=curve_name, ga=edge, ll=f"{start:04}", gr=gr
+          )
+      resp = await self._driver.send_command(module=module, command="QQ", gd=curve_name)
+      return int(resp.split("qq")[-1].split()[2])
+
+    return list(await asyncio.gather(*(write(c) for c in use_channels)))
 
   async def start_tadm_monitoring(
     self,
-    channel: int,
+    use_channels: Union[List[int], int, None] = None,
     *,
-    enforce_limit_curve_control: bool = True,
-    storage_level: Literal["none", "errors_only", "all"] = "all",
-    limit_curve_index: int = 0,
+    tadm_monitoring: bool = True,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "all",
+    limit_curve_indices: Optional[List[int]] = None,
+    measurement_ids: Optional[List[str]] = None,
+    channel: Optional[int] = None,
+    enforce_limit_curve_control: Optional[bool] = None,
+    storage_level: Optional[Literal["none", "errors_only", "all"]] = None,
+    limit_curve_index: Optional[int] = None,
     measurement_id: Optional[str] = None,
   ) -> None:
-    """Record every aspirate and dispense on a channel until `stop_tadm_monitoring`. `Px BG`.
+    """Monitor every aspirate and dispense on each channel until `stop_tadm_monitoring`. `Px BG`.
 
-    Needs TADM mode on and a limit curve loaded. With enforcement off, nothing is recorded.
+    Needs TADM mode on and a limit curve loaded.
 
     Args:
-      channel: which channel, 0-indexed from the back.
-      enforce_limit_curve_control: abort the plunger when pressure leaves the limit curve (`gj`).
-      storage_level: which curves the FIFO keeps (`gk`).
-      limit_curve_index: the limit curve enforced against, 0 to 999 (`gi`).
-      measurement_id: 4-character label stamped on each curve (`nr`). Omitted when None.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the FIFO keeps (`gk`).
+      limit_curve_indices: the limit curve each channel is checked against, 0 to 999 (`gi`). 0,
+        the default curve, never trips. 0 when None.
+      measurement_ids: a 4-character label stamped on each channel's curves (`nr`). Omitted when
+        None.
+      channel: deprecated, removed in January 2027; use `use_channels`.
+      enforce_limit_curve_control: deprecated, removed in January 2027; use `tadm_monitoring`.
+      storage_level: deprecated, removed in January 2027; use `tadm_storage_level`.
+      limit_curve_index: deprecated, removed in January 2027; use `limit_curve_indices`.
+      measurement_id: deprecated, removed in January 2027; use `measurement_ids`.
     """
-    self._require_channel(channel)
-    if storage_level not in self._TADM_STORAGE_LEVELS:
-      raise ValueError(f"storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if not 0 <= limit_curve_index <= 999:
-      raise ValueError(f"limit_curve_index must be in [0, 999], is {limit_curve_index}")
-    if measurement_id is not None and len(measurement_id) != 4:
-      raise ValueError(f"measurement_id must be 4 characters, is {measurement_id!r}")
-    if storage_level == "errors_only" and not enforce_limit_curve_control:
-      raise ValueError('storage_level="errors_only" keeps nothing without enforcement')
-    fields: Dict[str, Any] = {
-      "gi": f"{limit_curve_index:03}",
-      "gj": "1" if enforce_limit_curve_control else "0",
-      "gk": str(self._TADM_STORAGE_LEVELS.index(storage_level)),
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    old = {
+      "channel": channel if channel is not None else use_channels,
+      "enforce_limit_curve_control": enforce_limit_curve_control,
+      "storage_level": storage_level,
+      "limit_curve_index": limit_curve_index,
+      "measurement_id": measurement_id,
     }
-    if measurement_id is not None:
-      fields["nr"] = measurement_id
-    await self._driver.send_command(module=self.channel_id(channel), command="BG", **fields)
+    if isinstance(use_channels, int) or any(
+      v is not None for k, v in old.items() if k != "channel"
+    ):
+      one = cast(int, old["channel"])
+      warnings.warn(
+        "`start_tadm_monitoring(channel, enforce_limit_curve_control=..., storage_level=..., "
+        "limit_curve_index=..., measurement_id=...)` is deprecated and will be removed in January "
+        "2027: replace it with `start_tadm_monitoring(use_channels=[channel], "
+        "tadm_monitoring=..., tadm_storage_level=..., limit_curve_indices=[...], "
+        "measurement_ids=[...])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      if not isinstance(use_channels, list):
+        use_channels = [one]
+      if enforce_limit_curve_control is not None:
+        tadm_monitoring = enforce_limit_curve_control
+      if storage_level is not None:
+        tadm_storage_level = storage_level
+      if limit_curve_index is not None:
+        limit_curve_indices = [limit_curve_index] * len(use_channels)
+      if measurement_id is not None:
+        measurement_ids = [measurement_id] * len(use_channels)
+    elif channel is not None:
+      warnings.warn(
+        "`start_tadm_monitoring(channel=...)` is deprecated and will be removed in January 2027: "
+        "replace `channel=c` with `use_channels=[c]`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [channel]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
+    indices = limit_curve_indices if limit_curve_indices is not None else [0] * len(use_channels)
+    if len(indices) != len(use_channels):
+      raise ValueError(f"limit_curve_indices must be one per channel, is {indices}")
+    if any(not 0 <= i <= 999 for i in indices):
+      raise ValueError(f"limit_curve_indices must be in [0, 999], is {indices}")
+    if measurement_ids is not None and (
+      len(measurement_ids) != len(use_channels) or any(len(m) != 4 for m in measurement_ids)
+    ):
+      raise ValueError(
+        f"measurement_ids must be 4 characters, one per channel, is {measurement_ids}"
+      )
 
-  async def stop_tadm_monitoring(self, channel: int) -> None:
-    """End the monitoring `start_tadm_monitoring` began. `Px BH`.
+    async def start(k: int, c: int) -> None:
+      fields: Dict[str, Any] = {
+        "gi": f"{indices[k]:03}",
+        "gj": "1" if tadm_monitoring else "0",
+        "gk": str(self._TADM_STORAGE_LEVELS.index(tadm_storage_level)),
+      }
+      if measurement_ids is not None:
+        fields["nr"] = measurement_ids[k]
+      await self._driver.send_command(module=self.channel_id(c), command="BG", **fields)
+
+    await asyncio.gather(*(start(k, c) for k, c in enumerate(use_channels)))
+
+  async def stop_tadm_monitoring(
+    self,
+    use_channels: Union[List[int], int, None] = None,
+    channel: Optional[int] = None,
+  ) -> None:
+    """End the monitoring `start_tadm_monitoring` began on each channel. `Px BH`.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      channel: deprecated, removed in January 2027; use `use_channels`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="BH")
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    if isinstance(use_channels, int) or channel is not None:
+      one = use_channels if isinstance(use_channels, int) else cast(int, channel)
+      warnings.warn(
+        "`stop_tadm_monitoring` with one channel is deprecated and will be removed in January "
+        f"2027: replace `stop_tadm_monitoring({one})` with "
+        f"`stop_tadm_monitoring(use_channels=[{one}])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [one]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="BH") for c in use_channels)
+    )
 
   async def _advance_tadm_fifo(self, channel: int) -> bool:
     """Move the FIFO pointer to the next stored curve; whether there is one. `Px QM`."""
@@ -5370,32 +5716,51 @@ class Pipettes:
     )
     return [int(value) for value in resp.split("qn")[-1].split()]
 
-  async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
-    """Read the next recorded curve from a channel's TADM FIFO.
+  async def read_tadm_curves(
+    self, use_channels: List[int], points_per_read: int = 50
+  ) -> List[Optional[TADMCurve]]:
+    """Read the next recorded curve from each channel's TADM FIFO.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
       points_per_read: pressures per `QN` request, 1 to 50.
 
     Returns:
-      The curve, or None when the FIFO is empty.
+      Each channel's curve, or None where its FIFO is empty.
     """
-    self._require_channel(channel)
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
     if not 1 <= points_per_read <= 50:
       raise ValueError(f"points_per_read must be in [1, 50], is {points_per_read}")
-    if not await self._advance_tadm_fifo(channel):
-      return None
-    n_points, operation, had_error, measurement_id = await self._request_tadm_curve_parameters(
-      channel
+
+    async def read(channel: int) -> Optional[TADMCurve]:
+      if not await self._advance_tadm_fifo(channel):
+        return None
+      n_points, operation, had_error, measurement_id = await self._request_tadm_curve_parameters(
+        channel
+      )
+      pressures: List[int] = []
+      while len(pressures) < n_points:
+        count = min(points_per_read, n_points - len(pressures))
+        values = await self._request_tadm_curve_data(channel, len(pressures), count)
+        if not values:  # an empty reply would otherwise loop forever
+          break
+        pressures.extend(values)
+      return TADMCurve(measurement_id, operation, had_error, pressures)
+
+    return list(await asyncio.gather(*(read(c) for c in use_channels)))
+
+  async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
+    """Deprecated, removed in January 2027; use `read_tadm_curves`."""
+    warnings.warn(
+      "`read_tadm_curve` is deprecated and will be removed in January 2027: replace "
+      "`read_tadm_curve(channel)` with `read_tadm_curves(use_channels=[channel])[0]`.",
+      DeprecationWarning,
+      stacklevel=2,
     )
-    pressures: List[int] = []
-    while len(pressures) < n_points:
-      count = min(points_per_read, n_points - len(pressures))
-      values = await self._request_tadm_curve_data(channel, len(pressures), count)
-      if not values:  # an empty reply would otherwise loop forever
-        break
-      pressures.extend(values)
-    return TADMCurve(measurement_id, operation, had_error, pressures)
+    return (await self.read_tadm_curves(use_channels=[channel], points_per_read=points_per_read))[0]
 
   # ----------------------------------------
   # Liquid handling
@@ -5991,14 +6356,15 @@ class Pipettes:
     pull_out_distances_transport_air: Optional[List[float]] = None,
     transport_air_volumes: Optional[List[float]] = None,
     limit_curve_indices: Optional[List[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
     """Aspirate at each place given, the channels together, in one `C0 AS`.
 
     Positions and heights on the deck in mm, volumes in uL, speeds in mm/s or uL/s, times in s.
     Arguments in the order the aspiration runs. No model update: `aspirate` does that. Fields
-    legacy never varied (aspiration type, TADM, recording, second-section search) go as it sent
-    them.
+    legacy never varied (aspiration type, second-section search) go as it sent them.
 
     Args:
       use_channels: which channels, 0-indexed from the back, ascending. Every list below is one
@@ -6031,7 +6397,10 @@ class Pipettes:
       clot_detection_heights: how far a clot may hold the tip back. 0.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       transport_air_volumes: air drawn after the liquid. 0.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
+      limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
 
@@ -6040,6 +6409,9 @@ class Pipettes:
         unreachable position, or a tip filled past its capacity.
       RuntimeError: A channel used carries no tip.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     n = len(use_channels)
 
     def per_channel(name: str, given: Optional[Sequence[Any]], default: Any) -> List[Any]:
@@ -6280,8 +6652,8 @@ class Pipettes:
         mix_speed=[tenths(v) for v in mix_speed],
         mix_surface_following_distance=[tenths(v) for v in mix_following],
         limit_curve_index=list(limit_curve),
-        tadm_algorithm=False,
-        recording_mode=0,
+        tadm_algorithm=tadm_monitoring,
+        recording_mode=self._TADM_STORAGE_LEVELS.index(tadm_storage_level),
         use_2nd_section_aspiration=[False] * n,
         retract_height_over_2nd_section_to_empty_tip=[0] * n,
         dispensation_speed_during_emptying_tip=[500] * n,
@@ -6465,6 +6837,8 @@ class Pipettes:
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
   ) -> None:
     """Draw liquid from each container with a channel's tip.
 
@@ -6535,7 +6909,8 @@ class Pipettes:
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
       transport_air_volumes: air drawn after the liquid, in uL. The class's, else 0.0, when None.
-      limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
+        trips. 0 when None.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -6545,6 +6920,10 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured and
+        checked against `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
 
     Raises:
       ValueError: An argument out of range, lists that do not match, both or neither of `volumes`
@@ -6559,6 +6938,9 @@ class Pipettes:
       NotImplementedError: DUAL.
       TooLittleVolumeError: A tip without room for what it is to draw.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     if resource_offsets is not None:
       warnings.warn(
         "`resource_offsets` is deprecated, use `offsets`.", DeprecationWarning, stacklevel=2
@@ -6815,6 +7197,8 @@ class Pipettes:
         pre_mixes=batch_mixes,
         surface_following_distances=batch_following,
         minimum_traverse_height_end=end if last else during,
+        tadm_monitoring=tadm_monitoring,
+        tadm_storage_level=tadm_storage_level,
         **kwargs_to_start_from_current_positions,
         **per_channel_settings,
       )
@@ -6982,13 +7366,14 @@ class Pipettes:
     swap_speeds: Optional[List[float]] = None,
     pull_out_distances_transport_air: Optional[List[float]] = None,
     limit_curve_indices: Optional[List[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
     """Dispense at each place given, the channels together, in one `C0 DS`.
 
     Positions and heights on the deck in mm, volumes in uL, speeds in mm/s or uL/s, times in s.
-    Arguments in the order the dispense runs. No model update: `dispense` does that. TADM and
-    recording go as legacy sent them, off.
+    Arguments in the order the dispense runs. No model update: `dispense` does that.
 
     Args:
       use_channels: which channels, 0-indexed from the back, ascending. Every list below is one
@@ -7024,7 +7409,10 @@ class Pipettes:
       settling_times: wait after the dispense. 0.0 when None.
       swap_speeds: speed of leaving the liquid. 10.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
+      limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
 
@@ -7033,6 +7421,9 @@ class Pipettes:
         unreachable position, or a pressure or dual LLD mode.
       RuntimeError: A channel used carries no tip.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     n = len(use_channels)
 
     def per_channel(name: str, given: Optional[Sequence[Any]], default: Any) -> List[Any]:
@@ -7266,8 +7657,8 @@ class Pipettes:
         mix_speed=[tenths(v) for v in mix_speed],
         mix_surface_following_distance=[tenths(v) for v in mix_following],
         limit_curve_index=list(limit_curve),
-        tadm_algorithm=False,
-        recording_mode=0,
+        tadm_algorithm=tadm_monitoring,
+        recording_mode=self._TADM_STORAGE_LEVELS.index(tadm_storage_level),
       )
     finally:
       await self._record_after_command(use_channels)
@@ -7310,6 +7701,8 @@ class Pipettes:
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     jet: Optional[Sequence[bool]] = None,
     blow_out: Optional[Sequence[bool]] = None,
   ) -> None:
@@ -7379,7 +7772,8 @@ class Pipettes:
       swap_speeds: speed of leaving the liquid, in mm/s. The class's, else 10.0, when None.
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
+        trips. 0 when None.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -7389,6 +7783,10 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured and
+        checked against `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       jet: deprecated, use `jets`.
       blow_out: deprecated, give `blow_out_air_volumes`.
 
@@ -7405,6 +7803,9 @@ class Pipettes:
         container's top, a container the search found without the room, or no floor met where
         they touched.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     if resource_offsets is not None:
       warnings.warn(
         "`resource_offsets` is deprecated, use `offsets`.", DeprecationWarning, stacklevel=2
@@ -7682,6 +8083,8 @@ class Pipettes:
         post_mixes=batch_mixes,
         surface_following_distances=batch_following,
         minimum_traverse_height_end=end if last else during,
+        tadm_monitoring=tadm_monitoring,
+        tadm_storage_level=tadm_storage_level,
         **kwargs_to_start_from_current_positions,
         **per_channel_settings,
       )
