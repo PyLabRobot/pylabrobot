@@ -215,6 +215,7 @@ Thermo Fisher
   :recursive:
 
     thermo_fisher.troughs
+    thermo_fisher.tubes
 
 
 VWR
