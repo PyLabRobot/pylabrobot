@@ -5,6 +5,7 @@
 !ot/make.py
 !tc
 !tc/make.py
+!tc/generate_labware.py
 !tc/make_lc.py
 !tc/make_evo_liquid_classes.py
 !maker.py
