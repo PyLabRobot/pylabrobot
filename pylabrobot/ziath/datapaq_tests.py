@@ -2,6 +2,7 @@ import asyncio
 import base64
 import unittest
 from typing import Dict, List, Union
+from unittest.mock import AsyncMock
 
 from pylabrobot.ziath import ZiathDataPaq, ZiathDataPaqError, parse_text_scan
 
@@ -85,8 +86,24 @@ class ZiathDataPaqTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_setup_and_stop_send_version_and_close(self):
     self.assertEqual(self.fake.received, ["VERSION"])
+    await self.scanner.setup()
     await self.scanner.stop()
-    self.assertEqual(self.fake.received[-1], "CLOSE")
+    await self.scanner.stop()
+    self.assertEqual(self.fake.received, ["VERSION", "CLOSE"])
+
+  async def test_setup_disconnects_when_version_query_fails(self):
+    await self.scanner.stop()
+    for failure in (TimeoutError(), asyncio.CancelledError()):
+      with self.subTest(failure=type(failure).__name__):
+        with unittest.mock.patch.object(
+          self.scanner, "get_version", new=AsyncMock(side_effect=failure)
+        ):
+          with self.assertRaises(type(failure)):
+            await self.scanner.setup()
+        with self.assertRaisesRegex(RuntimeError, "not set up"):
+          await self.scanner.get_version()
+    await self.scanner.setup()
+    self.assertEqual(await self.scanner.get_version(), "3.18")
 
   async def test_system_queries(self):
     self.assertEqual(await self.scanner.get_status(), "IDLE")
@@ -132,8 +149,13 @@ class ZiathDataPaqTests(unittest.IsolatedAsyncioTestCase):
   async def test_rack_barcode_and_unknown_command(self):
     self.assertEqual(await self.scanner.scan_rack_barcode(), "B1268FR")
     with self.assertRaises(ZiathDataPaqError) as ctx:
-      await self.scanner.send_command("NOT_A_COMMAND")
+      await self.scanner.get_rack_barcode_reader()
     self.assertEqual(ctx.exception.code, "ERR6")
+
+  async def test_scan_rejects_command_line_breaks(self):
+    with self.assertRaisesRegex(ValueError, "single line"):
+      await self.scanner.scan("1", rack_barcodes=["CODE1\r\nCODE2"])
+    self.assertEqual(self.fake.received, ["VERSION"])
 
   def test_scan_rejects_bad_rack_barcode(self):
     with self.assertRaises(ValueError):

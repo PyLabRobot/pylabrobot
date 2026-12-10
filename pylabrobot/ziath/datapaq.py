@@ -246,6 +246,7 @@ class ZiathDataPaq:
     read_timeout: float = 10.0,
   ) -> None:
     self.scan_timeout = scan_timeout
+    self._connected = False
     self.io = Socket(
       human_readable_device_name="Ziath DataPaq server",
       host=host,
@@ -255,16 +256,26 @@ class ZiathDataPaq:
 
   async def setup(self) -> None:
     """Connect to the DataPaq server and log its version."""
+    if self._connected:
+      return
     logger.warning(
       "The Ziath DataPaq driver has not been verified against a live scanner yet. "
       "Please report results so this warning can be removed."
     )
-    await self.io.setup()
-    version = await self.get_version()
+    try:
+      await self.io.setup()
+      version = await self.get_version()
+    except BaseException:
+      await self.io.stop()
+      raise
+    self._connected = True
     logger.info("Connected to Ziath DataPaq server version %s", version)
 
   async def stop(self) -> None:
     """Disconnect this client (``CLOSE``); the DataPaq server keeps running."""
+    if not self._connected:
+      return
+    self._connected = False
     try:
       await self.io.write(b"CLOSE\r\n")
       await self._read_response()
@@ -294,8 +305,10 @@ class ZiathDataPaq:
         raise ZiathDataPaqError(code, description or ERROR_CODES.get(code, ""))
       lines.append(line)
 
-  async def send_command(self, command: str, timeout: Optional[float] = None) -> List[str]:
+  async def _send_command(self, command: str, timeout: Optional[float] = None) -> List[str]:
     """Send one raw command line and return the data lines before ``OK``."""
+    if "\r" in command or "\n" in command:
+      raise ValueError("DataPaq commands must be a single line")
     logger.debug("DataPaq <- %s", command)
     await self.io.write(command.encode("latin-1") + b"\r\n")
     lines = await self._read_response(timeout)
@@ -303,7 +316,7 @@ class ZiathDataPaq:
     return lines
 
   async def _query(self, command: str) -> str:
-    lines = await self.send_command(command)
+    lines = await self._send_command(command)
     return "\n".join(lines).strip()
 
   async def _query_bool(self, command: str) -> bool:
@@ -311,7 +324,7 @@ class ZiathDataPaq:
 
   async def _two_phase(self, command: str) -> List[str]:
     """Commands that acknowledge with ``OK``, run the scanner, then answer and ``OK`` again."""
-    ack = await self.send_command(command)
+    ack = await self._send_command(command)
     if ack:
       logger.debug("Unexpected lines before scan acknowledgement: %r", ack)
     return await self._read_response(timeout=self.scan_timeout)
@@ -342,7 +355,7 @@ class ZiathDataPaq:
   async def get_uids(self) -> List[RackGroup]:
     """Racks (plate groups) configured in DataPaq."""
     groups = []
-    for line in await self.send_command("GET_UIDS"):
+    for line in await self._send_command("GET_UIDS"):
       parts = [p.strip() for p in line.split("|")]
       if len(parts) >= 3:
         groups.append(RackGroup(uid=parts[0], scanner_name=parts[1], name="|".join(parts[2:])))
@@ -370,7 +383,7 @@ class ZiathDataPaq:
     return None if text in ("", "NONE") else text
 
   async def clear_last_detailed_exception(self) -> None:
-    await self.send_command("CLEAR_LAST_DETAILED_EXCEPTION")
+    await self._send_command("CLEAR_LAST_DETAILED_EXCEPTION")
 
   # -- scanning ---------------------------------------------------------------------------------
 
@@ -413,12 +426,12 @@ class ZiathDataPaq:
     self, position: int = 0, scale: float = 1.0, image_format: ImageFormat = "png"
   ) -> bytes:
     """Annotated image of the last scan at ``position`` (0-based), as encoded image bytes."""
-    lines = await self.send_command(f"LAST_IMAGE {position} {scale:g} {image_format}")
+    lines = await self._send_command(f"LAST_IMAGE {position} {scale:g} {image_format}")
     return base64.b64decode("".join(line.strip() for line in lines))
 
   async def get_last_raw_image(self, position: int = 0) -> bytes:
     """Raw (unannotated) PNG image of the last scan at ``position``."""
-    lines = await self.send_command(f"LAST_RAW_IMAGE {position}")
+    lines = await self._send_command(f"LAST_RAW_IMAGE {position}")
     return base64.b64decode("".join(line.strip() for line in lines))
 
   # -- rack barcode reader ----------------------------------------------------------------------
@@ -432,15 +445,7 @@ class ZiathDataPaq:
     return await self._query("GET_CONFIGURED_LINEAR_SCANNER")
 
   async def enable_rack_barcode_reader(self) -> None:
-    await self.send_command("ENABLE_BARCODE_SCANNER")
+    await self._send_command("ENABLE_BARCODE_SCANNER")
 
   async def disable_rack_barcode_reader(self) -> None:
-    await self.send_command("DISABLE_BARCODE_SCANNER")
-
-  async def shutdown_server(self, force: bool = False) -> None:
-    """Exit the DataPaq server process (``FORCE_SHUTDOWN`` even while busy when ``force``)."""
-    await self.io.write(b"FORCE_SHUTDOWN\r\n" if force else b"SHUTDOWN\r\n")
-    try:
-      await self._read_response()
-    finally:
-      await self.io.stop()
+    await self._send_command("DISABLE_BARCODE_SCANNER")
