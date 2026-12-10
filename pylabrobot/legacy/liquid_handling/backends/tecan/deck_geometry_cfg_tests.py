@@ -17,6 +17,7 @@ from pylabrobot.resources.tecan.tip_racks import (
   DiTi_200ul_MCA96,
   DiTi_1000ul_LiHa,
 )
+from pylabrobot.resources.tecan.wash import DiTi_Waste_3_Trough_Wash
 
 DATA = Path(__file__).parent / "test_data"
 
@@ -106,6 +107,7 @@ def test_deepwell_z_settings_match_snapshot(cfg):
   "factory,name",
   [
     (MCA96_Carrier_4_pos, "MCA96 Carrier 4 pos"),
+    (DiTi_Waste_3_Trough_Wash, "DiTi Waste 3 Trough + Wash"),
   ],
 )
 def test_carrier_records(cfg, factory, name):

@@ -42,10 +42,13 @@ def _site_record(site: ResourceHolder, carrier: Carrier) -> EvowareSite:
   )
 
 
-def resolve_deck_geometry(resource: Resource) -> Tuple[int, int, EvowareCarrier, EvowareLabware]:
+def resolve_deck_geometry(
+  resource: Resource, heights: bool = True
+) -> Tuple[int, int, EvowareCarrier, EvowareLabware]:
   """Resolve labware geometry from its carrier and deck without configuration files.
 
-  Returns ``(grid, site_index, carrier, labware)``.
+  Returns ``(grid, site_index, carrier, labware)``. With ``heights`` False, heights and area the
+  resource does not define are 0 (for positions only, such as the X of the DiTi waste chute).
   """
   if not isinstance(resource, (TecanPlate, TecanTipRack, TecanTrash)):
     raise ValueError(f"{resource.name} is not Tecan labware")
@@ -99,12 +102,14 @@ def resolve_deck_geometry(resource: Resource) -> Tuple[int, int, EvowareCarrier,
   else:
     raise ValueError(f"{resource.name} has no tip positions or item grid")
   rear = holder.get_size_y() - resource.location.y
-  heights = {}
+  levels = {}
   for which in ("z_max", "z_start", "z_dispense", "area"):
     value = getattr(resource, which)
     if value is None:
-      raise ValueError(f"{resource.name} defines no {which}")
-    heights[which] = value
+      if heights:
+        raise ValueError(f"{resource.name} defines no {which}")
+      value = 0
+    levels[which] = value
   labware = EvowareLabware(
     resource.model or resource.name,
     columns,
@@ -113,11 +118,11 @@ def resolve_deck_geometry(resource: Resource) -> Tuple[int, int, EvowareCarrier,
     round((rear - y1) * 10),
     round((resource.location.x + x2) * 10),
     round((rear - y2) * 10),
-    round(heights["z_max"]),
-    round(heights["z_start"]),
-    round(heights["z_dispense"]),
+    round(levels["z_max"]),
+    round(levels["z_start"]),
+    round(levels["z_dispense"]),
     None if resource.z_travel is None else round(resource.z_travel),
-    float(heights["area"]),
+    float(levels["area"]),
     0 if tip_volume is None else tip_volume,
     0 if tip_length is None else tip_length,
     count,
@@ -163,9 +168,25 @@ class DeckGeometry:
       raise ValueError(f"{resource.name} is not on Tecan labware")
     return r
 
-  def placement(self, resource: Resource) -> Placement:
-    grid, site_index, carrier, labware = resolve_deck_geometry(self.labware_resource(resource))
+  def placement(self, resource: Resource, heights: bool = True) -> Placement:
+    """``heights``: as in ``resolve_deck_geometry``."""
+    grid, site_index, carrier, labware = resolve_deck_geometry(
+      self.labware_resource(resource), heights
+    )
     return Placement(grid, site_index + 1, carrier, carrier.sites[site_index], labware)
+
+  def labware_at(self, grid: int, site_index: int) -> Resource:
+    """The Tecan labware on the carrier at ``grid``, site ``site_index`` (0-based, EVOware
+    order)."""
+    for r in self.deck.get_all_resources():
+      if isinstance(r, LABWARE_TYPES) and isinstance(r.parent, ResourceHolder):
+        try:
+          g, s, _, _ = resolve_deck_geometry(r, heights=False)
+        except ValueError:
+          continue
+        if (g, s) == (grid, site_index):
+          return r
+    raise ValueError(f"no Tecan labware on the deck at grid {grid}, site index {site_index}")
 
   def arm_offsets(self, name: str) -> ArmOffsets:
     return self._arm_offsets[name]

@@ -143,4 +143,5 @@ def test_backend_builtin_classes_and_custom_object():
   lc = backend.liquid_classes.get("Water free dispense")
   custom = replace(lc, name=">> Water Mix Gentle <<")
   backend.liquid_classes.add(custom)
+  assert backend._liha_lc(custom, 100).name == custom.name
   assert backend._mca_liquid_class("DiTi 200ul MCA96", 100, custom).name == custom.name
