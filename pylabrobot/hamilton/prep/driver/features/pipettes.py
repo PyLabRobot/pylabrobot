@@ -86,7 +86,7 @@ from pylabrobot.resources.resource_state import (
   queue_volume_transfers,
   successes_from_failed_channels,
 )
-from pylabrobot.resources.tip_rack import TipSpot, check_tip_racks_available, tip_origin
+from pylabrobot.resources.tip_rack import TipSpot, check_tip_racks_available
 from pylabrobot.resources.trash import Trash
 from pylabrobot.resources.well import CrossSectionType, Well, WellBottomType
 
@@ -1150,6 +1150,9 @@ class Pipettes:
     """
     self._driver = driver
     self.configuration = configuration or PipettesConfiguration()
+    # The tip each channel last picked up, and the spot it came from, by channel: `return_tips`
+    # puts a tip back there, on whichever channel that same tip is now.
+    self._tip_pick_up_spots: Dict[int, Tuple[Tip, TipSpot]] = {}
     # The height to travel at when a command names none, in mm. Setup replaces it with what the device
     # reports.
     self.default_minimum_traverse_height: float = 167.5
@@ -4596,9 +4599,14 @@ class Pipettes:
       raise
     finally:
       # A tip is a resource: once the device has it, it leaves its spot for the channel's shaft
-      for ch, tip in zip(use_channels, tips):
+      for ch, spot, tip in zip(use_channels, tip_spots, tips):
         if picked_up[ch]:
           self._mount_tip(ch, tip)
+          # One spot per tip: what another channel remembers of this tip is out of date.
+          self._tip_pick_up_spots = {
+            k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
+          }
+          self._tip_pick_up_spots[ch] = (tip, spot)
       # What a channel carries moves its Z window, and the device answers the new one.
       with suppress(Exception):  # in a finally: never mask what went wrong above
         await self._record_channel_bounds()
@@ -4984,7 +4992,8 @@ class Pipettes:
   async def return_tips(self, use_channels: Optional[List[int]] = None, **kwargs) -> None:
     """Put each channel's tip back in the tip spot it was picked up from, as legacy does.
 
-    The spot is found from the tip itself: a spot names the tips it makes after itself.
+    The spot is the one the channel picked the tip up from, wherever the tip was first
+    made.
 
     Args:
       use_channels: which channels. Of these, only those carrying a tip return one. Every channel,
@@ -4992,7 +5001,8 @@ class Pipettes:
       kwargs: passed on to `drop_tips`.
 
     Raises:
-      RuntimeError: If no channel carries a tip, or a tip's spot is not on the deck.
+      RuntimeError: If no channel carries a tip, or a tip was not picked up by these channels
+        from a spot on the deck.
     """
     deck = self._require_deck()
     channels = range(self.num_channels) if use_channels is None else use_channels
@@ -5002,9 +5012,12 @@ class Pipettes:
       tip = self.get_mounted_tip(ch)
       if tip is None:
         continue
-      spot = tip_origin(tip, deck)
-      if spot is None:
-        raise RuntimeError(f"the spot channel {ch}'s tip {tip.name} came from is not on the deck")
+      spot = next((s for picked, s in self._tip_pick_up_spots.values() if picked is tip), None)
+      if spot is None or not spot.is_in_subtree_of(deck):
+        raise RuntimeError(
+          f"channel {ch}'s tip {tip.name} was not picked up by these channels from a spot on the "
+          "deck, so where to return it is not known"
+        )
       spots.append(spot)
       carrying.append(ch)
     if not spots:
@@ -6590,10 +6603,10 @@ class Pipettes:
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_storage_level: Optional[Literal["errors_only", "all"]] = None,
     clld_sensitivity: Optional[int] = None,
     z_air: Optional[List[float]] = None,
     tadm: Optional[PrepCmd.TadmParameters] = None,
-    tadm_storage_level: Optional[Literal["errors_only", "all"]] = None,
     container_segments: Optional[List[List[PrepCmd.SegmentDescriptor]]] = None,
     command_version: Optional[Literal["v1", "v2"]] = None,
   ) -> None:
@@ -6669,12 +6682,12 @@ class Pipettes:
       x_grouping_tolerance: containers within this X distance share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_storage_level: which TADM curves the channel keeps. None records none; only None until
+        TADM is verified on the device.
       clld_sensitivity: the capacitive search's sensitivity. `default_clld_sensitivity` when None.
       z_air: the tip bottom height to draw transport air at, in mm, in place of the pull-out
         distance. The aspirate height plus the pull-out distance when None.
       tadm: TADM settings; given, the aspiration is monitored.
-      tadm_storage_level: which TADM curves the channel keeps. None records none; only None until
-        TADM is verified on the device.
       container_segments: each container's cross-sections, sent as they are, per container. None
         builds them from each container's profile.
       command_version: "v1" or "v2" aspirate commands. What the firmware supports when None.
