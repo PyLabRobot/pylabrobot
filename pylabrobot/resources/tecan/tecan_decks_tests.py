@@ -3,6 +3,7 @@ import re
 import unittest
 
 from pylabrobot.resources import Coordinate, Deck
+from pylabrobot.resources.carrier import PlateHolder, ResourceHolder, create_homogeneous_resources
 from pylabrobot.resources.tecan.plate_carriers import TecanPlateCarrier
 from pylabrobot.resources.tecan.plates import TecanPlate
 from pylabrobot.resources.tecan.tecan_decks import TecanDeck
@@ -10,7 +11,6 @@ from pylabrobot.resources.tecan.tip_carriers import TecanTipCarrier
 from pylabrobot.resources.tecan.tip_creators import TecanTip, TipType
 from pylabrobot.resources.tecan.tip_racks import TecanTipRack
 from pylabrobot.resources.tecan.trash import TecanTrash, Trash_Container
-from pylabrobot.resources.carrier import PlateHolder, ResourceHolder, create_homogeneous_resources
 from pylabrobot.resources.tip_rack import TipSpot
 from pylabrobot.resources.utils import create_ordered_items_2d
 from pylabrobot.resources.well import Well
