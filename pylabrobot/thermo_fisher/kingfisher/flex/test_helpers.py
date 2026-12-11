@@ -21,6 +21,7 @@ def bdz_bytes(
   script: str = 'DTL 0 "unit test"\nTIM 1\nMOR 6\nPAU 1 "plate"\nPAU 2 "plate"\n',
   *,
   steps: str = "",
+  tip_plate_reference: bool = True,
   version: str = "4.1.0.2",
   plates: tuple[tuple[str, str], ...] = (("plate", "plate"),),
 ) -> bytes:
@@ -35,7 +36,7 @@ def bdz_bytes(
     "<ExportedData><Protocol><Run><PlateLayout><Plates /></PlateLayout>"
     '<Protocol name="unit test" IsExecutable="true" enabled="true"><Steps>'
     '<Tip name="tips" id="2ab24e9a-b88e-4d3b-8fc3-babbc5a7c742">'
-    '<Plates><Plate id="plate" /></Plates><Steps>'
+    "<Plates /><Steps>"
     f"{steps}</Steps></Tip></Steps></Protocol></Run></Protocol></ExportedData>"
   )
   layout = root.find("./Protocol/Run/PlateLayout/Plates")
@@ -50,10 +51,10 @@ def bdz_bytes(
     )
     group = ET.SubElement(ET.SubElement(plate, "Wells"), "Group", name="Plate")
     ET.SubElement(group, "Region", x="0", y="0", columns="12", rows="8")
-  tip_plate = root.find("./Protocol/Run/Protocol/Steps/Tip/Plates/Plate")
-  assert tip_plate is not None
-  if plates:
-    tip_plate.set("id", plates[0][0])
+  if tip_plate_reference:
+    tip_plates = root.find("./Protocol/Run/Protocol/Steps/Tip/Plates")
+    assert tip_plates is not None
+    ET.SubElement(tip_plates, "Plate", id=plates[0][0] if plates else "plate")
   ET.SubElement(root, "CommandScript").text = script
 
   def string(value: str) -> bytes:
