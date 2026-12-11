@@ -1,12 +1,17 @@
 import unittest
 import unittest.mock
+from typing import List
 from unittest.mock import call
 
+from pylabrobot.legacy.liquid_handling.backends.tecan.errors import TecanError
 from pylabrobot.legacy.liquid_handling.backends.tecan.EVO_backend import (
+  EVOArm,
   EVOBackend,
   LiHa,
+  Mca,
   RoMa,
 )
+from pylabrobot.legacy.liquid_handling.liquid_handler import LiquidHandler
 from pylabrobot.legacy.liquid_handling.standard import (
   GripDirection,
   Pickup,
@@ -502,3 +507,195 @@ class EVOTests(unittest.IsolatedAsyncioTestCase):
         call(module="C1", command="SFR", params=[2000, 600]),
       ]
     )
+
+
+class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
+  """`EVOArm.setup`: an arm answering Tecan error code 5 is not present and
+  gets nothing more sent; an arm whose axes are all initialized is left as
+  it is; any other arm gets its full bring-up (`_initialize`).
+  """
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.evo = EVOBackend(diti_count=8)
+    self.mock_send = unittest.mock.AsyncMock()
+    self.evo.send_command = self.mock_send  # type: ignore[method-assign]
+    self.evo._num_channels = 8
+    self.evo.mca = Mca(self.evo, EVOBackend.MCA)
+    self.evo.liha = LiHa(self.evo, EVOBackend.LIHA)
+    self.evo.roma = RoMa(self.evo, EVOBackend.ROMA)
+    EVOArm._pos_cache.clear()
+
+  def _fail_on(self, failing_command: str) -> None:
+    async def send_command(module, command, params=None):
+      if command == failing_command:
+        raise TecanError("not present", module, 5)
+      return {"data": []}
+
+    self.mock_send.side_effect = send_command
+
+  def _report_errors(self, errors: str) -> None:
+    async def send_command(module, command, params=None):
+      if command == "REE":
+        return {"data": [errors]}
+      if command == "RPX":
+        return {"data": [9866]}
+      return {"data": []}
+
+    self.mock_send.side_effect = send_command
+
+  def _sent(self) -> List[str]:
+    return [str(c.kwargs.get("command")) for c in self.mock_send.call_args_list]
+
+  async def test_mca_not_present_returns_false(self):
+    self._fail_on("REE")
+    self.assertFalse(await self.evo.mca.setup())
+    self.assertEqual(self._sent(), ["REE"])
+
+  async def test_initialized_arms_are_left_as_they_are(self):
+    for arm in (self.evo.roma, self.evo.mca):
+      with self.subTest(arm=type(arm).__name__):
+        self.mock_send.reset_mock()
+        self._report_errors("@@@@@")
+        self.assertTrue(await arm.setup())
+        self.assertEqual(self._sent(), ["REE"])
+
+  async def test_arm_with_an_uninitialized_axis_is_brought_up(self):
+    self._report_errors("@G@@@")
+    self.assertTrue(await self.evo.roma.setup())
+    sent = self._sent()
+    for command in ("PIA", "BMX", "PIX", "SAA"):
+      self.assertIn(command, sent)
+
+  async def test_mca_present_sends_pib_then_pia_then_parks(self):
+    async def send_command(module, command, params=None):
+      if command == "RPX":
+        return {"data": [9866]}
+      return {"data": []}
+
+    self.mock_send.side_effect = send_command
+    connected = await self.evo.mca.setup()
+
+    self.assertTrue(connected)
+    calls = self.mock_send.call_args_list
+    pib_call = call(EVOBackend.MCA, command="PIB")
+    pia_call = call(EVOBackend.MCA, command="PIA")
+    self.assertIn(pib_call, calls)
+    self.assertIn(pia_call, calls)
+    self.assertLess(calls.index(pib_call), calls.index(pia_call))
+    self.assertTrue([c for c in calls if c.kwargs.get("command") == "PAA"])
+
+  async def test_liha_not_present_returns_false_without_pix(self):
+    self._fail_on("REE")
+    connected = await self.evo.liha.setup()
+
+    self.assertFalse(connected)
+    pix_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIX"]
+    self.assertEqual(len(pix_calls), 0)
+
+  async def test_roma_not_present_returns_false_without_pix_or_park(self):
+    self._fail_on("REE")
+    connected = await self.evo.roma.setup()
+
+    self.assertFalse(connected)
+    pix_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIX"]
+    saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
+    self.assertEqual(len(pix_calls), 0)
+    self.assertEqual(len(saa_calls), 0)
+
+
+class RoMaAsArmTests(unittest.IsolatedAsyncioTestCase):
+  """A connected RoMa is the robotic arm `LiquidHandler` moves resources with."""
+
+  def _evo(self, roma_answers: str) -> EVOBackend:
+    evo = EVOBackend(diti_count=8)
+
+    async def send_command(module, command, params=None):
+      if command == "REE":
+        if module == EVOBackend.ROMA and roma_answers == "absent":
+          raise TecanError("Device not implemented", module, 5)
+        if module == EVOBackend.MCA:
+          raise TecanError("Device not implemented", module, 5)
+        return {"data": ["@@@@@"]}
+      return {"data": [8] if command == "RNT" else [2100]}
+
+    evo.send_command = send_command  # type: ignore[method-assign,assignment]
+    evo.io.setup = unittest.mock.AsyncMock()  # type: ignore[method-assign]
+    return evo
+
+  async def test_connected_roma_is_one_arm(self):
+    lh = LiquidHandler(backend=self._evo("present"), deck=EVO150Deck())
+    await lh.setup()
+    self.assertEqual(lh.backend.num_arms, 1)
+
+  async def test_without_roma_there_is_no_arm(self):
+    lh = LiquidHandler(backend=self._evo("absent"), deck=EVO150Deck())
+    await lh.setup()
+    self.assertEqual(lh.backend.num_arms, 0)
+    with self.assertRaisesRegex(RuntimeError, "No robotic arm"):
+      await lh.pick_up_resource(lh.deck.get_resource("wash_station"))
+
+
+class ParkPositionGeneralizationTests(unittest.IsolatedAsyncioTestCase):
+  """`_park_roma`/`_park_mca` derive their park X from the firmware-reported
+  axis range, so they hold across deck sizes with different rail travel.
+  """
+
+  def setUp(self) -> None:
+    super().setUp()
+    self.evo = EVOBackend(diti_count=8)
+    self.mock_send = unittest.mock.AsyncMock()
+    self.evo.send_command = self.mock_send  # type: ignore[method-assign]
+    self.evo._num_channels = 8
+    self.evo.liha = LiHa(self.evo, EVOBackend.LIHA)
+    self.evo.roma = RoMa(self.evo, EVOBackend.ROMA)
+    self.evo.mca = Mca(self.evo, EVOBackend.MCA)
+    # _pos_cache is shared by all EVOArm instances, including other tests'.
+    EVOArm._pos_cache.clear()
+
+  def _mock_rpx(self, value: int) -> None:
+    async def send_command(module, command, params=None):
+      if command == "RPX":
+        return {"data": [value]}
+      return {"data": None}
+
+    self.mock_send.side_effect = send_command
+
+  async def test_park_roma_x_scales_with_firmware_range(self):
+    for simulated_range in (4000, 9866, 19000):
+      with self.subTest(simulated_range=simulated_range):
+        self._mock_rpx(simulated_range)
+        self.mock_send.reset_mock()
+        await self.evo._park_roma()
+
+        saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
+        self.assertEqual(len(saa_calls), 1)
+        park_x = saa_calls[0].kwargs["params"][1]
+        self.assertEqual(park_x, simulated_range - self.evo._roma_park_x_margin)
+
+  async def test_park_mca_x_scales_with_firmware_range(self):
+    for simulated_range in (4000, 9866, 19000):
+      with self.subTest(simulated_range=simulated_range):
+        self._mock_rpx(simulated_range)
+        self.mock_send.reset_mock()
+        await self.evo._park_mca()
+
+        paa_calls = [
+          c
+          for c in self.mock_send.call_args_list
+          if c.args == (EVOBackend.MCA,) and c.kwargs.get("command") == "PAA"
+        ]
+        # second PAA call is the parking move (first raises the Z-axis)
+        park_x = paa_calls[1].kwargs["params"][0]
+        self.assertEqual(park_x, simulated_range - self.evo._mca_park_x_margin)
+
+  async def test_roma_park_x_margin_is_configurable(self):
+    self._mock_rpx(9866)
+    evo = EVOBackend(diti_count=8, roma_park_x_margin=500)
+    evo.send_command = self.mock_send  # type: ignore[method-assign]
+    evo.roma = RoMa(evo, EVOBackend.ROMA)
+    await evo._park_roma()
+
+    saa_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "SAA"]
+    park_x = saa_calls[-1].kwargs["params"][1]
+    self.assertEqual(park_x, 9866 - 500)
