@@ -1,9 +1,14 @@
 import unittest
 
+from pylabrobot.resources.corning.plates import (
+  cor_96_wellplate_360uL_Fb,
+  cor_96_wellplate_360uL_Fb_lid,
+)
 from pylabrobot.resources.hamilton.mfx_carriers import hamilton_mfx_carrier_L5_base
 from pylabrobot.resources.hamilton.mfx_modules import (
   hamilton_mfx_tiprackholder_standard,
 )
+from pylabrobot.resources.hamilton.plate_carriers import hamilton_plate_carrier_L5_ac
 
 from .carrier import (
   Carrier,
@@ -393,6 +398,56 @@ class CarrierTests(unittest.TestCase):
       pcs._update_resource_stack_location,
       resource_stack._did_assign_resource_callbacks,
     )
+
+
+class PlateHolderStackedLidTests(unittest.TestCase):
+  """Lids on plates that sit in a ResourceStack on a PlateHolder.
+
+  The stack's assignment callback also fires for the stack's descendants, so it is called with the
+  lid, whose parent is the plate and not the stack.
+  """
+
+  def setUp(self):
+    self.carrier = hamilton_plate_carrier_L5_ac(name="carrier")
+
+  def _stack_on_site(self, *plates: Plate, spot: int = 0) -> ResourceStack:
+    stack = ResourceStack(name=f"stack_{spot}", direction="z", resources=list(plates))
+    self.carrier[spot] = stack
+    return stack
+
+  def _reference_lid_z(self) -> float:
+    """Absolute z of a lid that was on its plate before the plate was stacked and placed."""
+    carrier = hamilton_plate_carrier_L5_ac(name="reference_carrier")
+    plate = cor_96_wellplate_360uL_Fb(name="reference_plate", with_lid=True)
+    carrier[0] = ResourceStack(name="reference_stack", direction="z", resources=[plate])
+    assert plate.lid is not None
+    return plate.lid.get_absolute_location().z
+
+  def _assert_lid_in_place(self, plate: Plate, stack: ResourceStack, stack_location):
+    self.assertTrue(plate.has_lid())
+    assert plate.lid is not None
+    self.assertEqual(stack.location, stack_location)
+    self.assertAlmostEqual(plate.lid.get_absolute_location().z, self._reference_lid_z())
+
+  def test_lid_assigned_after_stack_is_on_site(self):
+    plate = cor_96_wellplate_360uL_Fb(name="plate")
+    stack = self._stack_on_site(plate)
+    stack_location = stack.location
+
+    plate.assign_child_resource(cor_96_wellplate_360uL_Fb_lid(name="lid"))
+    self._assert_lid_in_place(plate, stack, stack_location)
+
+  def test_lid_assigned_to_the_stack_itself(self):
+    """A lid parked on top of the stack is a child of the stack, and not the lowest one."""
+    plate = cor_96_wellplate_360uL_Fb(name="plate")
+    stack = self._stack_on_site(plate)
+    stack_location = stack.location
+
+    lid = cor_96_wellplate_360uL_Fb_lid(name="lid")
+    stack.assign_child_resource(lid)
+    self.assertFalse(plate.has_lid())
+    self.assertIs(stack.get_top_item(), lid)
+    self.assertEqual(stack.location, stack_location)
 
 
 class MFXCarrierTests(unittest.TestCase):

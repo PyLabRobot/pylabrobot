@@ -58,6 +58,13 @@ openings are represented by rectangular bounds. Height-volume calibration, stack
 and lid geometry are not defined. Verify the physical fit and calibrate liquid heights before
 using this starter definition in a liquid-handling workflow.
 
+## Tubes
+
+| Description | Image | PLR definition |
+|-------------|-------|----------------|
+| Low DNA Binding Snap Cap Microcentrifuge Tube, 1.5 mL<br>Polypropylene, graduated, V-bottom<br>[3404-DLB (standard)](https://www.thermofisher.com/order/catalog/product/3404-DLB) · [3401-DLB (Sustain Series)](https://www.thermofisher.com/order/catalog/product/3401-DLB) | ![Thermo Scientific 1.5 mL low DNA binding tube](img/thermo_fisher/thermo_TS_low_dna_binding_tube_1500uL_Vb.webp) | `thermo_TS_low_dna_binding_tube_1500uL_Vb` |
+
+
 ## Troughs
 
 | Description               | Image              | PLR definition |
