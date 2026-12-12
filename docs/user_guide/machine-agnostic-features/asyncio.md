@@ -42,7 +42,7 @@ await asyncio.gather(drawer.open(), pick_up_plate())
 await star.core_grippers.place_resource(drawer)
 ```
 
-![The SCILA drawer opens while the STAR picks up the plate; the STAR places the plate once the drawer is open.](img/asyncio/gather-timeline.png)
+![The SCILA drawer opens while the STAR picks up the plate; the STAR places the plate once the drawer is open.](img/asyncio/gather-timeline.svg)
 
 Opening the drawer must be safe while the grippers move. If the drawer and the grippers share workspace or an interlock, await one before starting the other instead of overlapping them.
 
