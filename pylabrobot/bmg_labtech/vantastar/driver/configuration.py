@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from .responses import split_reply
+from pylabrobot.bmg_labtech.protocol.responses import split_reply
 
 logger = logging.getLogger(__name__)
 

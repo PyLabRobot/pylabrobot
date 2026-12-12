@@ -6,6 +6,12 @@ import random
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union, overload
 
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  LUMINESCENCE_NO_FILTER,
+  MonochromatorSettings,
+  get_well_identifier,
+)
+from pylabrobot.bmg_labtech.protocol.responses import GainFocus
 from pylabrobot.io.usb import USB
 from pylabrobot.lib.absorbance.results import AbsorbanceResult, AbsorbanceSpectrumResult
 from pylabrobot.lib.fluorescence.channels import FluorescenceChannel
@@ -17,17 +23,9 @@ from .configuration import VANTAstarConfiguration, configuration_from_json, read
 from .features.absorbance import Absorbance
 from .features.fluorescence import Fluorescence, VANTAstarZProfileResult
 from .features.luminescence import Luminescence
-from .features.measurement import (
-  DEFAULT_APERTURE_DISTANCE,
-  LUMINESCENCE_NO_FILTER,
-  MeasurementSettings,
-  MonochromatorSettings,
-  ShakeSettings,
-  _get_identifier,
-)
+from .features.measurement import DEFAULT_APERTURE_DISTANCE, MeasurementSettings, ShakeSettings
 from .features.temperature_controller import TemperatureController
 from .master import VANTAstarDriver, VANTAstarStatus
-from .responses import GainFocus
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +44,7 @@ _ENHANCED_DYNAMIC_RANGE_CEILING = 750_000_000
 
 def _get_identifiers(measured: List[Tuple[int, int]]) -> List[str]:
   """The identifiers of the measured wells (row, column), row by row."""
-  return [_get_identifier(row, column) for row, column in measured]
+  return [get_well_identifier(row, column) for row, column in measured]
 
 
 def _get_values(identifiers: List[str], values: Dict[str, float], what: str) -> Dict[str, float]:

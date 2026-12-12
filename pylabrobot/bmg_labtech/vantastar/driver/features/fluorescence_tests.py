@@ -5,6 +5,10 @@ import unittest
 from typing import Any, Dict
 from unittest import mock
 
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  compute_monochromator_settings,
+  get_plate_geometry,
+)
 from pylabrobot.bmg_labtech.vantastar.device_tests import (
   PHOTOCATALYST_WELLS,
   make_device,
@@ -12,10 +16,6 @@ from pylabrobot.bmg_labtech.vantastar.device_tests import (
   make_recorded_device,
 )
 from pylabrobot.bmg_labtech.vantastar.driver import master_tests
-from pylabrobot.bmg_labtech.vantastar.driver.features.measurement import (
-  compute_monochromator_settings,
-  get_plate_geometry,
-)
 from pylabrobot.bmg_labtech.vantastar.driver.responses_tests import (
   FLUORESCENCE_LAST_PAGE,
   GAIN_DATA,
