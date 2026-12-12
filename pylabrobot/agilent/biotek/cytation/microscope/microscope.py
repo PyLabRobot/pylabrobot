@@ -36,6 +36,7 @@ from .configuration import (
   parse_objective_configuration,
   parse_position_digits,
 )
+from .laser_autofocus import CytationLaserAutofocus
 
 if TYPE_CHECKING:
   from pylabrobot.agilent.biotek.plate_reader_base import BioTekPlateReaderDriver
@@ -95,6 +96,8 @@ class CytationMicroscope:
     # Imaging state
     self._filters: Optional[List[Optional[ImagingMode]]] = self.imaging_config.filters
     self._objectives: Optional[List[Optional[Objective]]] = self.imaging_config.objectives
+    self._laser_slot: Optional[int] = None
+    self.laser = CytationLaserAutofocus(self)
     self._objective_configurations: List[Optional[CytationObjectiveConfiguration]] = []
     self._focus_resolution: Optional[float] = None
     self._position_digits: Optional[int] = None
@@ -102,6 +105,7 @@ class CytationMicroscope:
     self._focal_height: Optional[FocalPosition] = None
     self._gain: Optional[Gain] = None
     self._imaging_mode: Optional[ImagingMode] = None
+    self._led_intensity = 10
     self._row: Optional[int] = None
     self._column: Optional[int] = None
     self._pos_x: Optional[float] = None
@@ -112,6 +116,8 @@ class CytationMicroscope:
   async def _on_setup(self) -> None:
     """Connect camera (if use_cam) and load filters/objectives from firmware."""
     self._clear_imaging_state()
+    self.laser.calibration = None
+    self._laser_slot = None
     self._objective_configurations = []
     self._focus_resolution = None
     self._position_digits = None
@@ -219,6 +225,7 @@ class CytationMicroscope:
     }
 
     self._filters = []
+    self._laser_slot = None
     for slot in range(1, 5):
       configuration = await self.driver.send_command("i", f"q{slot}")
       assert configuration is not None
@@ -227,6 +234,8 @@ class CytationMicroscope:
         self._filters.append(None)
       else:
         cytation_code = int(parts[0])
+        if self._model == "Cytation 5" and cytation_code == 1225010:
+          self._laser_slot = slot
         self._filters.append(cytation_code2imaging_mode.get(cytation_code, None))
 
     logger.info("Loaded filters: %s", self._filters)
@@ -410,6 +419,9 @@ class CytationMicroscope:
 
   async def set_imaging_mode(self, mode: ImagingMode, led_intensity: int = 10) -> None:
     """Set filter wheel position and LED."""
+    if type(led_intensity) is not int or not 1 <= led_intensity <= 10:
+      raise ValueError("led_intensity must be an integer between 1 and 10")
+    self._led_intensity = led_intensity
     if mode == self._imaging_mode:
       # Color brightfield has no single LED state to (re)enable; its colors are cycled per frame
       # during acquisition (see _acquire_color_brightfield_image).
@@ -471,7 +483,7 @@ class CytationMicroscope:
   async def set_focus(self, focal_position: FocalPosition) -> None:
     """Move focus motor to the specified height (mm)."""
     if focal_position == "machine-auto":
-      raise ValueError("focal_position cannot be 'machine-auto'. Use PLR's auto-focus instead.")
+      raise ValueError("Cytation does not support machine autofocus. Use an explicit focus method.")
 
     position = float(focal_position)
     if not math.isfinite(position) or position < 0:

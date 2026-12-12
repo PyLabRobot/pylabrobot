@@ -64,6 +64,7 @@ class TestOpticalConfiguration(unittest.IsolatedAsyncioTestCase):
       [None, ImagingMode.DAPI, ImagingMode.RFP, ImagingMode.TEXAS_RED],
     )
     self.assertEqual(self.microscope._imaging_mode_code(ImagingMode.DAPI), 2)
+    self.assertTrue(self.microscope.laser.available)
 
   def test_objective_record_preserves_optical_parameters(self) -> None:
     """Decode labels and optical values separately from the trailing status."""

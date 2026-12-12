@@ -43,6 +43,7 @@ class Cytation5(_CytationBase):
     """Discard optics and plate position assumptions after disconnecting."""
     super()._reset_state()
     self._tray_closed = False
+    self.microscope.laser.calibration = None
     self.microscope._clear_imaging_state()
 
   async def setup(self) -> None:
@@ -88,6 +89,7 @@ class Cytation5(_CytationBase):
       await self.microscope.led_off()
       await super().open(slow=slow)
       self._tray_closed = False
+      self.microscope.laser.calibration = None
       self.microscope._clear_sample_position()
 
   async def close(self, plate: Optional[Plate] = None, slow: bool = False) -> None:
@@ -123,6 +125,7 @@ class Cytation5(_CytationBase):
         if not self._closing:
           await self.close(slow=self._slow_mode is True)
           self._plate = plate
+      self.microscope.laser.calibration = None
       self.microscope._clear_sample_position()
       return response
 
@@ -140,5 +143,6 @@ class Cytation5(_CytationBase):
       await self.microscope.led_off()
       response = await super().home()
       self._tray_closed = False
+      self.microscope.laser.calibration = None
       self.microscope._clear_imaging_state()
       return response

@@ -162,6 +162,15 @@ class TestColorBrightfield(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(NotImplementedError):
       await backend.set_imaging_mode(ImagingMode.COLOR_BRIGHTFIELD, led_intensity=10)
 
+  async def test_machine_focus_does_not_invoke_software_laser_search(self):
+    """Unsupported instrument autofocus must not silently select a Python algorithm."""
+    backend, driver = _make_backend()
+    backend.laser.autofocus = unittest.mock.AsyncMock()
+    with self.assertRaisesRegex(ValueError, "machine autofocus"):
+      await backend.set_focus("machine-auto")
+    backend.laser.autofocus.assert_not_awaited()
+    driver.send_command.assert_not_awaited()
+
 
 class TestStage(unittest.IsolatedAsyncioTestCase):
   """Stage targets retain motor-step precision and use firmware field widths."""
