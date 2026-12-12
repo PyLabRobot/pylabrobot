@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _DEFAULT_READ_TRANSFER_SIZE = 4000
+
+# A stalled IN endpoint fails every read at once until its halt is cleared. One clear ends a
+# passing stall, and a second covers a stall that raced the first; a third stall in a row with
+# no transfer between them means the device keeps stalling, so the read raises it rather than
+# clearing and reading again without end.
+_MAX_CONSECUTIVE_STALLS = 3
 
 
 @dataclass
@@ -108,6 +115,7 @@ class USB(IOBase):
     self.dev: Optional[usb.core.Device] = None  # TODO: make this a property
     self.read_endpoint: Optional[usb.core.Endpoint] = None
     self.write_endpoint: Optional[usb.core.Endpoint] = None
+    self._consecutive_stalls = 0
 
     # Reads and writes use separate single-worker executors. The reader thread parks a long
     # blocking read on its worker; sharing one worker with writes would let that read starve
@@ -204,7 +212,13 @@ class USB(IOBase):
       endpoint: The endpoint address to read from. If `None`, use the default read endpoint.
 
     Returns:
-      A bytearray containing the data read, or None if no data was received.
+      A bytearray containing the data read, or None if no data was received: the read timed
+      out, or the endpoint had stalled and its halt was cleared.
+
+    Raises:
+      usb.core.USBError: any other failure, such as a device that is gone, or an endpoint that
+        stalls `_MAX_CONSECUTIVE_STALLS` times in a row with no transfer between. Such a read
+        fails at once, so returning None would have callers retry it in a tight loop.
     """
 
     if self.dev is None or self.read_endpoint is None:
@@ -225,13 +239,23 @@ class USB(IOBase):
         read_size,
         timeout=int(timeout * 1000),  # timeout in ms
       )
+    except usb.core.USBTimeoutError:
+      return None  # No data available (yet).
+    except usb.core.USBError as error:
+      if error.errno != errno.EPIPE:
+        raise
+      self._consecutive_stalls += 1
+      if self._consecutive_stalls >= _MAX_CONSECUTIVE_STALLS:
+        self._consecutive_stalls = 0
+        raise
+      logger.warning("%s read endpoint stalled; clearing its halt: %s", self._unique_id, error)
+      self.dev.clear_halt(ep)
+      return None
 
-      if res is not None:
-        return bytearray(res)
-      return None
-    except usb.core.USBError:
-      # No data available (yet), this will give a timeout error. Don't reraise.
-      return None
+    self._consecutive_stalls = 0
+    if res is not None:
+      return bytearray(res)
+    return None
 
   async def read(
     self,
@@ -247,6 +271,10 @@ class USB(IOBase):
       size: The maximum number of bytes to read. If `None`, read until a short transfer or
         timeout, using a 4,000-byte buffer rounded up to a multiple of the endpoint packet size.
       endpoint: The endpoint address to read from. If `None`, use the configured read endpoint.
+
+    Raises:
+      TimeoutError: no response arrived within the timeout.
+      usb.core.USBError: the read failed, as `_read_packet` raises it.
     """
 
     if self.dev is None or self.read_endpoint is None:
@@ -453,6 +481,7 @@ class USB(IOBase):
     if len(devices) > 1:
       logger.warning("Multiple devices found. Using the first one.")
     self.dev = devices[0]
+    self._consecutive_stalls = 0
 
     logger.info("Found USB device.")
 
