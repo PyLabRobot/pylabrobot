@@ -2447,6 +2447,32 @@ class TestTipHandling(unittest.IsolatedAsyncioTestCase):
     stop_disc = await pipettes.request_stop_disc_z_position(0)
     self.assertAlmostEqual(stop_disc - bottom, tip.get_size_z() - tip.fitting_depth, places=1)
 
+  async def test_restored_origin_follows_the_mounted_tip_without_a_pick_up(self):
+    """A restart restores the recorded spot, which the name of a sorted tip cannot tell us."""
+    from pylabrobot.resources.hamilton import hamilton_96_tiprack_300uL
+
+    pipettes, rack, sent = await channels_over_a_rack()
+    shaft = pipettes.shaft(0)
+    assert shaft is not None
+    source, origin = rack.get_item("A1"), rack.get_item("A2")
+    with self.assertRaisesRegex(RuntimeError, "no modelled tip"):
+      pipettes.restore_tip_origin(0, source)
+    tip = source.tip_for_pickup()
+    shaft.mount_tip(tip)
+    with self.assertRaisesRegex(RuntimeError, "not picked up"):
+      await pipettes.return_tips()
+    with self.assertRaisesRegex(ValueError, "already holds"):
+      pipettes.restore_tip_origin(0, origin)
+    other = hamilton_96_tiprack_300uL(name="other")
+    with self.assertRaisesRegex(ValueError, "not on the deck"):
+      pipettes.restore_tip_origin(0, other.get_item("A1"))
+    origin.unassign_tip()
+    pipettes.restore_tip_origin(0, origin)
+    self.assertEqual(sent, [])
+    await pipettes.return_tips()
+    self.assertIs(origin.tip, tip)
+    self.assertIsNone(source.tip)
+
   async def test_a_returned_tip_is_back_in_its_spot(self):
     pipettes, rack, sent = await channels_over_a_rack()
     spot = rack.get_item("A1")

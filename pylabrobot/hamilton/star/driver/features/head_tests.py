@@ -474,6 +474,29 @@ class TestHead96Tips(unittest.IsolatedAsyncioTestCase):
       await self.head.drop_tips(self.tip_rack, channel="H12", tip_spot="D6")
     self.assertEqual(self.sent, [])
 
+  async def test_restore_known_origins_without_a_pick_up(self):
+    """Loading already mounted tips preserves their original positions without sending commands."""
+    tips = [spot.tip for spot in self.tip_rack.get_all_items()]
+    with self.assertRaisesRegex(RuntimeError, "no modelled tip"):
+      self.head.restore_tip_origin("A1", self.tip_rack.get_item("A1"))
+    for spot in self.tip_rack.get_all_items():
+      channel = self.tip_rack.get_child_identifier(spot)
+      self.head_resource.get_item(channel).mount_tip(spot.tip_for_pickup())
+      self.head.restore_tip_origin(channel, spot)
+    self.assertEqual(self.sent, [])
+    await self.head.return_tips()
+    self.assertEqual([spot.tip for spot in self.tip_rack.get_all_items()], tips)
+
+  async def test_a_restored_tip_without_an_origin_still_blocks_return(self):
+    """Restoring part of a head must not fill in the missing spot by position."""
+    for channel in ("A1", "B1"):
+      spot = self.tip_rack.get_item(channel)
+      self.head_resource.get_item(channel).mount_tip(spot.tip_for_pickup())
+    self.head.restore_tip_origin("A1", self.tip_rack.get_item("A1"))
+    with self.assertRaisesRegex(RuntimeError, "did not stand under"):
+      await self.head.return_tips()
+    self.assertEqual(self.sent, [])
+
   async def test_return_tips_puts_them_back_under_the_channels_that_took_them(self):
     rack = self.frameless_tip_rack
     rack.get_item("A2").unassign_tip()
