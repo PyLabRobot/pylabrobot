@@ -5,7 +5,7 @@ from abc import ABCMeta
 from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from pylabrobot.agilent.biotek._reader import _BioTekReader
+from pylabrobot.agilent.biotek._reader import BioTekHandshakeError, _BioTekReader
 from pylabrobot.agilent.biotek.plate_reader_protocol import (
   encode_absorbance,
   parse_assay_response,
@@ -82,7 +82,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
     """Identify the reader, retrying at the alternate supported baud rate."""
     try:
       await super()._initialize_reader()
-    except TimeoutError:
+    except (TimeoutError, BioTekHandshakeError):
       await self.io.set_baudrate(38_461)
       await super()._initialize_reader()
 
@@ -180,7 +180,8 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         await self.set_plate(plate)
       await super().close()
 
-  async def home(self):
+  async def home(self) -> Optional[bytes]:
+    """Home the reader axes through the imager-controller command."""
     return await self.send_command("i", "x")
 
   async def set_temperature(self, temperature: float):
@@ -237,10 +238,10 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
       result[row_idx][col_idx] = value
     return result
 
-  async def set_plate(self, plate: Plate):
+  async def set_plate(self, plate: Plate) -> Optional[bytes]:
     async with self._operation():
       if plate is self._plate:
-        return
+        return None
       await self._require_rdop22()
 
       rows = plate.num_items_y
@@ -277,7 +278,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         "\x03"
       )
 
-      resp = await self.send_command("y", cmd, timeout=1)
+      resp = await self.send_command("y", cmd, timeout=20)
       parse_response(resp, "y")
       self._plate = plate
       return resp
@@ -297,6 +298,13 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
     except TimeoutError:
       await self._disconnect()
       return None
+
+  async def _prepare_microscopy(self, plate: Plate) -> None:
+    """Load the imaging plate, allowing an integrated reader to check the tray."""
+    await self.set_plate(plate)
+
+  async def _prepare_plate_read(self) -> None:
+    """Allow an integrated microscope to release its optics before a reader operation."""
 
   async def read_absorbance(
     self,
@@ -327,6 +335,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         len(wells),
       )
       await self.set_plate(plate)
+      await self._prepare_plate_read()
 
       all_data: List[List[Optional[float]]] = [
         [None for _ in range(plate.num_items_x)] for _ in range(plate.num_items_y)
@@ -392,6 +401,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         len(wells),
       )
       await self.set_plate(plate)
+      await self._prepare_plate_read()
 
       cmd = f"3{14220 + int(1000 * focal_height)}\x03"
       await self.send_command("t", cmd)
@@ -470,6 +480,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         len(wells),
       )
       await self.set_plate(plate)
+      await self._prepare_plate_read()
 
       cmd = f"{614220 + int(1000 * focal_height)}\x03"
       await self.send_command("t", cmd)
@@ -532,6 +543,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
 
     async def shake_maximal_duration():
       async with self._operation():
+        await self._prepare_plate_read()
         shake_type_bit = str(shake_type.value)
         duration = str(max_duration).zfill(3)
         assert 1 <= frequency <= 6, "Frequency must be between 1 and 6"
