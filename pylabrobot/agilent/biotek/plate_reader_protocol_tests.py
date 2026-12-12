@@ -71,6 +71,33 @@ def test_fluorescence_checksum(excitation: int, emission: int, checksum: str) ->
   assert not packet.endswith("\x03")
 
 
+@pytest.mark.parametrize("wavelength, bandwidth", [(500, 9), (620, 30), (700, 50)])
+def test_monochromator_luminescence_layout(wavelength: int, bandwidth: int) -> None:
+  """The monochromator path replaces broadband selection without enabling excitation."""
+  packet = encode_luminescence(
+    (1, 3, 1, 3),
+    10,
+    emission_wavelength=wavelength,
+    emission_bandwidth=bandwidth,
+    gain=150,
+    dynamic_range="standard",
+  )
+  optics = packet[37:-3]
+  assert len(packet) == 88
+  assert optics[:14] == f"2500010020{bandwidth:03}0"
+  assert optics[14:28] == f"-001000{wavelength:04}000"
+  assert optics[28:] == "00000000000000001500"
+  assert packet[-3:] == f"{sum(packet[4:-3].encode()) % 256:03}"
+
+
+@pytest.mark.parametrize("gain", [0, 25, 150, 255])
+def test_luminescence_detector_settings(gain: int) -> None:
+  """PMT sensitivity and standard range occupy the shared optical record tail."""
+  packet = encode_luminescence((1, 3, 1, 3), 10, gain=gain, dynamic_range="standard")
+  assert packet[-7:-3] == f"{gain:03}0"
+  assert packet[-3:] == f"{sum(packet[4:-3].encode()) % 256:03}"
+
+
 def test_assay_reply() -> None:
   """Accept the recorded D reply used by the existing reader tests."""
   assert parse_assay_response(ASSAY_REPLY) == b"000000000000001000000000049"
@@ -188,7 +215,7 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
           await self.reader.read_absorbance(self.plate, self.plate["A1"], 580)
         assert call(b"O") not in self.io.write.call_args_list
 
-  def _patch_luminescence_read(self, plate: Plate) -> Tuple[AsyncMock, AsyncMock]:
+  def _patch_optical_read(self, plate: Plate) -> Tuple[AsyncMock, AsyncMock]:
     """Bypass geometry and temperature, replying to every acquisition with one well."""
     self.reader._plate = plate
     patches = (
@@ -205,7 +232,7 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
 
   async def test_luminescence_duration_conversion(self) -> None:
     """Fractional and whole-second durations use the same 20 ms counter."""
-    _, send_command = self._patch_luminescence_read(self.plate)
+    _, send_command = self._patch_optical_read(self.plate)
     for duration, ticks in ((0.2, 10), (0.4, 20), (1, 50), (1.2, 60), (20, 1000), (60, 3000)):
       with self.subTest(duration=duration):
         send_command.reset_mock()
@@ -220,7 +247,7 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
     from pylabrobot.resources import biorad_384_wellplate_50uL_Vb
 
     plate = biorad_384_wellplate_50uL_Vb("plate")
-    read_until, send_command = self._patch_luminescence_read(plate)
+    read_until, send_command = self._patch_optical_read(plate)
     for selection, counts in ((["A1:P24"], [384]), (["A1:B2", "P24"], [4, 1])):
       with self.subTest(selection=selection):
         send_command.side_effect = [b"0000\x03"] + [ASSAY_REPLY, b"\x060000\x03"] * len(counts)
@@ -257,6 +284,96 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
           await self.reader.read_fluorescence(self.plate, self.plate["A1"], 300, 400, 6)
         assert send.await_count == len(replies)
         self.io.read.assert_not_called()
+
+  async def test_invalid_luminescence_optics_before_movement(self) -> None:
+    """Reject unsupported wavelengths and incoherent bandwidth selection before I/O."""
+    for options in (
+      {"emission_wavelength": 249},
+      {"emission_wavelength": 701},
+      {"emission_wavelength": 620.5},
+      {"emission_bandwidth": 30},
+      {"emission_wavelength": 620, "emission_bandwidth": 51},
+      {"emission_wavelength": 620, "emission_bandwidth": True},
+      {"gain": 256},
+      {"dynamic_range": "auto"},
+    ):
+      with self.subTest(options=options):
+        with pytest.raises(ValueError):
+          await self.reader.read_luminescence(self.plate, self.plate["A3"], 6, 0.2, **options)
+        self.io.write.assert_not_called()
+
+  async def test_invalid_optics_do_not_touch_hardware(self) -> None:
+    """Reject malformed PMT, slit, flash and path settings before any connection use."""
+    for options in (
+      {"gain": 24},
+      {"gain": 256},
+      {"gain": True},
+      {"gain": 100.5},
+      {"dynamic_range": "auto"},
+      {"read_from": "side"},
+      {"excitation_bandwidth": 2},
+      {"emission_bandwidth": 51},
+      {"excitation_bandwidth": 10.5},
+      {"flashes": 0},
+      {"flashes": 256},
+      {"flashes": True},
+      {"lamp_energy": "medium"},
+    ):
+      with self.subTest(options=options):
+        with pytest.raises(ValueError):
+          await self.reader.read_fluorescence(self.plate, self.plate["A3"], 360, 620, 6, **options)
+        self.io.write.assert_not_called()
+
+  async def test_monochromator_luminescence_probe_and_metadata(self) -> None:
+    """The selected probe and recorded metadata must agree."""
+    _, send = self._patch_optical_read(self.plate)
+    send.side_effect = [b"0000\x03", ASSAY_REPLY, b"\x060000\x03"]
+    with patch.object(self.reader, "query_capability", return_value=b"11" + b"0" * 15):
+      result = await self.reader.read_luminescence(
+        self.plate, self.plate["A1"], 6, 0.2, emission_wavelength=620, emission_bandwidth=30
+      )
+    assert send.call_args_list[0] == call("t", "620220\x03")
+    assert result[0].emission_wavelength == 620
+    assert result[0].emission_bandwidth == 30
+    assert result[0].data[0][0] == 3
+
+  async def test_bottom_read_skips_probe_and_extends_deadline(self) -> None:
+    """A bottom read does not position the top probe, even for a full plate."""
+    read, send = self._patch_optical_read(self.plate)
+    send.side_effect = [ASSAY_REPLY, b"\x060000\x03"]
+    await self.reader.read_fluorescence(
+      self.plate, self.plate.get_all_items(), 360, 620, 6, read_from="bottom", flashes=255
+    )
+    assert [c.args[0] for c in send.call_args_list] == ["D", "O"]
+    assert send.call_args_list[0].args[1][37:44] == "3400255"
+    assert read.call_args.kwargs["timeout"] > 120
+
+  async def test_bandwidth_capability_before_movement(self) -> None:
+    """Reject unsupported widths before setting plate geometry."""
+    for capability, bandwidth, error in (
+      (UNSUPPORTED, 10, NotImplementedError),
+      (b"11" + b"0" * 15, 3, ValueError),
+    ):
+      with (
+        self.subTest(capability=capability, bandwidth=bandwidth),
+        patch.object(self.reader, "query_capability", return_value=capability),
+        patch.object(self.reader, "set_plate") as set_plate,
+        pytest.raises(error),
+      ):
+        await self.reader.read_fluorescence(
+          self.plate, self.plate["A3"], 360, 620, 6, excitation_bandwidth=bandwidth
+        )
+      set_plate.assert_not_awaited()
+      self.io.write.assert_not_called()
+
+  async def test_rejected_luminescence_assay_stops_before_start(self) -> None:
+    _, send = self._patch_optical_read(self.plate)
+    for reply in (ASSAY_REPLY[:10] + b"1" + ASSAY_REPLY[11:], b"0A01\x03"):
+      with self.subTest(reply=reply):
+        send.side_effect = [b"0000\x03", reply]
+        with pytest.raises((ValueError, RuntimeError)):
+          await self.reader.read_luminescence(self.plate, self.plate["A1"], 6, 0.2)
+        assert call("O") not in send.call_args_list
 
   async def test_capability_cache_resets_on_connection(self) -> None:
     """A reconnect may have a different capability set."""
