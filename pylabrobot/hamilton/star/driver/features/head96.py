@@ -642,11 +642,7 @@ class Head96(Head):
         for shaft, spot in pairs:
           tip = spot.tip_for_pickup()
           shaft.mount_tip(tip)
-          # One spot per tip: what another channel remembers of this tip is out of date.
-          self._tip_pick_up_spots = {
-            k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
-          }
-          self._tip_pick_up_spots[shaft.name] = (tip, spot)
+          self._remember_pick_up(shaft.name, tip, spot)
       await self._record_after_tip_command(command_error)
     await self.dispensing_drive_request_uL_position()
 
@@ -742,6 +738,38 @@ class Head96(Head):
             shaft.release_tip()
       await self._record_after_tip_command(command_error)
     await self.dispensing_drive_request_uL_position()
+
+  def _remember_pick_up(self, channel: str, tip: Tip, spot: TipSpot) -> None:
+    """A tip may have moved between channels. Only its last pick-up counts."""
+    self._tip_pick_up_spots = {k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip}
+    self._tip_pick_up_spots[channel] = (tip, spot)
+
+  def restore_tip_origin(self, channel: str, spot: TipSpot) -> None:
+    """Restore a known pick-up spot for an already modelled tip after a restart.
+
+    This only updates the model. Supply the recorded spot, which can differ from the
+    spot that made the tip. Leave the origin unknown if no such record exists.
+    `return_tips` still checks that the spot is on the deck when called.
+
+    Args:
+      channel: a channel identifier on the head, e.g. "A1".
+      spot: the spot the mounted tip was last picked up from.
+
+    Raises:
+      RuntimeError: If there is no modelled tip on the channel.
+      ValueError: If the spot is off the deck or already holds another tracked tip.
+    """
+    if self.resource is None:
+      raise RuntimeError("the head is not modelled")
+    shaft = self.resource.get_item(channel)
+    tip = shaft.tip
+    if not isinstance(tip, Tip):
+      raise RuntimeError(f"channel {channel} carries no modelled tip")
+    if self._driver.deck is None or not spot.is_in_subtree_of(self._driver.deck):
+      raise ValueError("the recorded tip spot is not on the deck")
+    if spot.tracks_tips and spot.has_tip():
+      raise ValueError("the recorded tip spot already holds a tip")
+    self._remember_pick_up(shaft.name, tip, spot)
 
   async def return_tips(self, **kwargs) -> None:
     """Put the head's tips back in the tip rack they were picked up from.

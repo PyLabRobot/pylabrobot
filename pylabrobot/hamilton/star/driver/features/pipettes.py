@@ -4736,11 +4736,7 @@ class Pipettes:
         for channel, spot in zip(in_batch, spots):
           tip = batch_tips[channel]
           if self.get_mounted_tip(channel) is tip:
-            # One spot per tip: what another channel remembers of this tip is out of date.
-            self._tip_pick_up_spots = {
-              k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
-            }
-            self._tip_pick_up_spots[channel] = (tip, spot)
+            self._remember_pick_up(channel, tip, spot)
 
   # -- tip drop --------------------------------------------------
 
@@ -5056,6 +5052,37 @@ class Pipettes:
           dropped[channel] and tip is not None and isinstance(place, TipSpot) and place.tracks_tips
         ):
           place.assign_tip(tip)
+
+  def _remember_pick_up(self, channel: int, tip: Tip, spot: TipSpot) -> None:
+    """A tip may have moved between channels. Only its last pick-up counts."""
+    self._tip_pick_up_spots = {k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip}
+    self._tip_pick_up_spots[channel] = (tip, spot)
+
+  def restore_tip_origin(self, channel: int, spot: TipSpot) -> None:
+    """Restore a known pick-up spot for an already modelled tip after a restart.
+
+    This only updates the model. Supply the recorded spot, which can differ from the
+    spot that made the tip. Leave the origin unknown if no such record exists.
+    `return_tips` still checks that the spot is on the deck when called.
+
+    Args:
+      channel: the channel carrying the tip, 0-indexed from the back.
+      spot: the spot the mounted tip was last picked up from.
+
+    Raises:
+      RuntimeError: If there is no modelled tip on the channel.
+      ValueError: If the spot is off the deck or already holds another tracked tip.
+    """
+    if not 0 <= channel < self.num_channels:
+      raise ValueError(f"invalid channel {channel}")
+    tip = self.get_mounted_tip(channel)
+    if not isinstance(tip, Tip):
+      raise RuntimeError(f"channel {channel} carries no modelled tip")
+    if self._driver.deck is None or not spot.is_in_subtree_of(self._driver.deck):
+      raise ValueError("the recorded tip spot is not on the deck")
+    if spot.tracks_tips and spot.has_tip():
+      raise ValueError("the recorded tip spot already holds a tip")
+    self._remember_pick_up(channel, tip, spot)
 
   async def return_tips(self, use_channels: Optional[List[int]] = None, **kwargs) -> None:
     """Put each channel's tip back in the tip spot it was picked up from, as legacy does.
