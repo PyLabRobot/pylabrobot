@@ -10,7 +10,11 @@ from pylabrobot.agilent.biotek.cytation.microscope.microscope import (
 
 
 class Cytation5(_CytationBase):
-  """Agilent BioTek Cytation 5. Adds a camera, reached through :attr:`microscope`."""
+  """Agilent BioTek Cytation 5. Adds a camera, reached through :attr:`microscope`.
+
+  Pass ``port`` for an OS serial port or ``device_id`` for a direct FTDI connection.
+  If neither is supplied, setup uses the default FTDI adapter.
+  """
 
   _model_name = "Agilent BioTek Cytation 5"
 
@@ -21,8 +25,9 @@ class Cytation5(_CytationBase):
     device_id: Optional[str] = None,
     imaging_config: Optional[CytationImagingConfig] = None,
     use_cam: bool = True,
+    port: Optional[str] = None,
   ):
-    super().__init__(name=name, device_id=device_id)
+    super().__init__(name=name, device_id=device_id, port=port)
 
     self.microscope = CytationMicroscope(
       driver=self,

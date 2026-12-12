@@ -9,6 +9,7 @@ from typing import List, Literal, Optional, Sequence, Tuple
 
 from pylabrobot.agilent.biotek._reader import _BioTekReader
 from pylabrobot.agilent.biotek.results import AbsorbanceResult
+from pylabrobot.io.ftdi import FTDI
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,8 @@ class SynergyHT(_BioTekReader):
     timeout: Command timeout in seconds.
     read_timeout: Time allowed for a complete absorbance measurement, in seconds.
   """
+
+  io: FTDI
 
   def __init__(
     self,
