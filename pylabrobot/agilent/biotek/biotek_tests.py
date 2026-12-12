@@ -359,7 +359,6 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
     self.backend.io.write.assert_any_call(b"D")
     self.backend.io.write.assert_any_call(
       b"0084010101081200012001000011001000001350001002002000485000052800000000000000000021001119"
-      b"\x03"
     )
     self.backend.io.write.assert_any_call(b"O")
 
