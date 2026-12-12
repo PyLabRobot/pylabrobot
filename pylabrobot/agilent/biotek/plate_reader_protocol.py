@@ -1,4 +1,4 @@
-"""Framing and endpoint absorbance records for the BioTek RDOP22 protocol."""
+"""Framing and endpoint assay records for the BioTek RDOP22 protocol."""
 
 from typing import Optional, Tuple
 
@@ -63,4 +63,25 @@ def encode_absorbance(
   read_event = "1001000001"
   optics = "0" + ("6" if extended_optics else "") + "00008"
   optics += ("000" if extra_read_field else "") + f"{wavelength:04}"
+  return encode_assay(header + read_event + optics)
+
+
+def encode_luminescence(bounds: Tuple[int, int, int, int], integration_ticks: int) -> str:
+  """Encode a broadband endpoint luminescence assay with one-based, inclusive bounds.
+
+  The record selects the broadband luminescence path, gain 135 and the extended
+  dynamic range.
+
+  Args:
+    bounds: First row, first column, last row and last column of the read rectangle.
+    integration_ticks: Integration time per well in 20 ms ticks, from 1 to 3000.
+  """
+  min_row, min_col, max_row, max_col = bounds
+  if not (1 <= min_row <= max_row <= 99 and 1 <= min_col <= max_col <= 99):
+    raise ValueError("BioTek assay bounds must be ordered and between 1 and 99")
+  if not 1 <= integration_ticks <= 3000:
+    raise ValueError("BioTek luminescence integration must be 1-3000 ticks")
+  header = f"01{min_row:02}{min_col:02}{max_row:02}{max_col:02}0001200100001"
+  read_event = "1001000001"
+  optics = f"230{integration_ticks:04}0200200-001000-003000" + "0" * 16 + "1351"
   return encode_assay(header + read_event + optics)
