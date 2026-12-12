@@ -325,6 +325,13 @@ class ReplyRouter:
     else:
       matched.loop.call_soon_threadsafe(matched.fut.set_result, resp)
 
+  def _fail_waiting(self, error: BaseException) -> None:
+    """Fail every waiting command with `error`, and take it off the list."""
+    with self._waiting_tasks_lock:
+      waiting, self._waiting_tasks = self._waiting_tasks, []
+    for task in waiting:
+      task.loop.call_soon_threadsafe(_set_exception_unless_done, task.fut, error)
+
   def _reading_thread_main(self) -> None:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -339,7 +346,9 @@ class ReplyRouter:
 
     On each iteration, read the USB port. If a response is received, parse it and check if it is
     relevant to any of the tasks. If so, complete the future and remove the task from the
-    list. If a task has timed out, complete the future with a `TimeoutError`.
+    list. If a task has timed out, complete the future with a `TimeoutError`. A read that fails
+    with anything but a timeout fails every waiting command with that error, since no reply will
+    come for them; the reading goes on for the commands sent after it.
     """
 
     while not self._reading_thread_stop.is_set():
@@ -350,20 +359,26 @@ class ReplyRouter:
         continue
 
       try:
-        resp = (await self.io.read()).decode("utf-8")
+        data = await self.io.read()
       except TimeoutError:
         continue
+      except Exception as e:
+        logger.warning("Reading from the machine failed, so the waiting commands fail: %r", e)
+        # The waiting commands raise this error, so it must not carry this coroutine's frame,
+        # which keeps running: a caller that clears the frames of an error it caught, as
+        # `unittest`'s `assertRaises` does, would close this coroutine and stop the reading.
+        if e.__traceback__ is not None:
+          e = e.with_traceback(e.__traceback__.tb_next)
+        self._fail_waiting(e)
+        continue
 
-      self._handle_reply(resp)
+      self._handle_reply(data.decode("utf-8"))
 
   def _fail_link(self, error: BaseException) -> None:
     """Fail every waiting command because the link to the machine is down, and remember why."""
     logger.error("The link to the machine failed, so the reply router stopped reading: %r", error)
     self._link_error = error
-    with self._waiting_tasks_lock:
-      waiting, self._waiting_tasks = self._waiting_tasks, []
-    for task in waiting:
-      task.loop.call_soon_threadsafe(_set_exception_unless_done, task.fut, error)
+    self._fail_waiting(error)
 
   async def _drain(self) -> None:
     """Read replies on the owner loop from `start` until `stop`, with or without a command waiting.

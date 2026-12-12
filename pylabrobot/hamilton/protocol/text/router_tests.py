@@ -12,10 +12,13 @@ ROUTER_LOGGER = "pylabrobot.hamilton.protocol.text.router"
 
 
 class FakeTransport:
-  """A link whose replies are queued by the test, and whose writes can be made to fail."""
+  """A link whose replies are queued by the test, and whose writes can be made to fail.
+
+  A reply that is an exception is raised by `read` instead of returned, as a failed link would.
+  """
 
   def __init__(self, fail_writes: bool = False):
-    self.replies: "queue.Queue[bytes]" = queue.Queue()
+    self.replies: "queue.Queue[Union[bytes, BaseException]]" = queue.Queue()
     self.written: List[bytes] = []
     self.fail_writes = fail_writes
 
@@ -26,9 +29,12 @@ class FakeTransport:
 
   async def read(self) -> bytes:
     try:
-      return self.replies.get(timeout=0.01)
+      reply = self.replies.get(timeout=0.01)
     except queue.Empty:
       raise TimeoutError from None
+    if isinstance(reply, BaseException):
+      raise reply
+    return reply
 
 
 class LoopBoundTransport:
@@ -133,6 +139,27 @@ class TestReplyRouter(unittest.IsolatedAsyncioTestCase):
       with self.assertRaises(ConnectionError):
         await r.send("C0QWid0005", id_=5)
       self.assertEqual(r._waiting_tasks, [])
+    finally:
+      r.stop()
+
+  async def test_a_failed_read_fails_the_waiting_commands_and_the_reading_goes_on(self):
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      first = asyncio.ensure_future(r.send("C0QWid0010", id_=10))
+      second = asyncio.ensure_future(r.send("C0RTid0011", id_=11))
+      await asyncio.sleep(0.05)
+      transport.replies.put(ConnectionError("the device was disconnected"))
+      for sent in (first, second):
+        with self.assertRaisesRegex(ConnectionError, "the device was disconnected"):
+          await asyncio.wait_for(sent, 2)
+      self.assertEqual(r._waiting_tasks, [])
+
+      after = asyncio.ensure_future(r.send("C0QWid0012", id_=12))
+      await asyncio.sleep(0.05)
+      transport.replies.put(b"C0QWid0012er00/00qw1")
+      self.assertEqual(await asyncio.wait_for(after, 2), "C0QWid0012er00/00qw1")
     finally:
       r.stop()
 
