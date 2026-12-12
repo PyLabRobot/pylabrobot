@@ -251,6 +251,24 @@
     "manager": "https://discuss.pylabrobot.org/u/rickwierenga"
   },
   {
+    "id": "biorad-cfx-opus-96",
+    "needs_hardware_testing": true,
+    "vendor": "Bio-Rad",
+    "name": "CFX Opus 96",
+    "kind": "qPCR machine",
+    "capabilities": [
+      "qPCR",
+      "thermocycling"
+    ],
+    "status": "wip",
+    "api": "pylabrobot.biorad.CFXOpus",
+    "api_version": "v1",
+    "code_slug": "biorad/cfx_opus",
+    "doc_slug": "biorad/cfx-opus/hello-world",
+    "oem": "https://www.bio-rad.com/CFXOpus",
+    "notes": "Run on a CFX Opus 96, except clear_faults, which is not yet verified on hardware. No melt curves yet."
+  },
+  {
     "id": "bmg-clariostar",
     "vendor": "BMG Labtech",
     "name": "CLARIOstar (Plus)",
