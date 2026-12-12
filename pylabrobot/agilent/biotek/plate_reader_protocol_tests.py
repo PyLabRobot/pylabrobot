@@ -3,16 +3,18 @@
 import json
 import unittest
 from pathlib import Path
-from typing import Optional
-from unittest.mock import call, create_autospec
+from typing import Optional, Tuple
+from unittest.mock import AsyncMock, call, create_autospec, patch
 
 import pytest
 
 from pylabrobot.agilent.biotek.plate_reader_protocol import (
   encode_absorbance,
+  encode_luminescence,
   parse_assay_response,
   parse_response,
 )
+from pylabrobot.resources import Plate
 
 TEST_DATA = Path(__file__).parent / "test_data"
 PACKET_VECTORS = json.loads((TEST_DATA / "absorbance_packets.json").read_text())["vectors"]
@@ -34,6 +36,25 @@ def test_absorbance_packets(vector: dict) -> None:
     )
     == vector["packet"]
   )
+
+
+@pytest.mark.parametrize("ticks", [10, 20, 50, 60, 1000, 3000])
+def test_luminescence_integration_field(ticks: int) -> None:
+  """Twenty-millisecond ticks occupy exactly four digits of the optical record."""
+  packet = encode_luminescence((1, 3, 1, 3), ticks)
+  optics = packet[37:-3]
+  assert len(packet) == 88
+  assert optics[:3] == "230"
+  assert int(optics[3:7]) == ticks
+  assert optics[7:14] == "0200200"
+  assert optics[14:28] == "-001000-003000"
+  assert packet[-3:] == f"{sum(packet[4:-3].encode()) % 256:03}"
+
+
+def test_luminescence_checksum_hundreds_digit() -> None:
+  """The three-digit checksum is computed, including its hundreds digit."""
+  packet = encode_luminescence((8, 12, 8, 12), 50)
+  assert packet[-3:] == "101"
 
 
 def test_assay_reply() -> None:
@@ -152,6 +173,56 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
         with pytest.raises((ValueError, RuntimeError)):
           await self.reader.read_absorbance(self.plate, self.plate["A1"], 580)
         assert call(b"O") not in self.io.write.call_args_list
+
+  def _patch_luminescence_read(self, plate: Plate) -> Tuple[AsyncMock, AsyncMock]:
+    """Bypass geometry and temperature, replying to every acquisition with one well."""
+    self.reader._plate = plate
+    patches = (
+      patch.object(self.reader, "set_plate", new_callable=AsyncMock),
+      patch.object(self.reader, "_temperature_after_read", new_callable=AsyncMock),
+      patch.object(self.reader, "_read_until", new_callable=AsyncMock),
+      patch.object(self.reader, "send_command", new_callable=AsyncMock),
+    )
+    mocks = tuple(p.start() for p in patches)
+    for p in patches:
+      self.addCleanup(p.stop)
+    mocks[2].return_value = b"01,1,\r000:00:00.0,237,01,01,0000003\r\n237\x1a132\x1a0000\x03"
+    return mocks[2], mocks[3]
+
+  async def test_luminescence_duration_conversion(self) -> None:
+    """Fractional and whole-second durations use the same 20 ms counter."""
+    _, send_command = self._patch_luminescence_read(self.plate)
+    for duration, ticks in ((0.2, 10), (0.4, 20), (1, 50), (1.2, 60), (20, 1000), (60, 3000)):
+      with self.subTest(duration=duration):
+        send_command.reset_mock()
+        send_command.side_effect = [b"0000\x03", ASSAY_REPLY, b"\x060000\x03"]
+        result = await self.reader.read_luminescence(self.plate, self.plate["A1"], 6, duration)
+        packet = send_command.call_args_list[1].args[1]
+        assert packet[40:44] == f"{ticks:04}"
+        assert result[0].data[0][0] == 3
+
+  async def test_luminescence_deadline_covers_each_rectangle(self) -> None:
+    """Allow the full integration for every well, including a 384-well plate."""
+    from pylabrobot.resources import biorad_384_wellplate_50uL_Vb
+
+    plate = biorad_384_wellplate_50uL_Vb("plate")
+    read_until, send_command = self._patch_luminescence_read(plate)
+    for selection, counts in ((["A1:P24"], [384]), (["A1:B2", "P24"], [4, 1])):
+      with self.subTest(selection=selection):
+        send_command.side_effect = [b"0000\x03"] + [ASSAY_REPLY, b"\x060000\x03"] * len(counts)
+        read_until.reset_mock()
+        wells = [well for region in selection for well in plate[region]]
+        await self.reader.read_luminescence(plate, wells, 6, 60)
+        deadlines = [c.kwargs["timeout"] for c in read_until.call_args_list]
+        assert deadlines == [60 + count * 60 for count in counts]
+
+  async def test_invalid_luminescence_time_does_not_touch_hardware(self) -> None:
+    """Reject invalid integration times before geometry or focus can move the instrument."""
+    for duration in (0, -1, 0.1, 0.3, 60.2, float("nan"), float("inf")):
+      with self.subTest(duration=duration):
+        with pytest.raises(ValueError, match="Integration time"):
+          await self.reader.read_luminescence(self.plate, self.plate["A1"], 6, duration)
+        self.io.write.assert_not_called()
 
   async def test_capability_cache_resets_on_connection(self) -> None:
     """A reconnect may have a different capability set."""
