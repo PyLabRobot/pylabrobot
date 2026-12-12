@@ -1,7 +1,7 @@
 """BMG Labtech CLARIOstar plate reader."""
 
 import os
-from typing import Literal, Optional, Union
+from typing import Literal, Optional, Protocol, Union
 
 from pylabrobot.io.ftdi import FTDI
 from pylabrobot.io.usb import USB
@@ -38,11 +38,21 @@ RECORDING_CLARIOSTAR_PLUS = os.path.join(
 MODELS = ("CLARIOstar", "CLARIOstarPlus")
 
 
+class _SensedDrawer(Protocol):
+  """A drawer, of either firmware's driver, as the plate holder checks it.
+
+  Attributes:
+    drawer_open: whether the drawer was out when last sensed; None until it is sensed.
+  """
+
+  drawer_open: Optional[bool]
+
+
 class _CLARIOstarPlateHolder(PlateHolder):
   """The drawer's plate holder: a plate goes on or comes off only while the drawer is sensed
   open, and only onto an empty holder."""
 
-  def __init__(self, name: str, drawer: Drawer):
+  def __init__(self, name: str, drawer: _SensedDrawer):
     """
     Args:
       name: the resource name.

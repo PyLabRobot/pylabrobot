@@ -260,8 +260,15 @@
       "fluorescence",
       "luminescence"
     ],
+    "models": [
+      {"name": "CLARIOstar and CLARIOstar Plus, firmware 1.x", "status": "full"},
+      {"name": "CLARIOstar Plus, firmware 2.x", "status": "mostly", "needs_hardware_testing": true}
+    ],
     "status": "full",
-    "api_version": "v0",
+    "api": "pylabrobot.bmg_labtech.clariostar.CLARIOstarPlus",
+    "api_version": "v1",
+    "code_slug": "bmg_labtech/clariostar",
+    "doc_slug": "bmg_labtech/clariostar/hello-world",
     "manager": "https://discuss.pylabrobot.org/u/camillomoschner",
     "oem": "https://www.bmglabtech.com/en/clariostar-plus/"
   },

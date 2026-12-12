@@ -1,11 +1,13 @@
-"""Parsers for the replies BMG's VANTAstar-platform readers share.
+"""Parsers for the replies BMG's VANTAstar-platform readers share: the VANTAstar and the CLARIOstar
+on firmware 2.x.
 
 A reply is ``[response id] + status header + payload``.  The header's first byte packs its length N
 in the low nibble (N counts that byte, so N - 1 status flag bytes follow) with the refused, busy,
 error and warning bits (bits 4-7).  The payload starts after the status flag bytes.  Data replies
 carry their fields from the first payload byte.
 
-The layouts below hold for the VANTAstar on firmware 1.11 and 1.12.
+The layouts below hold for the VANTAstar on firmware 1.11 and 1.12; BMG's protocol table for the
+CLARIOstar on firmware 2.x gives the same ones.
 """
 
 from dataclasses import dataclass

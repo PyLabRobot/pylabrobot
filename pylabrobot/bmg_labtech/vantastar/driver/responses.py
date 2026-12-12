@@ -16,6 +16,7 @@ import math
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
+from pylabrobot.bmg_labtech.protocol.responses import GainFocus as GainFocus
 from pylabrobot.bmg_labtech.protocol.responses import is_measurement_page, split_reply
 
 CONFIRMATION_ID = 0x01

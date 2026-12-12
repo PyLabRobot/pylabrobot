@@ -1,5 +1,6 @@
-"""RUN encodings BMG's VANTAstar-platform readers share: the plate, its wells, the reading order,
-the well scan and the fluorescence monochromator, as Voyager builds them."""
+"""RUN encodings BMG's VANTAstar-platform readers share (the VANTAstar and the CLARIOstar on
+firmware 2.x): the plate, its wells, the reading order, the well scan and the fluorescence
+monochromator, as Voyager builds them."""
 
 from dataclasses import dataclass, replace
 from typing import List, Literal, Optional, Sequence, Tuple
