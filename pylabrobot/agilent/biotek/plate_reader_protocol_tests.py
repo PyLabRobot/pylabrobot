@@ -20,6 +20,8 @@ from pylabrobot.resources import Plate
 TEST_DATA = Path(__file__).parent / "test_data"
 PACKET_VECTORS = json.loads((TEST_DATA / "absorbance_packets.json").read_text())["vectors"]
 LEGACY_CAPTURE = json.loads((TEST_DATA / "synergy_ht_identity.json").read_text())
+TRF_CAPTURE = json.loads((TEST_DATA / "cytation5_trf_reference.json").read_text())
+BOTTOM_CAPTURE = json.loads((TEST_DATA / "cytation5_bottom_trf_reference.json").read_text())
 SUPPORTED = b"10000000000000000"
 UNSUPPORTED = b"00000000000000000"
 ASSAY_REPLY = b"0350000000000000010000000000490300000\x03"
@@ -96,6 +98,66 @@ def test_luminescence_detector_settings(gain: int) -> None:
   packet = encode_luminescence((1, 3, 1, 3), 10, gain=gain, dynamic_range="standard")
   assert packet[-7:-3] == f"{gain:03}0"
   assert packet[-3:] == f"{sum(packet[4:-3].encode()) % 256:03}"
+
+
+def test_time_resolved_fluorescence_timing_fields() -> None:
+  """The RDOP22 layout places both five-digit timing fields before energy and gain."""
+  packet = encode_fluorescence((1, 3, 1, 3), 360, 620, 100, 500)
+  assert packet == (
+    "0084010103010300012001000011001000001350001002002000360000062000000000001000050021001105"
+  )
+  optics = packet[37:-3]
+  assert optics[28:33] == "00000"
+  assert optics[33:38] == "00100"
+  assert optics[38:43] == "00500"
+  assert optics[43:] == "21001"
+
+
+@pytest.mark.parametrize("delay, collection", [(-1, 300), (2001, 300), (0, 19), (0, 2001), (1, 0)])
+def test_invalid_time_resolved_fields(delay: int, collection: int) -> None:
+  """Timing limits also protect the low-level encoder."""
+  with pytest.raises(ValueError):
+    encode_fluorescence((1, 3, 1, 3), 360, 620, delay, collection)
+
+
+def test_captured_cytation_trf_frame() -> None:
+  """Match the complete captured top-read packet, including gain and checksum."""
+  reference = TRF_CAPTURE["packet"]
+  packet = encode_fluorescence(
+    tuple(TRF_CAPTURE["bounds"]),
+    TRF_CAPTURE["excitation_wavelength"],
+    TRF_CAPTURE["emission_wavelength"],
+    TRF_CAPTURE["delay_microseconds"],
+    TRF_CAPTURE["collection_microseconds"],
+    gain=TRF_CAPTURE["gain"],
+  )
+  assert packet == reference
+  assert parse_assay_response(bytes.fromhex(TRF_CAPTURE["assay_reply_hex"])) == (
+    b"000000000000001000000000000"
+  )
+
+
+def test_captured_bottom_trf_frame() -> None:
+  """Match bottom optics, unequal bandwidths, seven low-energy flashes and manual gain."""
+  capture = BOTTOM_CAPTURE
+  packet = encode_fluorescence(
+    tuple(capture["bounds"]),
+    capture["excitation_wavelength"],
+    capture["emission_wavelength"],
+    capture["delay_microseconds"],
+    capture["collection_microseconds"],
+    gain=capture["gain"],
+    dynamic_range=capture["dynamic_range"],
+    read_from=capture["read_from"],
+    excitation_bandwidth=capture["excitation_bandwidth"],
+    emission_bandwidth=capture["emission_bandwidth"],
+    flashes=capture["flashes"],
+    lamp_energy=capture["lamp_energy"],
+  )
+  assert packet == capture["packet"]
+  assert parse_assay_response(bytes.fromhex(capture["assay_reply_hex"])) == (
+    b"000000000000001000000000000"
+  )
 
 
 def test_assay_reply() -> None:
@@ -374,6 +436,40 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
         with pytest.raises((ValueError, RuntimeError)):
           await self.reader.read_luminescence(self.plate, self.plate["A1"], 6, 0.2)
         assert call("O") not in send.call_args_list
+
+  async def test_captured_trf_result(self) -> None:
+    """The recorded successful A3 read is parsed into the correct plate position."""
+    self.reader._plate = self.plate
+    acquired = bytes.fromhex(TRF_CAPTURE["acquisition_reply_hex"])
+    assert acquired[:6] == b"\x060000\x03"
+    data = self.reader._parse_body(acquired[6:])
+    assert data[0][2] == 1
+    assert sum(value is not None for row in data for value in row) == 1
+
+  async def test_bottom_read_matches_capture(self) -> None:
+    """Replay a recorded bottom read without issuing a top-probe command."""
+    read, send = self._patch_optical_read(self.plate)
+    read.return_value = bytes.fromhex(BOTTOM_CAPTURE["acquisition_reply_hex"])[6:]
+    send.side_effect = [bytes.fromhex(BOTTOM_CAPTURE["assay_reply_hex"]), b"\x060000\x03"]
+    with patch.object(self.reader, "query_capability", return_value=b"11" + b"0" * 15):
+      result = await self.reader._read_fluorescence(
+        self.plate,
+        self.plate["A3"],
+        360,
+        620,
+        6,
+        100,
+        500,
+        gain=150,
+        dynamic_range="standard",
+        read_from="bottom",
+        excitation_bandwidth=10,
+        emission_bandwidth=30,
+        flashes=7,
+        lamp_energy="low",
+      )
+    assert send.call_args_list == [call("D", BOTTOM_CAPTURE["packet"]), call("O")]
+    assert result[0].data[0][2] == 0
 
   async def test_capability_cache_resets_on_connection(self) -> None:
     """A reconnect may have a different capability set."""

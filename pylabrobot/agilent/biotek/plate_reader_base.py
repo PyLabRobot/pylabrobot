@@ -481,13 +481,15 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         )
       ]
 
-  async def read_fluorescence(
+  async def _read_fluorescence(
     self,
     plate: Plate,
     wells: List[Well],
     excitation_wavelength: int,
     emission_wavelength: int,
     focal_height: float,
+    delay_microseconds: int = 0,
+    collection_microseconds: int = 0,
     *,
     gain: int = 100,
     dynamic_range: Literal["standard", "extended"] = "extended",
@@ -497,23 +499,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
     flashes: int = 10,
     lamp_energy: Literal["low", "high"] = "high",
   ) -> List[FluorescenceResult]:
-    """Read endpoint fluorescence through the monochromator optical path.
-
-    Args:
-      plate: Plate to read.
-      wells: Wells to read.
-      excitation_wavelength: Excitation wavelength in nm.
-      emission_wavelength: Emission wavelength in nm.
-      focal_height: Top-probe height in mm; ignored for bottom reads.
-      gain: PMT sensitivity, 0 or an integer from 25 to 255. Compare results only
-        with the same gain and range settings.
-      dynamic_range: Standard or extended result range.
-      read_from: Top or bottom monochromator optics.
-      excitation_bandwidth: Excitation bandwidth in nm; subject to the installed optics.
-      emission_bandwidth: Emission bandwidth in nm; subject to the installed optics.
-      flashes: Excitation flashes per well, from 1 to 255.
-      lamp_energy: Low or high excitation flash energy.
-    """
+    """Execute a monochromator endpoint read with optional hardware-gated timing."""
     validate_fluorescence_settings(
       gain, dynamic_range, read_from, excitation_bandwidth, emission_bandwidth, flashes, lamp_energy
     )
@@ -555,6 +541,8 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
           bounds=(min_row + 1, min_col + 1, max_row + 1, max_col + 1),
           excitation_wavelength=excitation_wavelength,
           emission_wavelength=emission_wavelength,
+          delay_microseconds=delay_microseconds,
+          collection_microseconds=collection_microseconds,
           gain=gain,
           dynamic_range=dynamic_range,
           read_from=read_from,
@@ -593,6 +581,54 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
           timestamp=datetime.now(),
         )
       ]
+
+  async def read_fluorescence(
+    self,
+    plate: Plate,
+    wells: List[Well],
+    excitation_wavelength: int,
+    emission_wavelength: int,
+    focal_height: float,
+    *,
+    gain: int = 100,
+    dynamic_range: Literal["standard", "extended"] = "extended",
+    read_from: Literal["top", "bottom"] = "top",
+    excitation_bandwidth: int = 20,
+    emission_bandwidth: int = 20,
+    flashes: int = 10,
+    lamp_energy: Literal["low", "high"] = "high",
+  ) -> List[FluorescenceResult]:
+    """Read endpoint fluorescence through the monochromator optical path.
+
+    Args:
+      plate: Plate to read.
+      wells: Wells to read.
+      excitation_wavelength: Excitation wavelength in nm.
+      emission_wavelength: Emission wavelength in nm.
+      focal_height: Top-probe height in mm; ignored for bottom reads.
+      gain: PMT sensitivity, 0 or an integer from 25 to 255. Compare results only
+        with the same gain and range settings.
+      dynamic_range: Standard or extended result range.
+      read_from: Top or bottom monochromator optics.
+      excitation_bandwidth: Excitation bandwidth in nm; subject to the installed optics.
+      emission_bandwidth: Emission bandwidth in nm; subject to the installed optics.
+      flashes: Excitation flashes per well, from 1 to 255.
+      lamp_energy: Low or high excitation flash energy.
+    """
+    return await self._read_fluorescence(
+      plate,
+      wells,
+      excitation_wavelength,
+      emission_wavelength,
+      focal_height,
+      gain=gain,
+      dynamic_range=dynamic_range,
+      read_from=read_from,
+      excitation_bandwidth=excitation_bandwidth,
+      emission_bandwidth=emission_bandwidth,
+      flashes=flashes,
+      lamp_energy=lamp_energy,
+    )
 
   async def _abort(self) -> None:
     await self.send_command("x", wait_for_response=False)

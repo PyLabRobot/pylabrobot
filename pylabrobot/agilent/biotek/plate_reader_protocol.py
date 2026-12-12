@@ -100,6 +100,8 @@ def encode_fluorescence(
   bounds: Tuple[int, int, int, int],
   excitation_wavelength: int,
   emission_wavelength: int,
+  delay_microseconds: int = 0,
+  collection_microseconds: int = 0,
   *,
   gain: int = 100,
   dynamic_range: Literal["standard", "extended"] = "extended",
@@ -120,6 +122,14 @@ def encode_fluorescence(
     type(w) is not int or not 1 <= w <= 9999 for w in (excitation_wavelength, emission_wavelength)
   ):
     raise ValueError("BioTek wavelengths must fit four decimal digits")
+  if type(delay_microseconds) is not int or type(collection_microseconds) is not int:
+    raise ValueError("Fluorescence timing requires whole microseconds")
+  if not 0 <= delay_microseconds <= 2000:
+    raise ValueError("Fluorescence delay must be 0–2000 microseconds")
+  if collection_microseconds != 0 and not 20 <= collection_microseconds <= 2000:
+    raise ValueError("Fluorescence collection must be 20–2000 microseconds")
+  if delay_microseconds and not collection_microseconds:
+    raise ValueError("A fluorescence delay requires a collection duration")
   header = f"01{min_row:02}{min_col:02}{max_row:02}{max_col:02}0001200100001"
   read_event = "1001000001"
   path = "5" if read_from == "top" else "4"
@@ -128,7 +138,7 @@ def encode_fluorescence(
   optics = (
     f"3{path}0{flashes:04}{excitation_bandwidth:03}{emission_bandwidth:03}0"
     f"{excitation_wavelength:04}000{emission_wavelength:04}000"
-    f"000000000000000{energy}{gain:03}{range_code}"
+    f"00000{delay_microseconds:05}{collection_microseconds:05}{energy}{gain:03}{range_code}"
   )
   return encode_assay(header + read_event + optics)
 
