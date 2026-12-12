@@ -56,6 +56,21 @@ class SerialCommand(Command):
     self.data = data
 
 
+def _recorded(data: bytes) -> str:
+  """Frame bytes as a capture holds them: one character per byte (latin-1).
+
+  Every byte value maps to one character and back, so a binary frame replays as the bytes it was,
+  and ASCII text reads as itself.
+
+  Args:
+    data: The bytes written to or read from the port.
+
+  Returns:
+    The bytes decoded as latin-1.
+  """
+  return data.decode("latin-1")
+
+
 class Serial(IOBase):
   """Thin wrapper around serial.Serial to include PLR logging (for io testing)."""
 
@@ -274,18 +289,29 @@ class Serial(IOBase):
     self._shutdown_executor()
 
   async def write(self, data: bytes):
-    """Write data to the serial device."""
+    """Write data to the serial device.
+
+    Args:
+      data: The bytes to send.
+
+    Raises:
+      OSError: The port accepted fewer bytes than given, so the device did not receive the whole
+        frame.
+    """
 
     loop = asyncio.get_running_loop()
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
 
-    await loop.run_in_executor(self._executor, self._ser.write, data)
+    written = await loop.run_in_executor(self._executor, self._ser.write, data)
+    if written != len(data):
+      raise OSError(
+        f"Incomplete serial write to '{self.human_readable_device_name}': "
+        f"sent {written} of {len(data)} bytes"
+      )
 
     logger.log(LOG_LEVEL_IO, "[%s] write %s", self._port, data)
-    capturer.record(
-      SerialCommand(device_id=self.port, action="write", data=data.decode("unicode_escape"))
-    )
+    capturer.record(SerialCommand(device_id=self.port, action="write", data=_recorded(data)))
     emit_event(
       "io.write",
       transport="serial",
@@ -305,9 +331,7 @@ class Serial(IOBase):
 
     if len(data) != 0:
       logger.log(LOG_LEVEL_IO, "[%s] read %s", self._port, data)
-      capturer.record(
-        SerialCommand(device_id=self.port, action="read", data=data.decode("unicode_escape"))
-      )
+      capturer.record(SerialCommand(device_id=self.port, action="read", data=_recorded(data)))
       emit_event(
         "io.read",
         transport="serial",
@@ -329,9 +353,7 @@ class Serial(IOBase):
 
     if len(data) != 0:
       logger.log(LOG_LEVEL_IO, "[%s] readline %s", self._port, data)
-      capturer.record(
-        SerialCommand(device_id=self.port, action="readline", data=data.decode("unicode_escape"))
-      )
+      capturer.record(SerialCommand(device_id=self.port, action="readline", data=_recorded(data)))
       emit_event(
         "io.read",
         transport="serial",
@@ -461,8 +483,8 @@ class SerialValidator(Serial):
       and next_command.action == "write"
     ):
       raise ValidationError(f"Next line is {next_command}, expected Serial write")
-    if next_command.data != data.decode("unicode_escape"):
-      align_sequences(expected=next_command.data, actual=data.decode("unicode_escape"))
+    if next_command.data != _recorded(data):
+      align_sequences(expected=next_command.data, actual=_recorded(data))
       raise ValidationError("Data mismatch: difference was written to stdout.")
 
   async def read(self, num_bytes: int = 1) -> bytes:
@@ -474,7 +496,7 @@ class SerialValidator(Serial):
       and len(next_command.data) == num_bytes
     ):
       raise ValidationError(f"Next line is {next_command}, expected Serial read {num_bytes}")
-    return next_command.data.encode()
+    return next_command.data.encode("latin-1")
 
   async def readline(self) -> bytes:  # type: ignore # very dumb it's reading from pyserial
     next_command = SerialCommand(**self.cr.next_command())
@@ -484,7 +506,7 @@ class SerialValidator(Serial):
       and next_command.action == "readline"
     ):
       raise ValidationError(f"Next line is {next_command}, expected Serial readline")
-    return next_command.data.encode()
+    return next_command.data.encode("latin-1")
 
   async def send_break(self, duration: float):
     next_command = SerialCommand(**self.cr.next_command())
