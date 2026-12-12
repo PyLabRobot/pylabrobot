@@ -720,7 +720,8 @@ class CytomatBackend(IncubatorBackend):
       NotImplementedError: If the model has no climate setters.
       ValueError: If the value is not finite, or a percentage is outside 0 to 100.
     """
-    if not self._uses_pss_protocol:
+    c2c_425_temperature = self.model == CytomatType.C2C_425 and command == "it"
+    if not self._uses_pss_protocol and not c2c_425_temperature:
       raise NotImplementedError(f"Climate setters are not implemented for {self.model.value}")
     if not math.isfinite(value) or (command != "it" and not 0 <= value <= 100):
       raise ValueError("Incubation target must be finite; percentages must be between 0 and 100")
@@ -728,8 +729,8 @@ class CytomatBackend(IncubatorBackend):
 
   async def set_temperature(self, temperature: float) -> None:
     """Set the target temperature in °C, without waiting for the chamber to reach it."""
-    if self.model == CytomatType.C2C_425_LIN and not 4 <= temperature <= 25:
-      raise ValueError("Cytomat 2 C425-LiN temperature must be between 4 and 25 °C")
+    if self.model in (CytomatType.C2C_425, CytomatType.C2C_425_LIN) and not 4 <= temperature <= 25:
+      raise ValueError("Cytomat 2 C425 temperature must be between 4 and 25 °C")
     await self._set_incubation_value("it", temperature)
 
   async def set_co2(self, co2: float) -> None:

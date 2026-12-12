@@ -89,6 +89,18 @@ class CytomatTests(unittest.IsolatedAsyncioTestCase):
     ):
       return CytomatBackend(model=CytomatType.C10, port="mock-c10")
 
+  async def test_c2c_425_temperature_setpoint(self) -> None:
+    """Thermo 50069763 section 4.7 supports ll:it on the C425."""
+    transport = self.transport([(b"ll:it 11.4\r", b"ok 80\r")])
+    with patch("pylabrobot.legacy.storage.cytomat.cytomat.Serial", return_value=transport):
+      backend = CytomatBackend(CytomatType.C2C_425, "mock")
+    await backend.set_temperature(11.4)
+    for invalid in (3.9, 25.1, float("nan"), float("inf")):
+      with self.assertRaises(ValueError):
+        await backend.set_temperature(invalid)
+    with self.assertRaises(NotImplementedError):
+      await backend.set_humidity(50)
+
   async def test_c2c_425_rejection_is_not_retried_or_reset(self):
     """A C425 rejection is raised once, without a reset."""
     transport = self.transport([(b"ch:ox\r", b"er 02\r")])
