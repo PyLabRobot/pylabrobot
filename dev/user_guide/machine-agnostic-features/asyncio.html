@@ -818,72 +818,44 @@
   <section class="tex2jax_ignore mathjax_ignore" id="concurrent-device-operations">
 <h1>Concurrent device operations<a class="headerlink" href="#concurrent-device-operations" title="Link to this heading">#</a></h1>
 <p>PyLabRobot device methods are asynchronous. <code class="docutils literal notranslate"><span class="pre">asyncio</span></code> can initialize independent devices at the same time or overlap an operation on one device with an operation on another.</p>
-<p>Concurrency is not a scheduler. It does not choose a safe order for robot movements, and it does not make a shared serial connection safe for simultaneous commands.</p>
+<p>Concurrency is not a scheduler: it does not choose a safe order for robot movements. Overlap commands to different devices only. Commands to the same device, for example two STAR commands, share one connection and must be awaited one after the other.</p>
 <section id="initialize-independent-devices">
 <h2>Initialize independent devices<a class="headerlink" href="#initialize-independent-devices" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">asyncio.gather()</span></code> waits for several awaitables:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 
+<span class="n">devices</span> <span class="o">=</span> <span class="p">[</span><span class="n">star</span><span class="p">,</span> <span class="n">scila</span><span class="p">]</span>
 
-<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
-    <span class="n">devices</span> <span class="o">=</span> <span class="p">[</span><span class="n">liquid_handler</span><span class="p">,</span> <span class="n">incubator</span><span class="p">]</span>
-
-    <span class="k">try</span><span class="p">:</span>
-        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">device</span><span class="o">.</span><span class="n">setup</span><span class="p">()</span> <span class="k">for</span> <span class="n">device</span> <span class="ow">in</span> <span class="n">devices</span><span class="p">))</span>
-        <span class="c1"># Run the protocol here.</span>
-    <span class="k">finally</span><span class="p">:</span>
-        <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span>
-            <span class="o">*</span><span class="p">(</span><span class="n">device</span><span class="o">.</span><span class="n">stop</span><span class="p">()</span> <span class="k">for</span> <span class="n">device</span> <span class="ow">in</span> <span class="n">devices</span><span class="p">),</span>
-            <span class="n">return_exceptions</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
-        <span class="p">)</span>
-
-
-<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
+<span class="k">try</span><span class="p">:</span>
+    <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="p">(</span><span class="n">device</span><span class="o">.</span><span class="n">setup</span><span class="p">()</span> <span class="k">for</span> <span class="n">device</span> <span class="ow">in</span> <span class="n">devices</span><span class="p">))</span>
+    <span class="c1"># Run the protocol here.</span>
+<span class="k">finally</span><span class="p">:</span>
+    <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span>
+        <span class="o">*</span><span class="p">(</span><span class="n">device</span><span class="o">.</span><span class="n">stop</span><span class="p">()</span> <span class="k">for</span> <span class="n">device</span> <span class="ow">in</span> <span class="n">devices</span><span class="p">),</span>
+        <span class="n">return_exceptions</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span>
 </pre></div>
 </div>
 <p>The example uses <code class="docutils literal notranslate"><span class="pre">return_exceptions=True</span></code> during cleanup so that one failing <code class="docutils literal notranslate"><span class="pre">stop()</span></code> does not prevent the other devices from stopping. Check the returned exceptions and handle them in your application when cleanup needs to be audited.</p>
 </section>
 <section id="overlap-independent-work">
 <h2>Overlap independent work<a class="headerlink" href="#overlap-independent-work" title="Link to this heading">#</a></h2>
-<p>Create a task for an operation that can run while the robot prepares a plate. Await the task before the protocol depends on its result or on the completed operation.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
+<p><code class="docutils literal notranslate"><span class="pre">asyncio.gather()</span></code> also runs operations on different devices at the same time. Here a STAR picks up a plate with its CoRe grippers while an Inheco SCILA opens a drawer, and the plate is placed once both are done:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">pick_up_plate</span><span class="p">():</span>
+    <span class="k">await</span> <span class="n">star</span><span class="o">.</span><span class="n">core_grippers</span><span class="o">.</span><span class="n">pick_up_tools</span><span class="p">()</span>
+    <span class="k">await</span> <span class="n">star</span><span class="o">.</span><span class="n">core_grippers</span><span class="o">.</span><span class="n">pick_up_resource</span><span class="p">(</span><span class="n">plate</span><span class="p">)</span>
 
 
-<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">transfer_plate</span><span class="p">():</span>
-    <span class="c1"># Replace these calls with the plate-transfer methods of your robot.</span>
-    <span class="k">await</span> <span class="n">robot</span><span class="o">.</span><span class="n">pick_up_plate</span><span class="p">(</span><span class="n">plate</span><span class="p">)</span>
-    <span class="k">await</span> <span class="n">robot</span><span class="o">.</span><span class="n">move_to</span><span class="p">(</span><span class="n">incubator</span><span class="p">)</span>
-    <span class="k">await</span> <span class="n">robot</span><span class="o">.</span><span class="n">place_plate</span><span class="p">()</span>
-
-
-<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">():</span>
-    <span class="n">door_task</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">incubator</span><span class="o">.</span><span class="n">open_door</span><span class="p">())</span>
-
-    <span class="k">try</span><span class="p">:</span>
-        <span class="k">await</span> <span class="n">transfer_plate</span><span class="p">()</span>
-        <span class="k">await</span> <span class="n">door_task</span>
-        <span class="c1"># The incubator is open and the robot is at the transfer position.</span>
-    <span class="k">finally</span><span class="p">:</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">door_task</span><span class="o">.</span><span class="n">done</span><span class="p">():</span>
-            <span class="n">door_task</span><span class="o">.</span><span class="n">cancel</span><span class="p">()</span>
-            <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">door_task</span><span class="p">,</span> <span class="n">return_exceptions</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-
-
-<span class="n">asyncio</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">main</span><span class="p">())</span>
+<span class="n">drawer</span> <span class="o">=</span> <span class="n">scila</span><span class="o">.</span><span class="n">drawers</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span>
+<span class="c1"># The drawer opens while the STAR picks up the plate.</span>
+<span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="n">drawer</span><span class="o">.</span><span class="n">open</span><span class="p">(),</span> <span class="n">pick_up_plate</span><span class="p">())</span>
+<span class="c1"># Both are done: the drawer is open and the plate is held.</span>
+<span class="k">await</span> <span class="n">star</span><span class="o">.</span><span class="n">core_grippers</span><span class="o">.</span><span class="n">place_resource</span><span class="p">(</span><span class="n">drawer</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>The method names in <code class="docutils literal notranslate"><span class="pre">transfer_plate()</span></code> are illustrative because plate handling differs between drivers. Use the methods and coordinates exposed by your device.</p>
-<p>In this example, opening the incubator must be safe while the robot moves. If the door and robot share workspace or an interlock, await the required prerequisite instead of overlapping the operations.</p>
-</section>
-<section id="await-prerequisites-explicitly">
-<h2>Await prerequisites explicitly<a class="headerlink" href="#await-prerequisites-explicitly" title="Link to this heading">#</a></h2>
-<p>Do not start the next physical step until every required task has finished:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">door_task</span> <span class="o">=</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">incubator</span><span class="o">.</span><span class="n">open_door</span><span class="p">())</span>
-<span class="k">await</span> <span class="n">door_task</span>  <span class="c1"># The door is open before the transfer starts.</span>
-<span class="k">await</span> <span class="n">robot</span><span class="o">.</span><span class="n">place_plate</span><span class="p">()</span>
-</pre></div>
-</div>
-<p>If several tasks can fail, handle their exceptions. An unawaited task can fail silently until its exception is retrieved.</p>
+<p><img alt="The SCILA drawer opens while the STAR picks up the plate; the STAR places the plate once the drawer is open." src="../../_images/gather-timeline.svg" /></p>
+<p>Opening the drawer must be safe while the grippers move. If the drawer and the grippers share workspace or an interlock, await one before starting the other instead of overlapping them.</p>
+<p>If one of the operations fails, <code class="docutils literal notranslate"><span class="pre">gather()</span></code> raises its exception at once, and the other operation keeps running.</p>
 </section>
 <section id="cancellation-and-cleanup">
 <h2>Cancellation and cleanup<a class="headerlink" href="#cancellation-and-cleanup" title="Link to this heading">#</a></h2>
@@ -940,7 +912,6 @@
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#initialize-independent-devices">Initialize independent devices</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#overlap-independent-work">Overlap independent work</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#await-prerequisites-explicitly">Await prerequisites explicitly</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cancellation-and-cleanup">Cancellation and cleanup</a></li>
 </ul>
   </nav></div>
