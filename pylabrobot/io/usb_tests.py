@@ -1,5 +1,6 @@
 """USB transfer boundaries tested without opening a hardware connection."""
 
+import errno
 import unittest
 from array import array
 from concurrent.futures import ThreadPoolExecutor
@@ -10,15 +11,47 @@ from pylabrobot.io import usb as usb_module
 from pylabrobot.io.usb import USB, USBValidator
 
 
+class USBError(OSError):
+  """pyusb's `usb.core.USBError`: libusb's message, its error code and the matching errno."""
+
+  def __init__(self, strerror: str, error_code: int, errno_: int) -> None:
+    super().__init__(errno_, strerror)
+    self.backend_error_code = error_code
+
+
+class USBTimeoutError(USBError):
+  """pyusb's `usb.core.USBTimeoutError`, raised for libusb's LIBUSB_ERROR_TIMEOUT."""
+
+
+def fake_usb() -> SimpleNamespace:
+  """A stand-in for the `usb` package, so no test needs libusb."""
+  return SimpleNamespace(
+    util=SimpleNamespace(find_descriptor=Mock()),
+    core=SimpleNamespace(USBError=USBError, USBTimeoutError=USBTimeoutError),
+  )
+
+
+def timed_out() -> USBTimeoutError:
+  """No transfer completed within the read's timeout."""
+  return USBTimeoutError("Operation timed out", -7, errno.ETIMEDOUT)
+
+
+def stalled() -> USBError:
+  """The endpoint answered with a STALL (LIBUSB_ERROR_PIPE)."""
+  return USBError("Pipe error", -9, errno.EPIPE)
+
+
+def gone() -> USBError:
+  """The device was disconnected (LIBUSB_ERROR_NO_DEVICE)."""
+  return USBError("No such device (it may have been disconnected)", -4, errno.ENODEV)
+
+
 class USBReadTests(unittest.IsolatedAsyncioTestCase):
   """Keep USB transfer completion separate from individual endpoint packets."""
 
   async def asyncSetUp(self) -> None:
     """Attach a mock device and an executor without device discovery."""
-    backend = SimpleNamespace(
-      util=SimpleNamespace(find_descriptor=Mock()), core=SimpleNamespace(USBError=OSError)
-    )
-    patcher = patch.object(usb_module, "usb", backend, create=True)
+    patcher = patch.object(usb_module, "usb", fake_usb(), create=True)
     patcher.start()
     self.addCleanup(patcher.stop)
     self.io = USB(1, 2, "mock USB")
@@ -94,15 +127,57 @@ class USBReadTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_drain_uses_default_transfer_size(self) -> None:
     """Draining uses the same buffer and continues until the endpoint times out."""
-    self.device.read.side_effect = [b"stale reply", b"a" * 384, OSError("timeout")]
+    self.device.read.side_effect = [b"stale reply", b"a" * 384, timed_out()]
     await self.io.drain()
     self.assertEqual([call.args[1] for call in self.device.read.call_args_list], [4032] * 3)
 
   async def test_drain_respects_explicit_transfer_size(self) -> None:
     """An explicit drain buffer size overrides the shared default."""
-    self.device.read.side_effect = [b"stale reply", OSError("timeout")]
+    self.device.read.side_effect = [b"stale reply", timed_out()]
     await self.io.drain(size=128)
     self.assertEqual([call.args[1] for call in self.device.read.call_args_list], [128, 128])
+
+  async def test_timeout_is_no_data(self) -> None:
+    """Only a read that timed out means nothing has arrived yet."""
+    self.device.read.side_effect = timed_out()
+    self.assertIsNone(self.io._read_packet())
+    self.device.clear_halt.assert_not_called()
+
+  async def test_stall_clears_the_halt_and_reads_on(self) -> None:
+    """A stalled endpoint is cleared, so the next transfer can complete."""
+    self.device.read.side_effect = [stalled(), b"reply"]
+    self.assertEqual(await self.io.read(), b"reply")
+    self.device.clear_halt.assert_called_once_with(self.io.read_endpoint)
+
+  async def test_stall_that_keeps_coming_back_raises(self) -> None:
+    """A stall that clearing does not end fails the read instead of retrying it at once."""
+    self.device.read.side_effect = stalled()
+    with self.assertRaises(USBError) as raised:
+      await self.io.read()
+    self.assertEqual(raised.exception.errno, errno.EPIPE)
+    self.assertEqual(self.device.read.call_count, usb_module._MAX_CONSECUTIVE_STALLS)
+    self.assertEqual(self.device.clear_halt.call_count, usb_module._MAX_CONSECUTIVE_STALLS - 1)
+
+  async def test_stalls_between_transfers_do_not_add_up(self) -> None:
+    """Only stalls with no transfer between them count toward failing the read."""
+    self.device.read.side_effect = [stalled(), stalled(), b"one", stalled(), stalled(), b"two"]
+    self.assertEqual(await self.io.read(), b"one")
+    self.assertEqual(await self.io.read(), b"two")
+
+  async def test_gone_device_raises_at_once(self) -> None:
+    """A disconnected device fails the first read, not after the whole read timeout."""
+    self.device.read.side_effect = gone()
+    with self.assertRaises(USBError) as raised:
+      await self.io.read()
+    self.assertEqual(raised.exception.errno, errno.ENODEV)
+    self.device.read.assert_called_once()
+    self.device.clear_halt.assert_not_called()
+
+  async def test_drain_raises_for_a_gone_device(self) -> None:
+    """Draining a disconnected device fails rather than reporting an empty endpoint."""
+    self.device.read.side_effect = gone()
+    with self.assertRaises(USBError):
+      await self.io.drain()
 
 
 class USBWriteTests(unittest.IsolatedAsyncioTestCase):
@@ -110,10 +185,7 @@ class USBWriteTests(unittest.IsolatedAsyncioTestCase):
 
   async def asyncSetUp(self) -> None:
     """Attach a mock device and a write executor without device discovery."""
-    backend = SimpleNamespace(
-      util=SimpleNamespace(find_descriptor=Mock()), core=SimpleNamespace(USBError=OSError)
-    )
-    patcher = patch.object(usb_module, "usb", backend, create=True)
+    patcher = patch.object(usb_module, "usb", fake_usb(), create=True)
     patcher.start()
     self.addCleanup(patcher.stop)
     self.device = Mock()
@@ -156,10 +228,7 @@ class USBControlTransferTests(unittest.TestCase):
 
   def setUp(self) -> None:
     """Attach a mock device without device discovery."""
-    backend = SimpleNamespace(
-      util=SimpleNamespace(find_descriptor=Mock()), core=SimpleNamespace(USBError=OSError)
-    )
-    patcher = patch.object(usb_module, "usb", backend, create=True)
+    patcher = patch.object(usb_module, "usb", fake_usb(), create=True)
     patcher.start()
     self.addCleanup(patcher.stop)
     self.io = USB(1, 2, "mock USB")
