@@ -9,6 +9,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from pylabrobot.agilent.biotek._reader import _BioTekReader
 from pylabrobot.agilent.biotek.plate_reader_protocol import (
   encode_absorbance,
+  encode_fluorescence,
   encode_luminescence,
   parse_assay_response,
   parse_response,
@@ -472,25 +473,23 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
       await self.set_plate(plate)
 
       cmd = f"{614220 + int(1000 * focal_height)}\x03"
-      await self.send_command("t", cmd)
-
-      excitation_wavelength_str = str(excitation_wavelength).zfill(4)
-      emission_wavelength_str = str(emission_wavelength).zfill(4)
+      parse_response(await self.send_command("t", cmd), "t")
 
       all_data: List[List[Optional[float]]] = [
         [None for _ in range(plate.num_items_x)] for _ in range(plate.num_items_y)
       ]
       for min_row, min_col, max_row, max_col in self._get_min_max_row_col_tuples(wells, plate):
-        cmd = (
-          f"008401{min_row + 1:02}{min_col + 1:02}{max_row + 1:02}{max_col + 1:02}0001200100001100100000135000100200200{excitation_wavelength_str}000"
-          f"{emission_wavelength_str}000000000000000000210011"
+        cmd = encode_fluorescence(
+          bounds=(min_row + 1, min_col + 1, max_row + 1, max_col + 1),
+          excitation_wavelength=excitation_wavelength,
+          emission_wavelength=emission_wavelength,
         )
-        checksum = str((sum(cmd.encode()) + 7) % 100).zfill(2)
-        cmd = cmd + checksum + "\x03"
-        await self.send_command("D", cmd)
+        parse_assay_response(await self.send_command("D", cmd))
 
         resp = await self.send_command("O")
-        assert resp == b"\x060000\x03"
+        parse_response(resp, "O")
+        if resp != b"\x060000\x03":
+          raise ValueError(f"BioTek O: expected ACK and status, received {resp!r}")
 
         body = await self._read_until(b"\x03", timeout=60 * 2)
         assert body is not None
