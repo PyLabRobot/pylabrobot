@@ -24,13 +24,13 @@ from pylabrobot.legacy.storage.cytomat.errors import (
   CytomatUnauthorizedAccessError,
 )
 from pylabrobot.legacy.storage.cytomat.racks import (
+  cytomat_c2_tower_shaker_23mm_16,
   cytomat_c10_rack_17mm_28,
   cytomat_c10_rack_18mm_26,
   cytomat_c10_rack_23mm_21,
   cytomat_c10_rack_33mm_15,
   cytomat_c10_rack_50mm_10,
   cytomat_c10_rack_69mm_7,
-  cytomat_c2_tower_shaker_23mm_16,
   cytomat_rack_23mm_21,
 )
 from pylabrobot.legacy.storage.cytomat.schemas import C10SensorStates, SensorStates
