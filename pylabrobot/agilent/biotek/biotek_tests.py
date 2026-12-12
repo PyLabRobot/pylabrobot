@@ -668,8 +668,57 @@ class TestSharedBioTekReader(unittest.IsolatedAsyncioTestCase):
 
   async def test_background_shaking_can_be_stopped_with_the_shared_lock(self):
     reader = self.make_reader(BioTekPlateReaderDriver)
-    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 2)
+    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 2 + "\x100000\x03")
     await asyncio.wait_for(reader.shake(reader.ShakeType.ORBITAL, 3), 1)
     await asyncio.wait_for(reader.stop(), 1)
     self.assertEqual(reader.io.write.call_args.args[0], b"x")
+    reader.io.stop.assert_awaited_once()
+
+  async def test_shaking_startup_failure_reaches_caller(self):
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x062102\x03")
+    with self.assertRaises(RuntimeError):
+      await asyncio.wait_for(reader.shake(reader.ShakeType.ORBITAL, 3), 1)
+    self.assertFalse(reader._shaking)
+    self.assertIsNone(reader._shaking_task)
+
+  async def test_invalid_shaking_speed_does_not_start_hardware(self):
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    for frequency in (0, 7, True, 2.5):
+      with self.assertRaises(ValueError):
+        await reader.shake(reader.ShakeType.ORBITAL, frequency)
+    reader.io.write.assert_not_called()
+
+  async def test_renewal_starts_another_cycle_and_stop_drains_abort(self) -> None:
+    """Advance one period without sleeping and check the next command gets its own reply."""
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 4 + "\x100000\x03\x062370000\x03")
+    renewed = asyncio.Event()
+    pauses = []
+
+    async def advance(delay: float) -> None:
+      pauses.append(delay)
+      if len(pauses) > 1:
+        renewed.set()
+        await asyncio.Event().wait()
+
+    with unittest.mock.patch("asyncio.sleep", side_effect=advance):
+      await reader.shake(reader.ShakeType.ORBITAL, 3)
+      await asyncio.wait_for(renewed.wait(), 1)
+      await asyncio.wait_for(reader.stop_shaking(), 1)
+    self.assertEqual(pauses, [960, 960])
+    self.assertEqual(reader.io.write.await_args_list.count(unittest.mock.call(b"O")), 2)
+    self.assertIsNone(reader._shaking_task)
+    self.assertEqual(await reader.get_temperature(), 23.7)
+
+  async def test_failed_abort_releases_renewal_task(self) -> None:
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 3)
+    await reader.shake(reader.ShakeType.ORBITAL, 3)
+    task = reader._shaking_task
+    with self.assertRaisesRegex(ValueError, "expected DLE"):
+      await asyncio.wait_for(reader.stop_shaking(), 1)
+    self.assertTrue(task.done())
+    self.assertIsNone(reader._shaking_task)
+    self.assertFalse(reader._shaking)
     reader.io.stop.assert_awaited_once()
