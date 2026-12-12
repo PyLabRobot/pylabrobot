@@ -4,12 +4,13 @@ import json
 import unittest
 from pathlib import Path
 from typing import Optional
-from unittest.mock import call, create_autospec
+from unittest.mock import AsyncMock, call, create_autospec, patch
 
 import pytest
 
 from pylabrobot.agilent.biotek.plate_reader_protocol import (
   encode_absorbance,
+  encode_fluorescence,
   parse_assay_response,
   parse_response,
 )
@@ -57,6 +58,19 @@ def test_invalid_assay_reply(reply: Optional[bytes]) -> None:
   """Reject corruption and incomplete replies before starting a measurement."""
   with pytest.raises(ValueError):
     parse_assay_response(reply)
+
+
+@pytest.mark.parametrize(
+  ("excitation", "emission", "checksum"),
+  [(300, 400, "085"), (485, 528, "110")],
+)
+def test_fluorescence_checksum(excitation: int, emission: int, checksum: str) -> None:
+  """The checksum's hundreds digit changes with the wavelengths and well bounds."""
+  packet = encode_fluorescence((1, 1, 1, 1), excitation, emission)
+  assert packet[:4] == "0084"
+  assert len(packet) == 88
+  assert packet[-3:] == checksum
+  assert not packet.endswith("\x03")
 
 
 def test_instrument_status() -> None:
@@ -152,6 +166,26 @@ class TestReaderNegotiation(unittest.IsolatedAsyncioTestCase):
         with pytest.raises((ValueError, RuntimeError)):
           await self.reader.read_absorbance(self.plate, self.plate["A1"], 580)
         assert call(b"O") not in self.io.write.call_args_list
+
+  async def test_fluorescence_checks_each_reply(self) -> None:
+    """Stop at the first rejected or malformed command, before reading results."""
+
+    for replies in (
+      [b"0A01\x03"],
+      [b"0000\x03", ASSAY_REPLY[:10] + b"1" + ASSAY_REPLY[11:]],
+      [b"0000\x03", b"0A01\x03"],
+      [b"0000\x03", ASSAY_REPLY, b"0000\x03"],
+      [b"0000\x03", ASSAY_REPLY, b"\x060A01\x03"],
+    ):
+      with (
+        self.subTest(replies=replies),
+        patch.object(self.reader, "set_plate", new_callable=AsyncMock),
+        patch.object(self.reader, "send_command", side_effect=replies) as send,
+      ):
+        with pytest.raises((ValueError, RuntimeError)):
+          await self.reader.read_fluorescence(self.plate, self.plate["A1"], 300, 400, 6)
+        assert send.await_count == len(replies)
+        self.io.read.assert_not_called()
 
   async def test_capability_cache_resets_on_connection(self) -> None:
     """A reconnect may have a different capability set."""
