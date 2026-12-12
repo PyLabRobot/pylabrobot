@@ -51,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `HamiltonTCPClient` no longer fails every command after the device sends a HARP control frame. MLPrep firmware sends one (options, no HOI body) shortly after registration; it was parsed as a command response and killed the reader. Frames with no routable message are skipped, as are unparsable frames, which is safe because frames are length-prefixed and consumed whole (#1195).
 - `PlateAdapter.compute_plate_location` reads the grid from the plate's wells alone, so a plate carrying a lid can be assigned or moved onto a plate adapter instead of raising `ValueError: well spacing has to be uniform`.
 - `pylabrobot.resources.utils.query` searches below a resource that does not match the query, so `query(deck, Plate)` finds a plate on a carrier and `query(deck, Well)` finds its wells instead of returning an empty list.
+- `pylabrobot.io.Serial` reopens a port whose USB-serial adapter went away and came back under the same path (unplugged, or re-enumerated after its hub dropped). The operation that finds the device gone raises as before, and the port is closed; the next operation reopens it with the same settings before it runs. The old file descriptor failed every call until `setup()` was run again. Not on Windows, where termios is unavailable to tell a gone device from another failure.
 
 ### Changed
 
