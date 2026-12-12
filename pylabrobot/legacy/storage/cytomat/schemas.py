@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pylabrobot.legacy.storage.cytomat.constants import (
   ActionRegister,
   ActionType,
+  C10SensorRegister,
   LoadStatusAtProcessor,
   LoadStatusFrontOfGate,
   OverviewRegister,
@@ -60,3 +61,36 @@ class SensorStates:
   HANDLER_POSITIONED_TOWARDS_STACKER: bool
   HANDLER_POSITIONED_TOWARDS_GATE: bool
   TRANSFER_STATION_SECOND_PLATE_OCCUPIED: bool
+
+
+@dataclass(frozen=True)
+class C10SensorStates:
+  """Cytomat 10 sensor test register (50132654 rev. E, table 79)."""
+
+  HEIGHT_INITIALIZED: bool
+  FACING_STACKER: bool
+  SHOVEL_RETRACTED: bool
+  TURNTABLE_INITIALIZED: bool
+  FACING_TRANSFER: bool
+  SHOVEL_EXTENDED: bool
+  TURNTABLE_POSITIONED: bool
+  SHOVEL_OCCUPIED: bool
+  STACKER_PLATE_DETECTED: bool
+  GATE_OPENED: bool
+  GATE_CLOSED: bool
+  TRANSFER_POSITION_1: bool
+  TRANSFER_POSITION_2: bool
+  TRANSFER_1_PLATE_1: bool
+  TRANSFER_1_PLATE_2: bool
+  TRANSFER_2_PLATE_1: bool
+  TRANSFER_2_PLATE_2: bool
+  TRANSFER_1_INITIALIZED: bool
+  TRANSFER_2_INITIALIZED: bool
+
+  @classmethod
+  def from_resp(cls, response: str) -> "C10SensorStates":
+    """Decode the C10 bit positions from the hexadecimal sensor register."""
+    value = int(response, 16)
+    if not 0 <= value <= 0xFFFFFFFF:
+      raise ValueError(f"Invalid C10 sensor register: {response!r}")
+    return cls(**{member.name: bool(value & (1 << member.value)) for member in C10SensorRegister})

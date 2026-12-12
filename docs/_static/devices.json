@@ -2028,11 +2028,14 @@
     "name": "Cytomat",
     "models": [
       {"name": "Cytomat 2 C425", "status": "full"},
+      {"name": "Cytomat 2 C425-LiN", "status": "wip", "needs_hardware_testing": true},
       {"name": "Cytomat 2 C450 SHAKE", "status": "full"},
+      {"name": "Cytomat 2 C450-LiN", "status": "mostly"},
       {"name": "Cytomat 2 C_50", "status": "wip"},
       {"name": "Cytomat 5C", "status": "full"},
       {"name": "Cytomat 6000", "status": "full"},
-      {"name": "Cytomat 6002", "status": "full"}
+      {"name": "Cytomat 6002", "status": "full"},
+      {"name": "Cytomat 10", "status": "mostly"}
     ],
     "kind": "storage",
     "capabilities": [
