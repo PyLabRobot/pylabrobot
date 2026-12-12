@@ -127,6 +127,38 @@ class TestReplyRouter(unittest.IsolatedAsyncioTestCase):
     finally:
       r.stop()
 
+  async def test_tagged_reply_skips_an_untagged_command_with_the_same_code(self):
+    """Only a command with the matching id can consume a tagged reply."""
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      untagged = asyncio.create_task(r.send("C0RT", id_=None))
+      tagged = asyncio.create_task(r.send("C0RTid0010", id_=10))
+      await asyncio.sleep(0)
+      transport.replies.put(b"C0RTid0010er00/00rt1")
+      self.assertEqual(await asyncio.wait_for(tagged, 2), "C0RTid0010er00/00rt1")
+      self.assertFalse(untagged.done())
+      transport.replies.put(b"C0RTer00/00rt0")
+      self.assertEqual(await asyncio.wait_for(untagged, 2), "C0RTer00/00rt0")
+    finally:
+      r.stop()
+
+  async def test_an_invalid_line_does_not_kill_the_threaded_reader(self):
+    """A well-formed reply can still reach its caller after a decoding error."""
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      transport.replies.put(b"\xff")
+      transport.replies.put(b"C0RTid0010er00/00rt1")
+      with self.assertLogs(ROUTER_LOGGER, level="WARNING") as logs:
+        result = await asyncio.wait_for(r.send("C0RTid0010", id_=10), 2)
+      self.assertIn("Could not decode", logs.output[0])
+      self.assertEqual(result, "C0RTid0010er00/00rt1")
+    finally:
+      r.stop()
+
   async def test_an_error_reply_raises_on_its_command(self):
     transport = FakeTransport()
     r = router(transport)

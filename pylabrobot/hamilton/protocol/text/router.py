@@ -302,10 +302,8 @@ class ReplyRouter:
         (
           task
           for task in self._waiting_tasks
-          # A reply without an id answers no command by id: like a command without one, it is
-          # matched on the module and command instead.
-          if (response_id is not None and response_id == task.id_)
-          or (task.id_ is None and task.cmd.startswith(module_and_command))
+          if response_id == task.id_
+          and (response_id is not None or task.cmd.startswith(module_and_command))
         ),
         None,
       )
@@ -325,6 +323,15 @@ class ReplyRouter:
       matched.loop.call_soon_threadsafe(matched.fut.set_exception, e)
     else:
       matched.loop.call_soon_threadsafe(matched.fut.set_result, resp)
+
+  def _handle_data(self, data: bytes) -> None:
+    """Drop an undecodable line without ending the reader that times out pending commands."""
+    try:
+      resp = data.decode("utf-8")
+    except UnicodeDecodeError as e:
+      logger.warning("Could not decode a line from the machine: %r (%s)", data, e)
+      return
+    self._handle_reply(resp)
 
   def _fail_waiting(self, error: BaseException) -> None:
     """Fail every waiting command with `error`, and take it off the list."""
@@ -373,7 +380,7 @@ class ReplyRouter:
         self._fail_waiting(e)
         continue
 
-      self._handle_reply(data.decode("utf-8"))
+      self._handle_data(data)
 
   def _fail_link(self, error: BaseException) -> None:
     """Fail every waiting command because the link to the machine is down, and remember why."""
@@ -409,13 +416,7 @@ class ReplyRouter:
           self._fail_link(e)
           return
 
-        try:
-          resp = data.decode("utf-8")
-        except UnicodeDecodeError as e:
-          logger.warning("Could not decode a line from the machine: %r (%s)", data, e)
-          continue
-
-        self._handle_reply(resp)
+        self._handle_data(data)
     finally:
       if read is not None and not read.done():
         read.cancel()
