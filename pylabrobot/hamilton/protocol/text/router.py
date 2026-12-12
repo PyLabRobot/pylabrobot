@@ -302,8 +302,9 @@ class ReplyRouter:
         (
           task
           for task in self._waiting_tasks
-          # if the command has no id, we have to check the command itself
-          if response_id == task.id_
+          # A reply without an id answers no command by id: like a command without one, it is
+          # matched on the module and command instead.
+          if (response_id is not None and response_id == task.id_)
           or (task.id_ is None and task.cmd.startswith(module_and_command))
         ),
         None,

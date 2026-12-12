@@ -109,6 +109,24 @@ class TestReplyRouter(unittest.IsolatedAsyncioTestCase):
     finally:
       r.stop()
 
+  async def test_a_reply_without_an_id_reaches_the_command_it_answers(self):
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      first = asyncio.ensure_future(r.send("C0RT", id_=None))
+      second = asyncio.ensure_future(r.send("C0RW", id_=None))
+      await asyncio.sleep(0.05)
+      transport.replies.put(b"C0RWer00/00rw000")
+      self.assertEqual(await asyncio.wait_for(second, 2), "C0RWer00/00rw000")
+      self.assertFalse(first.done())
+
+      transport.replies.put(b"C0RTer00/00rt0")
+      self.assertEqual(await asyncio.wait_for(first, 2), "C0RTer00/00rt0")
+      self.assertEqual(r._waiting_tasks, [])
+    finally:
+      r.stop()
+
   async def test_an_error_reply_raises_on_its_command(self):
     transport = FakeTransport()
     r = router(transport)
