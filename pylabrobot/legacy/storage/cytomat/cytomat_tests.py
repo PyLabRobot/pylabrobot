@@ -17,6 +17,7 @@ from pylabrobot.legacy.storage.cytomat.constants import (
 from pylabrobot.legacy.storage.cytomat.cytomat import HAS_SERIAL, CytomatBackend, CytomatChatterbox
 from pylabrobot.legacy.storage.cytomat.errors import (
   CytomatBusyError,
+  CytomatCommandUnknownError,
   CytomatIncorrectParameterError,
   CytomatProcessTimeoutError,
   CytomatTransferStationOccupiedError,
@@ -87,6 +88,15 @@ class CytomatTests(unittest.IsolatedAsyncioTestCase):
       "pylabrobot.legacy.storage.cytomat.cytomat.Serial", return_value=self.transport(exchanges)
     ):
       return CytomatBackend(model=CytomatType.C10, port="mock-c10")
+
+  async def test_c2c_425_rejection_is_not_retried_or_reset(self):
+    """A C425 rejection is raised once, without a reset."""
+    transport = self.transport([(b"ch:ox\r", b"er 02\r")])
+    with patch("pylabrobot.legacy.storage.cytomat.cytomat.Serial", return_value=transport):
+      backend = CytomatBackend(CytomatType.C2C_425, "mock")
+
+    with self.assertRaises(CytomatCommandUnknownError):
+      await backend.send_command("ch", "ox", "")
 
   async def test_incubator_state_reports_alarms_apart_from_plate_handler(self):
     """The incubator state registers decode from their checksummed reply."""
@@ -611,7 +621,7 @@ class CytomatTests(unittest.IsolatedAsyncioTestCase):
         await operation(*args)
 
   async def test_existing_models_keep_their_wire_format(self):
-    """Existing models keep their location formats; only the C425 ends commands with CR."""
+    """Existing models address three-digit locations; only the C425 ends commands with CR."""
     for model in (
       CytomatType.C6000,
       CytomatType.C6002,
@@ -621,7 +631,7 @@ class CytomatTests(unittest.IsolatedAsyncioTestCase):
     ):
       with self.subTest(model=model):
         terminator = b"\r" if model == CytomatType.C2C_425 else b"\r\n"
-        slot = b"00 00" if model == CytomatType.C2C_425 else b"001"
+        slot = b"001"
         transport = self.transport(
           [
             (b"mv:st " + slot + terminator, b"ok 01" + terminator),
@@ -635,6 +645,35 @@ class CytomatTests(unittest.IsolatedAsyncioTestCase):
           warnings.simplefilter("ignore", UserWarning)
           await backend.set_racks([rack])
         await backend.action_storage_to_transfer(rack.sites[0])
+
+  async def test_c2c_425_two_racks_use_absolute_three_digit_locations(self) -> None:
+    """Thermo 50069763 section 4.2 numbers both stackers consecutively from 001."""
+    transport = self.transport(
+      [
+        (b"mv:ts 001\r", b"ok 81\r"),
+        (b"ch:bs\r", b"bs 02\r"),
+        (b"mv:st 001\r", b"ok 01\r"),
+        (b"ch:bs\r", b"bs 82\r"),
+        (b"mv:ts 008\r", b"ok 81\r"),
+        (b"ch:bs\r", b"bs 02\r"),
+        (b"mv:st 008\r", b"ok 01\r"),
+        (b"ch:bs\r", b"bs 82\r"),
+      ]
+    )
+    with patch("pylabrobot.legacy.storage.cytomat.cytomat.Serial", return_value=transport):
+      backend = CytomatBackend(CytomatType.C2C_425, "mock")
+    racks = [cytomat_c10_rack_69mm_7(f"rack{i}") for i in range(2)]
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore", UserWarning)
+      await backend.set_racks(racks)
+    self.assertEqual(
+      [backend._site_to_firmware_string(site) for rack in racks for site in rack.sites.values()],
+      [f"{slot:03}" for slot in range(1, 15)],
+    )
+    for rack in racks:
+      site = next(iter(rack.sites.values()))
+      await backend.action_transfer_to_storage(site)
+      await backend.action_storage_to_transfer(site)
 
   async def test_raw_commands_remain_available(self):
     """Unsupported high-level decoding does not prevent explicit protocol access."""

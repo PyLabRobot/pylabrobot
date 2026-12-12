@@ -80,10 +80,11 @@ class CytomatBackend(IncubatorBackend):
 
   The Cytomat 10, Cytomat 2 C425-LiN and Cytomat 2 C450-LiN speak the protocol of Thermo's software
   manual 50132654 (rev. E): four-digit storage locations, their own register tables, and one reply
-  per command, terminated by CR. On these models, a command is sent once: a rejection is raised
-  without retrying the command or resetting the error register, and an exchange that does not
-  complete (timeout, transport error or cancellation) blocks further commands until :meth:`connect`
-  opens a fresh connection, so that a late reply is never taken as the answer to a later command.
+  per command, terminated by CR. On these models, and on the Cytomat 2 C425, a command is sent
+  once: a rejection is raised without retrying the command or resetting the error register, and an
+  exchange that does not complete (timeout, transport error or cancellation) blocks further
+  commands until :meth:`connect` opens a fresh connection, so that a late reply is never taken as
+  the answer to a later command.
   """
 
   default_baud = 9600
@@ -140,6 +141,11 @@ class CytomatBackend(IncubatorBackend):
   def _two_lin(self) -> bool:
     """Whether the model is a Cytomat 2-LiN, which has at most two stackers."""
     return self.model in (CytomatType.C2C_425_LIN, CytomatType.C2C_450_LIN)
+
+  @property
+  def _sends_once(self) -> bool:
+    """Whether a command is sent once and read back as one CR-terminated reply."""
+    return self._uses_pss_protocol or self.model == CytomatType.C2C_425
 
   def _require_tower_shaker(self) -> None:
     """Raise NotImplementedError unless the model has the 2-LiN tower shaker commands."""
@@ -210,9 +216,7 @@ class CytomatBackend(IncubatorBackend):
     await self.io.stop()
 
   def _assemble_command(self, command_type: str, command: str, params: str):
-    carriage_return = (
-      "\r" if self.model == CytomatType.C2C_425 or self._uses_pss_protocol else "\r\n"
-    )
+    carriage_return = "\r" if self._sends_once else "\r\n"
     command = f"{command_type}:{command} {params}".strip() + carriage_return
     return command
 
@@ -268,12 +272,13 @@ class CytomatBackend(IncubatorBackend):
       code = int(value, 16)
     except ValueError as exc:
       raise Exception(f"Invalid Cytomat command rejection: {value}") from exc
-    if code in c10_error_map:
-      raise c10_error_map[code]
+    rejection_map = c10_error_map if self._uses_pss_protocol else error_map
+    if code in rejection_map:
+      raise rejection_map[code]
     raise Exception(f"Unknown Cytomat command rejection: {value}")
 
   async def send_command(self, command_type: str, command: str, params: str) -> str:
-    if self._uses_pss_protocol:
+    if self._sends_once:
       return await self._send_once(command_type, command, params)
 
     async def _send_command(command_str) -> str:
@@ -341,9 +346,6 @@ class CytomatBackend(IncubatorBackend):
     )  # autoreload resistant, should work
     site_idx = next(idx for idx, s in rack.sites.items() if s == site)
 
-    if self.model == CytomatType.C2C_425:
-      return f"{str(rack_idx).zfill(2)} {str(site_idx).zfill(2)}"
-
     # Storage locations are numbered consecutively from 1 across all racks.
     if self._uses_pss_protocol:
       maximum = 2 if self._two_lin else 10
@@ -360,7 +362,7 @@ class CytomatBackend(IncubatorBackend):
     # Sometimes this command is not recognized and it is not known why. We will retry a few times
     # We don't care if the cytomat is still busy, that is actually what we are often checking for.
     # We are just gathering state, so just try a little bit later.
-    num_tries = 1 if self._uses_pss_protocol else 10
+    num_tries = 1 if self._sends_once else 10
     for _ in range(num_tries):
       try:
         resp = await self.send_command("ch", "bs", "")
@@ -379,7 +381,7 @@ class CytomatBackend(IncubatorBackend):
       if hex_value == member.value:
         return member
 
-    if not self._uses_pss_protocol:
+    if not self._sends_once:
       await self.reset_error_register()
     raise Exception(f"Unknown warning register value: {hex_value}")
 
@@ -389,7 +391,7 @@ class CytomatBackend(IncubatorBackend):
       if hex_value == member.value:
         return member
 
-    if not self._uses_pss_protocol:
+    if not self._sends_once:
       await self.reset_error_register()
     raise Exception(f"Unknown error register value: {hex_value}")
 
@@ -568,7 +570,7 @@ class CytomatBackend(IncubatorBackend):
     error is raised.
 
     On the Cytomat 10 and 2-LiN models, the task is complete only once the ready bit is also set, and
-    the error register is left as it is.
+    the error register is left as it is. On the Cytomat 2 C425, the error register is left as it is.
     """
     start = time.time()
     while True:
@@ -582,7 +584,8 @@ class CytomatBackend(IncubatorBackend):
             if error in c10_error_register_map:
               raise c10_error_register_map[error]
             raise Exception(f"Cytomat error register 0x{error.value}: {error.name}")
-          await self.reset_error_register()
+          if not self._sends_once:
+            await self.reset_error_register()
           raise error_register_map[error]
         if not self._uses_pss_protocol or overview_register.ready_bit_set:
           return overview_register
