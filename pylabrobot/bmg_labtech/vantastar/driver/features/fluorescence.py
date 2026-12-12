@@ -10,23 +10,22 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple, Union, overload
 
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  MonochromatorSettings,
+  ScanSide,
+  compute_monochromator_settings,
+  compute_scan_monochromators,
+  get_measured_wells,
+  get_plate_geometry,
+  get_well_identifier,
+)
+from pylabrobot.bmg_labtech.protocol.responses import GainFocus
 from pylabrobot.lib.fluorescence.channels import FluorescenceChannel
 from pylabrobot.lib.fluorescence.results import FluorescenceResult, FluorescenceSpectrumResult
 from pylabrobot.resources import Plate, Well
 
-from ..responses import GainFocus, MeasurementData
-from .measurement import (
-  Measurement,
-  MeasurementSettings,
-  MonochromatorSettings,
-  ScanSide,
-  ShakeSettings,
-  _get_identifier,
-  _get_measured_wells,
-  compute_monochromator_settings,
-  compute_scan_monochromators,
-  get_plate_geometry,
-)
+from ..responses import MeasurementData
+from .measurement import Measurement, MeasurementSettings, ShakeSettings
 
 if TYPE_CHECKING:
   from ..master import VANTAstarDriver
@@ -326,7 +325,7 @@ class Fluorescence(Measurement):
         )
       results.append(
         FluorescenceResult(
-          data={_get_identifier(r, c): float(v) for (r, c), v in zip(measured, counts)},
+          data={get_well_identifier(r, c): float(v) for (r, c), v in zip(measured, counts)},
           excitation_wavelength=excitation,
           excitation_bandwidth=excitation_bandwidth,
           emission_wavelength=emission,
@@ -386,7 +385,7 @@ class Fluorescence(Measurement):
     optics, gains, monochromators = self._prepare_read(fluorescence_channels, gain, monochromator)
     plate = self._get_plate(plate)
     settings = self._get_fluorescence_settings(measurement_settings, plate)
-    measured = _get_measured_wells(plate, wells)
+    measured = get_measured_wells(plate, wells)
     parameters = self._build_run(
       optics,
       gains=gains,
@@ -591,7 +590,7 @@ class Fluorescence(Measurement):
     )
     plate = self._get_plate(plate)
     settings = self._get_fluorescence_settings(measurement_settings, plate)
-    measured = _get_measured_wells(plate, wells)
+    measured = get_measured_wells(plate, wells)
     parameters = self._driver.build_fluorescence_scan_run(
       first,
       last,
@@ -612,7 +611,7 @@ class Fluorescence(Measurement):
     groups = [data.group(i) for i in range(len(scanned))]  # per point, one count per well
     return FluorescenceSpectrumResult(
       data={
-        _get_identifier(r, c): {w: float(groups[i][k]) for i, w in enumerate(scanned)}
+        get_well_identifier(r, c): {w: float(groups[i][k]) for i, w in enumerate(scanned)}
         for k, (r, c) in enumerate(measured)
       },
       excitation_wavelength=None if scan == "excitation" else fixed,
@@ -781,7 +780,7 @@ class Fluorescence(Measurement):
         f"the reply names a well not on the plate, got column {data.column}, row {data.row}"
       )
     return VANTAstarZProfileResult(
-      well=_get_identifier(data.row - 1, data.column - 1),
+      well=get_well_identifier(data.row - 1, data.column - 1),
       gain=data.gain or None,
       z_profile=data.z_profile,
       average_signal=data.average_signal,

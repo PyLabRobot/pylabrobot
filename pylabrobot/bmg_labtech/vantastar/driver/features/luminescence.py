@@ -4,20 +4,17 @@ import logging
 from datetime import datetime
 from typing import List, Optional, Sequence, Tuple
 
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  LUMINESCENCE_NO_FILTER,
+  MonochromatorSettings,
+  get_measured_wells,
+  get_plate_geometry,
+  get_well_identifier,
+)
 from pylabrobot.lib.luminescence.results import LuminescenceResult
 from pylabrobot.resources import Plate, Well
 
-from .measurement import (
-  DEFAULT_APERTURE_DISTANCE,
-  LUMINESCENCE_NO_FILTER,
-  Measurement,
-  MeasurementSettings,
-  MonochromatorSettings,
-  ShakeSettings,
-  _get_identifier,
-  _get_measured_wells,
-  get_plate_geometry,
-)
+from .measurement import DEFAULT_APERTURE_DISTANCE, Measurement, MeasurementSettings, ShakeSettings
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +56,7 @@ class Luminescence(Measurement):
     settings = self._get_settings(
       measurement_settings, plate, flashes=1, settling_time=_DEFAULT_SETTLING_TIME
     )
-    measured = _get_measured_wells(plate, wells)
+    measured = get_measured_wells(plate, wells)
     parameters = self._driver.build_luminescence_run(
       [monochromator],
       gains=None if gain is None else [gain],
@@ -130,7 +127,7 @@ class Luminescence(Measurement):
     end = datetime.now()
     self._check_wells(data, measured)
     return LuminescenceResult(
-      data={_get_identifier(r, c): float(v) for (r, c), v in zip(measured, data.group(0))},
+      data={get_well_identifier(r, c): float(v) for (r, c), v in zip(measured, data.group(0))},
       emission_wavelength=None,
       emission_bandwidth=None,
       temperature=data.temperature,

@@ -3,6 +3,11 @@
 from datetime import datetime
 from typing import List, Optional, Sequence, Tuple
 
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  get_measured_wells,
+  get_plate_geometry,
+  get_well_identifier,
+)
 from pylabrobot.lib.absorbance.results import AbsorbanceResult, AbsorbanceSpectrumResult
 from pylabrobot.resources import Plate, Well
 
@@ -11,14 +16,7 @@ from ..responses import (
   compute_optical_densities,
   compute_spectrum_optical_densities,
 )
-from .measurement import (
-  Measurement,
-  MeasurementSettings,
-  ShakeSettings,
-  _get_identifier,
-  _get_measured_wells,
-  get_plate_geometry,
-)
+from .measurement import Measurement, MeasurementSettings, ShakeSettings
 
 # Absorbance wavelengths Voyager offers, in nm.
 MINIMUM_ABSORBANCE_WAVELENGTH = 220
@@ -64,7 +62,7 @@ class Absorbance(Measurement):
   ) -> List[AbsorbanceResult]:
     """One ``AbsorbanceResult`` per wavelength of an absorbance block."""
     self._check_wells(data, measured)
-    identifiers = [_get_identifier(r, c) for r, c in measured]
+    identifiers = [get_well_identifier(r, c) for r, c in measured]
     return [
       AbsorbanceResult(
         data=dict(zip(identifiers, compute_optical_densities(data, i))),
@@ -93,7 +91,7 @@ class Absorbance(Measurement):
     self._check_wavelengths(wavelengths)
     plate = self._get_plate(plate)
     settings = self._get_absorbance_settings(measurement_settings, plate)
-    measured = _get_measured_wells(plate, wells)
+    measured = get_measured_wells(plate, wells)
     parameters = self._driver.build_absorbance_run(
       wavelengths,
       geometry=get_plate_geometry(plate),
@@ -168,7 +166,7 @@ class Absorbance(Measurement):
     scanned = self._get_scan_wavelengths(start_wavelength, end_wavelength, step_size)
     plate = self._get_plate(plate)
     settings = self._get_absorbance_settings(measurement_settings, plate)
-    measured = _get_measured_wells(plate, wells)
+    measured = get_measured_wells(plate, wells)
     parameters = self._driver.build_absorbance_spectrum_run(
       start_wavelength,
       end_wavelength,
@@ -230,7 +228,7 @@ class Absorbance(Measurement):
       raise RuntimeError(f"the reader sent wells {positions}, {measured} were asked for")
     spectra = compute_spectrum_optical_densities(blocks, len(scanned))
     data = {
-      _get_identifier(*position): dict(zip(scanned, spectrum))
+      get_well_identifier(*position): dict(zip(scanned, spectrum))
       for position, spectrum in sorted(zip(positions, spectra))
     }
     return AbsorbanceSpectrumResult(

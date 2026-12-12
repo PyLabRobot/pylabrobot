@@ -26,7 +26,7 @@ VANTAstar
    ShakeSettings
    driver.features.measurement.MonochromatorSettings
    driver.features.measurement.PlateGeometry
-   driver.responses.GainFocus
+   pylabrobot.bmg_labtech.protocol.responses.GainFocus
    VANTAstarZProfileResult
    driver.configuration.VANTAstarConfiguration
    driver.errors.CommandRefusedError
