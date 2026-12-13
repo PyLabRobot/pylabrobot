@@ -42,6 +42,7 @@ from pylabrobot.hamilton.liquid_class_resolver import (
 )
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
 from pylabrobot.hamilton.protocol.text.framing import parse_firmware_version_date
+from pylabrobot.hamilton.star.driver.deprecated_ranges import deprecated_range_in_tenths
 from pylabrobot.hamilton.star.driver.errors import (
   HamiltonNoTipError,
   NoTeachInSignalError,
@@ -212,26 +213,26 @@ class PipettesConfiguration:
   # `Px DC`, the standalone air draw: its volume and its mechanical clearance steps.
   blow_out_air_draw_range_increments: Tuple[int, int] = (0, 9_999)
   mechanical_clearance_steps_range: Tuple[int, int] = (0, 999)
-  # The aspiration and dispense commands' fields: volumes in 0.1 uL, speeds in 0.1 uL/s,
-  # distances in 0.1 mm, times in 0.1 s.
-  pipetting_volume_range_increments: Tuple[int, int] = (0, 12_500)
-  pipetting_speed_range_increments: Tuple[int, int] = (4, 5_000)
-  pipetting_distance_range_increments: Tuple[int, int] = (0, 3_600)
-  swap_speed_range_increments: Tuple[int, int] = (3, 1_600)
-  transport_air_volume_range_increments: Tuple[int, int] = (0, 500)
-  blow_out_air_volume_range_increments: Tuple[int, int] = (0, 9_999)
-  pre_wetting_volume_range_increments: Tuple[int, int] = (0, 999)
-  clot_detection_height_range_increments: Tuple[int, int] = (0, 500)
-  settling_time_range_increments: Tuple[int, int] = (0, 99)
+  # The aspiration and dispense commands' fields.
+  pipetting_volume_range: Tuple[float, float] = (0.0, 1_250.0)
+  pipetting_speed_range: Tuple[float, float] = (0.4, 500.0)
+  pipetting_distance_range: Tuple[float, float] = (0.0, 360.0)
+  swap_speed_range: Tuple[float, float] = (0.3, 160.0)
+  transport_air_volume_range: Tuple[float, float] = (0.0, 50.0)
+  blow_out_air_volume_range: Tuple[float, float] = (0.0, 999.9)
+  pre_wetting_volume_range: Tuple[float, float] = (0.0, 99.9)
+  clot_detection_height_range: Tuple[float, float] = (0.0, 50.0)
+  settling_time_range: Tuple[float, float] = (0.0, 9.9)
   mix_cycles_range: Tuple[int, int] = (0, 99)
-  mix_position_range_increments: Tuple[int, int] = (0, 900)
-  second_section_ratio_range_increments: Tuple[int, int] = (0, 10_000)
+  mix_position_range: Tuple[float, float] = (0.0, 90.0)
+  # The ratio times 1000.
+  second_section_ratio_range: Tuple[float, float] = (0.0, 1_000.0)
   lld_sensitivity_range: Tuple[int, int] = (1, 4)
-  z_touch_off_position_range_increments: Tuple[int, int] = (0, 100)
-  dual_lld_height_difference_range_increments: Tuple[int, int] = (0, 99)
+  z_touch_off_position_range: Tuple[float, float] = (0.0, 10.0)
+  dual_lld_height_difference_range: Tuple[float, float] = (0.0, 9.9)
   limit_curve_index_range: Tuple[int, int] = (0, 999)
-  stop_back_volume_range_increments: Tuple[int, int] = (0, 180)
-  side_touch_off_distance_range_increments: Tuple[int, int] = (0, 45)
+  stop_back_volume_range: Tuple[float, float] = (0.0, 18.0)
+  side_touch_off_distance_range: Tuple[float, float] = (0.0, 4.5)
 
   channel_size_z: float = 140.0
   """How tall to model a channel, in mm. Not read from anywhere: how far a channel extends is not
@@ -345,6 +346,28 @@ class PipettesConfiguration:
       self.channels.extend(PipetteConfiguration() for _ in range(num_channels))
     elif len(self.channels) != num_channels:
       raise ValueError(f"configuration has {len(self.channels)} channels, expected {num_channels}")
+
+  # -- deprecated --------------------------------------------------------------------------------
+
+  pipetting_volume_range_increments = deprecated_range_in_tenths("pipetting_volume_range")
+  pipetting_speed_range_increments = deprecated_range_in_tenths("pipetting_speed_range")
+  pipetting_distance_range_increments = deprecated_range_in_tenths("pipetting_distance_range")
+  swap_speed_range_increments = deprecated_range_in_tenths("swap_speed_range")
+  transport_air_volume_range_increments = deprecated_range_in_tenths("transport_air_volume_range")
+  blow_out_air_volume_range_increments = deprecated_range_in_tenths("blow_out_air_volume_range")
+  pre_wetting_volume_range_increments = deprecated_range_in_tenths("pre_wetting_volume_range")
+  clot_detection_height_range_increments = deprecated_range_in_tenths("clot_detection_height_range")
+  settling_time_range_increments = deprecated_range_in_tenths("settling_time_range")
+  mix_position_range_increments = deprecated_range_in_tenths("mix_position_range")
+  second_section_ratio_range_increments = deprecated_range_in_tenths("second_section_ratio_range")
+  z_touch_off_position_range_increments = deprecated_range_in_tenths("z_touch_off_position_range")
+  dual_lld_height_difference_range_increments = deprecated_range_in_tenths(
+    "dual_lld_height_difference_range"
+  )
+  stop_back_volume_range_increments = deprecated_range_in_tenths("stop_back_volume_range")
+  side_touch_off_distance_range_increments = deprecated_range_in_tenths(
+    "side_touch_off_distance_range"
+  )
 
 
 @dataclass(frozen=True)
@@ -6262,45 +6285,41 @@ class Pipettes:
       ValueError: Settings out of range, all of them named.
     """
     c = self.configuration
-    z_range = (round(c.z_range[0] * 10), round(c.z_range[1] * 10))
-    volume, speed = c.pipetting_volume_range_increments, c.pipetting_speed_range_increments
-    distance = c.pipetting_distance_range_increments
-    sensitivity, above_floor = c.lld_sensitivity_range, c.z_touch_off_position_range_increments
-    # Each setting's unit on the wire, None for a plain number, and the (lowest, highest) it takes.
-    fields: Dict[str, Tuple[Optional[str], Tuple[int, int]]] = {
-      "locations' z": ("0.1 mm", z_range),
-      "minimum_allowed_z_position_during": ("0.1 mm", z_range),
-      "lld_search_heights": ("0.1 mm", z_range),
-      "piston_volumes": ("0.1 uL", volume),
-      "flow_rates": ("0.1 uL/s", speed),
-      "cut_off_speeds": ("0.1 uL/s", speed),
-      "stop_back_volumes": ("0.1 uL", c.stop_back_volume_range_increments),
-      "transport_air_volumes": ("0.1 uL", c.transport_air_volume_range_increments),
-      "blow_out_air_volumes": ("0.1 uL", c.blow_out_air_volume_range_increments),
-      "pre_wetting_volumes": ("0.1 uL", c.pre_wetting_volume_range_increments),
-      "clot_detection_heights": ("0.1 mm", c.clot_detection_height_range_increments),
-      "side_touch_off_distance": ("0.1 mm", c.side_touch_off_distance_range_increments),
-      "swap_speeds": ("0.1 mm/s", c.swap_speed_range_increments),
-      "settling_times": ("0.1 s", c.settling_time_range_increments),
-      "mix_volumes": ("0.1 uL", volume),
-      "mix_cycles": (None, c.mix_cycles_range),
-      "mix_speeds": ("0.1 uL/s", speed),
-      "mix_surface_following_distances": ("0.1 mm", distance),
-      "mix_positions_from_liquid_surface": ("0.1 mm", c.mix_position_range_increments),
-      "immersion_depths": ("0.1 mm", (-distance[1], distance[1])),
-      "surface_following_distances": ("0.1 mm", distance),
-      "pull_out_distances_transport_air": ("0.1 mm", distance),
-      "second_section_heights": ("0.1 mm", distance),
-      "second_section_ratios": ("tenths", c.second_section_ratio_range_increments),
-      "clld_sensitivities": (None, sensitivity),
-      "plld_sensitivities": (None, sensitivity),
-      "aspirate_positions_above_z_touch_off": ("0.1 mm", above_floor),
-      "dispense_positions_above_z_touch_off": ("0.1 mm", above_floor),
-      "detection_height_differences_for_dual_lld": (
-        "0.1 mm",
-        c.dual_lld_height_difference_range_increments,
-      ),
-      "limit_curve_indices": (None, c.limit_curve_index_range),
+    z_range = (round(c.z_range[0], 1), round(c.z_range[1], 1))
+    volume, speed = c.pipetting_volume_range, c.pipetting_speed_range
+    distance = c.pipetting_distance_range
+    sensitivity, above_floor = c.lld_sensitivity_range, c.z_touch_off_position_range
+    ranges: Dict[str, Tuple[float, float]] = {
+      "locations' z": z_range,
+      "minimum_allowed_z_position_during": z_range,
+      "lld_search_heights": z_range,
+      "piston_volumes": volume,
+      "flow_rates": speed,
+      "cut_off_speeds": speed,
+      "stop_back_volumes": c.stop_back_volume_range,
+      "transport_air_volumes": c.transport_air_volume_range,
+      "blow_out_air_volumes": c.blow_out_air_volume_range,
+      "pre_wetting_volumes": c.pre_wetting_volume_range,
+      "clot_detection_heights": c.clot_detection_height_range,
+      "side_touch_off_distance": c.side_touch_off_distance_range,
+      "swap_speeds": c.swap_speed_range,
+      "settling_times": c.settling_time_range,
+      "mix_volumes": volume,
+      "mix_cycles": c.mix_cycles_range,
+      "mix_speeds": speed,
+      "mix_surface_following_distances": distance,
+      "mix_positions_from_liquid_surface": c.mix_position_range,
+      "immersion_depths": (-distance[1], distance[1]),
+      "surface_following_distances": distance,
+      "pull_out_distances_transport_air": distance,
+      "second_section_heights": distance,
+      "second_section_ratios": c.second_section_ratio_range,
+      "clld_sensitivities": sensitivity,
+      "plld_sensitivities": sensitivity,
+      "aspirate_positions_above_z_touch_off": above_floor,
+      "dispense_positions_above_z_touch_off": above_floor,
+      "detection_height_differences_for_dual_lld": c.dual_lld_height_difference_range,
+      "limit_curve_indices": c.limit_curve_index_range,
     }
     given = [
       (channel, name, value)
@@ -6319,11 +6338,10 @@ class Pipettes:
     for channel, name, value in given:
       if value is None:
         continue
-      unit, (low, high) = fields[name]
-      sent = value if unit is None else round(value * 10)
-      if not low <= sent <= high:
-        label = name if unit is None else f"{name}, in {unit},"
-        errors.append(f"channel {channel}: {label} must be between {low} and {high}, is {sent}")
+      low, high = ranges[name]
+      # The firmware takes one decimal.
+      if not low <= round(value * 10) / 10 <= high:
+        errors.append(f"channel {channel}: {name} must be between {low} and {high}, is {value}")
     if errors:
       raise ValueError("Invalid pipetting settings:\n" + "\n".join(errors))
 
