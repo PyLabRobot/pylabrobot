@@ -259,8 +259,8 @@ class Head96(Head):
 
   configuration: Head96Configuration
 
-  # cLLD search speed, in mm/s.
-  default_clld_search_speed: float = 10.0
+  # Behind `default_lld_search_speed`, in mm/s.
+  _default_lld_search_speed: float = 10.0
   # cLLD search acceleration, in mm/s2.
   default_clld_acceleration: float = 300.0
   # cLLD edge steepness, 0 to 1023.
@@ -297,6 +297,40 @@ class Head96(Head):
     # The tip each channel last picked up, and the spot it came from, by channel name:
     # `return_tips` puts a tip back there, on whichever channel that same tip is now.
     self._tip_pick_up_spots: Dict[str, Tuple[Tip, TipSpot]] = {}
+
+  @property
+  def default_lld_search_speed(self) -> float:
+    """In mm/s: of the cLLD search, where the call gives no search speed. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_lld_search_speed
+
+  @default_lld_search_speed.setter
+  def default_lld_search_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_lld_search_speed must be between {low} and {high}, is {speed}")
+    self._default_lld_search_speed = speed
+
+  @property
+  def default_clld_search_speed(self) -> float:
+    """Deprecated, removed in March 2027; give `default_lld_search_speed`."""
+    warnings.warn(
+      "`default_clld_search_speed` is deprecated and will be removed in March 2027: give "
+      "`default_lld_search_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_lld_search_speed
+
+  @default_clld_search_speed.setter
+  def default_clld_search_speed(self, value: float) -> None:
+    warnings.warn(
+      "`default_clld_search_speed` is deprecated and will be removed in March 2027: give "
+      "`default_lld_search_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_lld_search_speed = value
 
   # -- session / discovery -------------------------------------------------------------------------
 
@@ -933,7 +967,7 @@ class Head96(Head):
       end_position: stop disc height it goes no lower than, in mm.
       start_position: stop disc height the search starts from, in mm.
       approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       acceleration: in mm/s2. `default_clld_acceleration` when None.
       current_limit: `z_drive_current_limit_default` when None.
       lld_sensor: which cLLD sensors trigger.
@@ -961,7 +995,7 @@ class Head96(Head):
     if approach_speed is None:
       approach_speed = c.z_drive_speed_default
     if search_speed is None:
-      search_speed = self.default_clld_search_speed
+      search_speed = self.default_lld_search_speed
     if acceleration is None:
       acceleration = self.default_clld_acceleration
     if current_limit is None:
@@ -1034,7 +1068,7 @@ class Head96(Head):
       search_end_position: lowest tip bottom height, in mm. The lowest when None.
       tip_overhang: tips below the stop disc, in mm. Measured when None.
       approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       acceleration: in mm/s2. `default_clld_acceleration` when None.
       current_limit: `z_drive_current_limit_default` when None.
       lld_sensor: which cLLD sensors trigger.
@@ -1105,7 +1139,7 @@ class Head96(Head):
       bottom: the cavity bottom, in deck mm.
       top: the container's top, in deck mm.
       lld_sensor: which cLLD sensors trigger.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
 
     Returns:
@@ -1150,7 +1184,7 @@ class Head96(Head):
       resource: a plate (well A1, or its one well), a container, or wells (the first).
       offset: added to where head channel A1 goes, in mm; its z is not used.
       lld_sensor: which cLLD sensors trigger.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       n_replicates: how many searches; the heights are averaged.
       minimum_traverse_height_start: tip bottom raised to before the move, in mm. Safe Z when None.
       minimum_traverse_height_end: where the tips are left, in mm. Safe Z when None.
@@ -2029,7 +2063,7 @@ class Head96(Head):
     blow_out: bool = False,
     piston_volume: Optional[float] = None,
     lld_sensor: Literal["A1 or B2", "G11 or H12", "any", "all"] = "any",
-    search_speed: float = 10.0,
+    search_speed: Optional[float] = None,
     approach_speed: Optional[float] = None,
     blow_out_air_volume: Optional[float] = None,
     immersion_depth: Optional[float] = None,
@@ -2073,7 +2107,7 @@ class Head96(Head):
       blow_out: whether the later dispense blows out, for the lookup.
       piston_volume: what the piston draws per channel, in uL, as given.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
-      search_speed: of the driver's own search, in mm/s.
+      search_speed: of the driver's own search, in mm/s. `default_lld_search_speed` when None.
       approach_speed: down to that search's start, in mm/s. `z_drive_speed_default` when None.
       blow_out_air_volume: air drawn before the liquid, in uL. The class's, else 0.0, when None.
       immersion_depth: how far into the liquid, in mm; negative is out of it. Under CAPACITIVE,
@@ -2618,7 +2652,7 @@ class Head96(Head):
     empty: bool = False,
     piston_volume: Optional[float] = None,
     lld_sensor: Literal["A1 or B2", "G11 or H12", "any", "all"] = "any",
-    search_speed: float = 10.0,
+    search_speed: Optional[float] = None,
     approach_speed: Optional[float] = None,
     side_touch_off_distance: float = 0.0,
     immersion_depth: Optional[float] = None,
@@ -2664,7 +2698,7 @@ class Head96(Head):
       empty: the tips are emptied where they stand; the model books what they hold.
       piston_volume: what the piston pushes out per channel, in uL, as given.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
-      search_speed: of the driver's own search, in mm/s.
+      search_speed: of the driver's own search, in mm/s. `default_lld_search_speed` when None.
       approach_speed: down to that search's start, in mm/s. `z_drive_speed_default` when None.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm.
       immersion_depth: how far into the liquid, in mm; negative is out of it.
@@ -2915,7 +2949,7 @@ class Head96(Head):
       lld_mode: OFF, or CAPACITIVE to find the surface first; the head has no other. OFF when
         None; CAPACITIVE under `mix.auto_surface_following`, which OFF refuses.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
-      search_speed: in mm/s, under CAPACITIVE. `default_clld_search_speed` when None.
+      search_speed: in mm/s, under CAPACITIVE. `default_lld_search_speed` when None.
       descent_speed: to just above the well, in mm/s. `default_mix_descent_speed` when None.
       blow_out_air_volume: air drawn before mixing and expelled after, in uL; 0 skips it.
         `default_mix_blow_out_air_volume` when None.
