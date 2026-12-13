@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import functools
 import json
 import pathlib
 import random
@@ -619,6 +620,31 @@ class TestProbeZUsingCLLD(unittest.IsolatedAsyncioTestCase):
       ["H0ZLzh36100zc67200zi0400zj1lm2gt0010gl0002zv17000zl02000zr060000zw15"],
     )
     self.assertEqual(detected, 150.0)
+
+  async def test_the_default_lld_search_speed_is_sent_unless_given(self):
+    self.head.default_lld_search_speed = 5.0
+    await self.head.probe_z_using_clld(tip_overhang=50.0)
+    await self.head.probe_z_using_clld(tip_overhang=50.0, search_speed=10.0)
+    self.assertIn("zl01000", self.sent[0])
+    self.assertIn("zl02000", self.sent[1])
+
+  async def test_the_default_lld_search_speed_is_checked_against_the_head_s_range(self):
+    low, high = self.head.configuration.z_speed_range
+    self.head.default_lld_search_speed = high
+    for speed in (low - 0.1, high + 0.1):
+      with (
+        self.subTest(speed=speed),
+        self.assertRaisesRegex(ValueError, "default_lld_search_speed"),
+      ):
+        self.head.default_lld_search_speed = speed
+    self.assertEqual(self.head.default_lld_search_speed, high)
+
+  async def test_the_deprecated_default_clld_search_speed_is_default_lld_search_speed(self):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_clld_search_speed = 3.0
+    self.assertEqual(self.head.default_lld_search_speed, 3.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_lld_search_speed`"):
+      self.assertEqual(self.head.default_clld_search_speed, 3.0)
 
   async def test_a_2008_head_refuses_a_sensor(self):
     self.head.configuration.firmware_date = datetime.date(2008, 11, 11)
@@ -1295,6 +1321,22 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
   def well_volumes(self) -> Set[float]:
     return {well.tracker.get_used_volume() for well in self.plate.get_all_items()}
 
+  async def test_aspirate_dispense_and_mix_search_at_the_default_lld_search_speed(self):
+    self.head.default_lld_search_speed = 5.0
+    search = unittest.mock.AsyncMock(side_effect=RuntimeError("searched"))
+    self.head._unchecked_fw_probe_z_using_clld = search  # type: ignore[method-assign]
+    increments = self.head.configuration.z_drive_mm_to_increments
+    for name, command in (
+      ("aspirate", functools.partial(self.head.aspirate, self.trough, piston_volume=0.0)),
+      ("dispense", functools.partial(self.head.dispense, self.trough, piston_volume=0.0)),
+      ("mix", functools.partial(self.head.mix, self.trough, Mix(10.0, 1, 50.0))),
+    ):
+      for given, speed in ((None, 5.0), (6.0, 6.0)):
+        with self.subTest(command=name, given=given):
+          with self.assertRaisesRegex(RuntimeError, "searched"):
+            await command(lld_mode=LLDMode.CAPACITIVE, search_speed=given)
+          self.assertEqual(search.await_args_list[-1].kwargs["search_speed"], increments(speed))
+
   async def test_off_over_a_plate_draws_at_the_cavity_bottom_and_books_each_well(self):
     await self.head.aspirate(self.plate, 50.0)
     self.assertEqual(
@@ -1576,6 +1618,23 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
           await refused()
     self.assertEqual(self.sent, [])
     self.assertEqual(await self.head.request_z_position(), z)
+
+  async def test_what_the_firmware_does_not_take_is_refused_before_a_search(self):
+    move = AsyncMock()
+    self.head.move_to_xy_position = move  # type: ignore[method-assign]
+    mix = Mix(volume=2.0, repetitions=100, flow_rate=50.0)
+    refused: List[Tuple[Any, Dict[str, Any], str]] = [
+      (self.head.aspirate, {"immersion_depth": 100.0}, "immersion_depth"),
+      (self.head.aspirate, {"pre_mix": mix}, "mix repetitions"),
+      (self.head.dispense, {"flow_rate": 900.0}, "flow_rate"),
+      (self.head.dispense, {"post_mix": mix}, "mix repetitions"),
+    ]
+    for command, kwargs, named in refused:
+      with self.subTest(command=command.__name__, named=named):
+        with self.assertRaisesRegex(ValueError, named):
+          await command(self.plate, piston_volume=0.0, lld_mode=LLDMode.CAPACITIVE, **kwargs)
+    move.assert_not_awaited()
+    self.assertEqual(self.sent, [])
 
   async def test_a_trough_without_room_is_refused(self):
     await self.head.aspirate(self.plate, piston_volume=50.0)
