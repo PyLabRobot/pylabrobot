@@ -5336,6 +5336,39 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
       await self.pipettes.dispense(self.wells[:1], piston_volumes=[10.0], use_channels=[9])
     self.assertEqual(sent, [])
 
+  async def test_what_the_firmware_does_not_take_is_refused_before_anything_moves(self):
+    from pylabrobot.lib.liquid_handling.mix import Mix
+
+    await self.pipettes.aspirate(self.wells[:1], piston_volumes=[30.0])
+    searching: Dict[str, Any] = {
+      "piston_volumes": [2.0],
+      "lld_mode": self.pipettes.LLDMode.CAPACITIVE,
+    }
+    mix = Mix(volume=2.0, repetitions=100, flow_rate=50.0)
+    refused: List[Tuple[Any, Dict[str, Any], str]] = [
+      (self.pipettes.aspirate, {**searching, "swap_speeds": [9999.0]}, "swap_speeds"),
+      (self.pipettes.aspirate, {**searching, "piston_volumes": [-2.0]}, "piston_volumes"),
+      (self.pipettes.aspirate, {**searching, "blow_out_air_volumes": [-1.0]}, "blow_out_air"),
+      (self.pipettes.aspirate, {**searching, "pre_mixes": [mix]}, "mix_cycles"),
+      (self.pipettes.dispense, {**searching, "swap_speeds": [9999.0]}, "swap_speeds"),
+      (self.pipettes.dispense, {**searching, "piston_volumes": [-2.0]}, "piston_volumes"),
+      (self.pipettes.dispense, {**searching, "post_mixes": [mix]}, "mix_cycles"),
+    ]
+    sent = self._record("")
+    for command, kwargs, named in refused:
+      with self.subTest(command=command.__name__, named=named):
+        sent.clear()
+        with self.assertRaisesRegex(ValueError, named):
+          await command(self.wells[1:2], **kwargs)
+        # Only reads of the tips and pistons go out.
+        self.assertEqual([written for written in sent if written[2] not in "RQ"], [])
+
+  async def test_a_none_among_immersion_depths_is_the_default(self):
+    sent = self._record("C0AS")
+    depths: Any = [None, 1.5]
+    await self.pipettes.aspirate(self.wells[:2], [2.0, 2.0], immersion_depths=depths)
+    self.assertIn("ip0000 0015", sent[-1])
+
   async def test_a_piston_pushed_past_its_bottom_limit_is_refused_before_anything_moves(self):
     sent = self._record()
     with self.assertRaises(ValueError) as refused:
