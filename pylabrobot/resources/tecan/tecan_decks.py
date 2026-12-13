@@ -65,7 +65,8 @@ class TecanDeck(Deck):
       self.assign_child_resource(wash, rails=1)
 
   def serialize(self) -> dict:
-    return {**super().serialize(), "num_rails": self.num_rails}
+    # A wash station is serialized with the other children, so loading must not add another.
+    return {**super().serialize(), "num_rails": self.num_rails, "with_wash_station": False}
 
   def assign_child_resource(
     self,
