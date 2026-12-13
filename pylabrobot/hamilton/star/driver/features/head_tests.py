@@ -1619,6 +1619,23 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.sent, [])
     self.assertEqual(await self.head.request_z_position(), z)
 
+  async def test_what_the_firmware_does_not_take_is_refused_before_a_search(self):
+    move = AsyncMock()
+    self.head.move_to_xy_position = move  # type: ignore[method-assign]
+    mix = Mix(volume=2.0, repetitions=100, flow_rate=50.0)
+    refused: List[Tuple[Any, Dict[str, Any], str]] = [
+      (self.head.aspirate, {"immersion_depth": 100.0}, "immersion_depth"),
+      (self.head.aspirate, {"pre_mix": mix}, "mix repetitions"),
+      (self.head.dispense, {"flow_rate": 900.0}, "flow_rate"),
+      (self.head.dispense, {"post_mix": mix}, "mix repetitions"),
+    ]
+    for command, kwargs, named in refused:
+      with self.subTest(command=command.__name__, named=named):
+        with self.assertRaisesRegex(ValueError, named):
+          await command(self.plate, piston_volume=0.0, lld_mode=LLDMode.CAPACITIVE, **kwargs)
+    move.assert_not_awaited()
+    self.assertEqual(self.sent, [])
+
   async def test_a_trough_without_room_is_refused(self):
     await self.head.aspirate(self.plate, piston_volume=50.0)
     self.trough.tracker.set_volume(self.trough.max_volume - 96 * 10.0)
