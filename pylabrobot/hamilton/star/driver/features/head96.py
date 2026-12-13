@@ -281,6 +281,8 @@ class Head96(Head):
 
   # Behind `default_lld_search_speed`, in mm/s.
   _default_lld_search_speed: float = 10.0
+  # Behind `default_approach_speed`, in mm/s.
+  _default_approach_speed: float = 80.0
   # cLLD search acceleration, in mm/s2.
   default_clld_acceleration: float = 300.0
   # cLLD edge steepness, 0 to 1023.
@@ -289,8 +291,6 @@ class Head96(Head):
   default_clld_detection_drop: int = 2
   # How far the head moves after detection, in mm; positive up.
   default_clld_post_detection_distance: float = 2.0
-  # Mix: down to just above the well, in mm/s.
-  default_mix_descent_speed: float = 80.0
   # Mix: into and out of the well, in mm/s.
   default_mix_swap_speed: float = 5.0
   # Mix: air drawn above the well and expelled there after, in uL.
@@ -332,6 +332,19 @@ class Head96(Head):
     self._default_lld_search_speed = speed
 
   @property
+  def default_approach_speed(self) -> float:
+    """In mm/s: down to a cLLD search's start, or to just above the well of an OFF mix. Checked
+    against `configuration.z_speed_range` when assigned."""
+    return self._default_approach_speed
+
+  @default_approach_speed.setter
+  def default_approach_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_approach_speed must be between {low} and {high}, is {speed}")
+    self._default_approach_speed = speed
+
+  @property
   def default_clld_search_speed(self) -> float:
     """Deprecated, removed in March 2027; give `default_lld_search_speed`."""
     warnings.warn(
@@ -351,6 +364,27 @@ class Head96(Head):
       stacklevel=2,
     )
     self.default_lld_search_speed = value
+
+  @property
+  def default_mix_descent_speed(self) -> float:
+    """Deprecated, removed in March 2027; give `default_approach_speed`."""
+    warnings.warn(
+      "`default_mix_descent_speed` is deprecated and will be removed in March 2027: give "
+      "`default_approach_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_approach_speed
+
+  @default_mix_descent_speed.setter
+  def default_mix_descent_speed(self, value: float) -> None:
+    warnings.warn(
+      "`default_mix_descent_speed` is deprecated and will be removed in March 2027: give "
+      "`default_approach_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_approach_speed = value
 
   # -- session / discovery -------------------------------------------------------------------------
 
@@ -986,7 +1020,7 @@ class Head96(Head):
     Args:
       end_position: stop disc height it goes no lower than, in mm.
       start_position: stop disc height the search starts from, in mm.
-      approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
+      approach_speed: to the search start, in mm/s. `default_approach_speed` when None.
       search_speed: in mm/s. `default_lld_search_speed` when None.
       acceleration: in mm/s2. `default_clld_acceleration` when None.
       current_limit: `z_drive_current_limit_default` when None.
@@ -1013,7 +1047,7 @@ class Head96(Head):
     if post_detection_trajectory not in (0, 1):
       raise ValueError(f"post_detection_trajectory must be 0 or 1, is {post_detection_trajectory}")
     if approach_speed is None:
-      approach_speed = c.z_drive_speed_default
+      approach_speed = self.default_approach_speed
     if search_speed is None:
       search_speed = self.default_lld_search_speed
     if acceleration is None:
@@ -1087,7 +1121,7 @@ class Head96(Head):
       search_start_position: tip bottom height to search from, in mm. The highest when None.
       search_end_position: lowest tip bottom height, in mm. The lowest when None.
       tip_overhang: tips below the stop disc, in mm. Measured when None.
-      approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
+      approach_speed: to the search start, in mm/s. `default_approach_speed` when None.
       search_speed: in mm/s. `default_lld_search_speed` when None.
       acceleration: in mm/s2. `default_clld_acceleration` when None.
       current_limit: `z_drive_current_limit_default` when None.
@@ -1160,7 +1194,7 @@ class Head96(Head):
       top: the container's top, in deck mm.
       lld_sensor: which cLLD sensors trigger.
       search_speed: in mm/s. `default_lld_search_speed` when None.
-      approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
+      approach_speed: to the search start, in mm/s. `default_approach_speed` when None.
 
     Returns:
       The surface's height, tip bottom on the deck in mm; None when nothing was found.
@@ -2153,7 +2187,7 @@ class Head96(Head):
       piston_volume: what the piston draws per channel, in uL, as given.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
       search_speed: of the driver's own search, in mm/s. `default_lld_search_speed` when None.
-      approach_speed: down to that search's start, in mm/s. `z_drive_speed_default` when None.
+      approach_speed: down to that search's start, in mm/s. `default_approach_speed` when None.
       blow_out_air_volume: air drawn before the liquid, in uL. The class's, else 0.0, when None.
       immersion_depth: how far into the liquid, in mm; negative is out of it. Under CAPACITIVE,
         `default_aspirate_immersion_depth` when None, and never below the floor.
@@ -2728,7 +2762,7 @@ class Head96(Head):
       piston_volume: what the piston pushes out per channel, in uL, as given.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
       search_speed: of the driver's own search, in mm/s. `default_lld_search_speed` when None.
-      approach_speed: down to that search's start, in mm/s. `z_drive_speed_default` when None.
+      approach_speed: down to that search's start, in mm/s. `default_approach_speed` when None.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm.
       immersion_depth: how far into the liquid, in mm; negative is out of it.
       minimum_allowed_z_position_during: how low the tips may go, in mm on the deck. The cavity
@@ -2973,6 +3007,7 @@ class Head96(Head):
     lld_mode: Optional[LLDMode] = None,
     lld_sensor: Literal["A1 or B2", "G11 or H12", "any", "all"] = "any",
     search_speed: Optional[float] = None,
+    approach_speed: Optional[float] = None,
     descent_speed: Optional[float] = None,
     blow_out_air_volume: Optional[float] = None,
     mix_position_from_liquid_surface: Optional[float] = None,
@@ -3000,7 +3035,9 @@ class Head96(Head):
         None; CAPACITIVE under `mix.auto_surface_following`, which OFF refuses.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
       search_speed: in mm/s, under CAPACITIVE. `default_lld_search_speed` when None.
-      descent_speed: to just above the well, in mm/s. `default_mix_descent_speed` when None.
+      approach_speed: down to just above the well, in mm/s: where the search starts under
+        CAPACITIVE, the swap under OFF. `default_approach_speed` when None.
+      descent_speed: deprecated, removed in March 2027; give `approach_speed`, which it is taken as.
       blow_out_air_volume: air drawn before mixing and expelled after, in uL; 0 skips it.
         `default_mix_blow_out_air_volume` when None.
       mix_position_from_liquid_surface: how far below the surface found the tips mix, in mm, under
@@ -3010,10 +3047,20 @@ class Head96(Head):
       minimum_traverse_height_end: tip bottom height after mixing, in mm. Safe Z when None.
 
     Raises:
-      ValueError: If an argument is out of range.
+      ValueError: If an argument is out of range, or `descent_speed` is given beside
+        `approach_speed`.
       RuntimeError: If the head carries no tips, the iSWAP is not parked, the driver was given no
         deck, or a CAPACITIVE search found no liquid.
     """
+    if descent_speed is not None:
+      warnings.warn(
+        "`descent_speed` is deprecated and will be removed in March 2027: give `approach_speed`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      if approach_speed is not None:
+        raise ValueError("give approach_speed only, not also the deprecated descent_speed")
+      approach_speed = descent_speed
     if lld_mode is None:
       lld_mode = LLDMode.CAPACITIVE if mix.auto_surface_following else LLDMode.OFF
     if lld_mode not in (LLDMode.OFF, LLDMode.CAPACITIVE):
@@ -3022,8 +3069,8 @@ class Head96(Head):
       raise ValueError("mix's auto_surface_following under lld_mode OFF has no surface to follow")
     if settling_time < 0:
       raise ValueError(f"settling_time must be at least 0, is {settling_time}")
-    if descent_speed is None:
-      descent_speed = self.default_mix_descent_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     if blow_out_air_volume is None:
       blow_out_air_volume = self.default_mix_blow_out_air_volume
     if mix_position_from_liquid_surface is None:
@@ -3074,14 +3121,14 @@ class Head96(Head):
       if minimum_traverse_height_end is None:
         await self.move_to_safe_z()
       else:
-        await self.move_tool_bottom_to_z_position(minimum_traverse_height_end, speed=descent_speed)
+        await self.move_tool_bottom_to_z_position(minimum_traverse_height_end)
 
     if lld_mode == LLDMode.OFF:
       following = mix.surface_following_distance
       start = a1.z + following
       swap_start = z_top + self.mix_swap_start_clearance
       try:
-        await self.move_tool_bottom_to_z_position(swap_start, speed=descent_speed)
+        await self.move_tool_bottom_to_z_position(swap_start, speed=approach_speed)
         if blow_out_air_volume:
           await self._aspirate_in_place(blow_out_air_volume, mix.flow_rate, minimum_height=bottom)
         await self.move_tool_bottom_to_z_position(start, speed=swap_speed)
@@ -3099,7 +3146,7 @@ class Head96(Head):
     try:
       if blow_out_air_volume:
         await self._aspirate_in_place(blow_out_air_volume, mix.flow_rate, minimum_height=bottom)
-      found = await self._search_surface(bottom, z_top, lld_sensor, search_speed)
+      found = await self._search_surface(bottom, z_top, lld_sensor, search_speed, approach_speed)
       if found is None:
         raise RuntimeError(f"no liquid found in {anchor.name} down to its cavity bottom")
       surface = found
