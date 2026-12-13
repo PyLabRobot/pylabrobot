@@ -4734,6 +4734,35 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
     self.assertIn(f"zx{surface}", sent[1])
     self.assertEqual(self.wells[2].tracker.get_used_volume(), 40.0)
 
+  async def test_the_default_lld_search_speed_is_checked_against_the_channels_range(self):
+    low, high = self.pipettes.configuration.z_speed_range
+    self.pipettes.default_lld_search_speed = high
+    for speed in (low - 0.1, high + 0.1):
+      with (
+        self.subTest(speed=speed),
+        self.assertRaisesRegex(ValueError, "default_lld_search_speed"),
+      ):
+        self.pipettes.default_lld_search_speed = speed
+    self.assertEqual(self.pipettes.default_lld_search_speed, high)
+
+  async def test_every_search_goes_at_the_default_lld_search_speed_unless_given(self):
+    self.pipettes.default_lld_search_speed = 5.0
+    sent = self._record_aspirations("P1ZL", "P1ZE", "P1ZH")
+    increments = self.pipettes.configuration.z_drive_mm_to_increments
+    for command, mode, search, field in (
+      (self.pipettes.aspirate, Pipettes.LLDMode.CAPACITIVE, "P1ZL", "zl"),
+      (self.pipettes.aspirate, Pipettes.LLDMode.PRESSURE, "P1ZE", "zl"),
+      (self.pipettes.aspirate, Pipettes.LLDMode.ZTOUCH, "P1ZH", "zu"),
+      (self.pipettes.dispense, Pipettes.LLDMode.CAPACITIVE, "P1ZL", "zl"),
+      (self.pipettes.dispense, Pipettes.LLDMode.ZTOUCH, "P1ZH", "zu"),
+    ):
+      for given, speed in ((None, 5.0), (8.0, 8.0)):
+        with self.subTest(command=command.__name__, mode=mode.name, given=given):
+          sent.clear()
+          await command(self.wells[:1], piston_volumes=[0.0], lld_mode=mode, search_speed=given)
+          (searched,) = [written for written in sent if written.startswith(search)]
+          self.assertIn(f"{field}{increments(speed):05}", searched)
+
 
 class TestEmptyTipsInSimulation(_SimulatedPlateWithWater):
   """`empty_tips` after an aspirate: the pistons, the held air and the tips' trackers."""
@@ -5335,6 +5364,39 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     with self.assertRaises(ValueError):
       await self.pipettes.dispense(self.wells[:1], piston_volumes=[10.0], use_channels=[9])
     self.assertEqual(sent, [])
+
+  async def test_what_the_firmware_does_not_take_is_refused_before_anything_moves(self):
+    from pylabrobot.lib.liquid_handling.mix import Mix
+
+    await self.pipettes.aspirate(self.wells[:1], piston_volumes=[30.0])
+    searching: Dict[str, Any] = {
+      "piston_volumes": [2.0],
+      "lld_mode": self.pipettes.LLDMode.CAPACITIVE,
+    }
+    mix = Mix(volume=2.0, repetitions=100, flow_rate=50.0)
+    refused: List[Tuple[Any, Dict[str, Any], str]] = [
+      (self.pipettes.aspirate, {**searching, "swap_speeds": [9999.0]}, "swap_speeds"),
+      (self.pipettes.aspirate, {**searching, "piston_volumes": [-2.0]}, "piston_volumes"),
+      (self.pipettes.aspirate, {**searching, "blow_out_air_volumes": [-1.0]}, "blow_out_air"),
+      (self.pipettes.aspirate, {**searching, "pre_mixes": [mix]}, "mix_cycles"),
+      (self.pipettes.dispense, {**searching, "swap_speeds": [9999.0]}, "swap_speeds"),
+      (self.pipettes.dispense, {**searching, "piston_volumes": [-2.0]}, "piston_volumes"),
+      (self.pipettes.dispense, {**searching, "post_mixes": [mix]}, "mix_cycles"),
+    ]
+    sent = self._record("")
+    for command, kwargs, named in refused:
+      with self.subTest(command=command.__name__, named=named):
+        sent.clear()
+        with self.assertRaisesRegex(ValueError, named):
+          await command(self.wells[1:2], **kwargs)
+        # Only reads of the tips and pistons go out.
+        self.assertEqual([written for written in sent if written[2] not in "RQ"], [])
+
+  async def test_a_none_among_immersion_depths_is_the_default(self):
+    sent = self._record("C0AS")
+    depths: Any = [None, 1.5]
+    await self.pipettes.aspirate(self.wells[:2], [2.0, 2.0], immersion_depths=depths)
+    self.assertIn("ip0000 0015", sent[-1])
 
   async def test_a_piston_pushed_past_its_bottom_limit_is_refused_before_anything_moves(self):
     sent = self._record()
