@@ -3,7 +3,11 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+import pytest
+
 from pylabrobot.hamilton.star.driver.configuration import _restore
+from pylabrobot.hamilton.star.driver.features.head96 import Head96Configuration
+from pylabrobot.hamilton.star.driver.features.pipettes import PipettesConfiguration
 from pylabrobot.serializer import serialize
 
 
@@ -52,3 +56,12 @@ def test_none_and_unknown_names_are_handled():
   read = _restore(_Outer, saved)
   assert read.maybe is None
   assert read.name == "star"
+
+
+def test_the_deprecated_pipetting_ranges_warn_and_read_as_before():
+  """The old names hold tenths; the new ones PyLabRobot's default units."""
+  head96, pipettes = Head96Configuration(), PipettesConfiguration()
+  with pytest.warns(DeprecationWarning, match="`immersion_depth_range`"):
+    assert head96.immersion_depth_range_increments == (0, 990)
+  with pytest.warns(DeprecationWarning, match="`pipetting_speed_range`"):
+    assert pipettes.pipetting_speed_range_increments == (4, 5_000)
