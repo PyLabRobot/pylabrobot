@@ -415,6 +415,8 @@ class Pipettes:
   # Immersion below the surface the driver's own search found, in mm, unless the call gives one;
   # no lower than the floor sent. OFF and ZTOUCH find no surface and take 0.0 unless given.
   default_immersion_depth: float = 2.0
+  # Behind `default_lld_search_speed`, in mm/s.
+  _default_lld_search_speed: float = 10.0
   # How far above a container's top a liquid search starts, in mm: enough to clear a brim-full
   # well; more above a trough or tube, whose fill can dome.
   search_start_clearance: float = 5.0
@@ -464,6 +466,20 @@ class Pipettes:
     # puts a tip back there, on whichever channel that same tip is now.
     self._tip_pick_up_spots: Dict[int, Tuple[Tip, TipSpot]] = {}
     self.configuration = configuration or PipettesConfiguration()
+
+  @property
+  def default_lld_search_speed(self) -> float:
+    """In mm/s: of the search `lld_mode` runs, for the liquid or the floor, where an aspirate or
+    dispense gives no search speed; the probe methods have their own. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_lld_search_speed
+
+  @default_lld_search_speed.setter
+  def default_lld_search_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_lld_search_speed must be between {low} and {high}, is {speed}")
+    self._default_lld_search_speed = speed
 
   # -- addressing ------------------------------------------------------------
 
@@ -6814,7 +6830,7 @@ class Pipettes:
     jet: Optional[Sequence[bool]] = None,
     blow_out: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
-    search_speed: float = 10.0,
+    search_speed: Optional[float] = None,
     approach_speed: float = 125.0,
     blow_out_air_volumes: Optional[Sequence[float]] = None,
     immersion_depths: Optional[Sequence[float]] = None,
@@ -6879,7 +6895,7 @@ class Pipettes:
       blow_out: whether the later dispense blows out, for the lookup. False when None.
       piston_volumes: what each piston draws, in uL, as given. One of this and `volumes`.
       search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
-        mm/s.
+        mm/s. `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
       blow_out_air_volumes: air drawn before the liquid, in uL. The class's, else 0.0, when None.
         Under an LLD mode drawn beforehand, at most 468.7 uL.
@@ -6951,6 +6967,8 @@ class Pipettes:
     if deck is None:
       raise RuntimeError("containers are placed from the deck; this driver was given none")
     n = len(containers)
+    if search_speed is None:
+      search_speed = self.default_lld_search_speed
     # As legacy travels: at the default height, not Z safety, unless told otherwise.
     default = self.default_minimum_traverse_height
     start = default if minimum_traverse_height_start is None else minimum_traverse_height_start
@@ -7677,7 +7695,7 @@ class Pipettes:
     jets: Optional[Sequence[bool]] = None,
     empty: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
-    search_speed: float = 10.0,
+    search_speed: Optional[float] = None,
     approach_speed: float = 125.0,
     side_touch_off_distance: float = 0.0,
     immersion_depths: Optional[Sequence[float]] = None,
@@ -7743,7 +7761,7 @@ class Pipettes:
         the tip holds. False when None.
       piston_volumes: what each piston pushes out, in uL, as given. One of this and `volumes`.
       search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
-        mm/s.
+        mm/s. `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm; 0 for none.
       immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
@@ -7826,6 +7844,8 @@ class Pipettes:
     if deck is None:
       raise RuntimeError("containers are placed from the deck; this driver was given none")
     n = len(containers)
+    if search_speed is None:
+      search_speed = self.default_lld_search_speed
     blow_out = per_container("blow_out", blow_out, n)
     blow_out_air_volumes = per_container("blow_out_air_volumes", blow_out_air_volumes, n)
     if blow_out is not None and blow_out_air_volumes is not None:

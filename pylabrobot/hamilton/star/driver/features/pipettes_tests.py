@@ -4734,6 +4734,35 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
     self.assertIn(f"zx{surface}", sent[1])
     self.assertEqual(self.wells[2].tracker.get_used_volume(), 40.0)
 
+  async def test_the_default_lld_search_speed_is_checked_against_the_channels_range(self):
+    low, high = self.pipettes.configuration.z_speed_range
+    self.pipettes.default_lld_search_speed = high
+    for speed in (low - 0.1, high + 0.1):
+      with (
+        self.subTest(speed=speed),
+        self.assertRaisesRegex(ValueError, "default_lld_search_speed"),
+      ):
+        self.pipettes.default_lld_search_speed = speed
+    self.assertEqual(self.pipettes.default_lld_search_speed, high)
+
+  async def test_every_search_goes_at_the_default_lld_search_speed_unless_given(self):
+    self.pipettes.default_lld_search_speed = 5.0
+    sent = self._record_aspirations("P1ZL", "P1ZE", "P1ZH")
+    increments = self.pipettes.configuration.z_drive_mm_to_increments
+    for command, mode, search, field in (
+      (self.pipettes.aspirate, Pipettes.LLDMode.CAPACITIVE, "P1ZL", "zl"),
+      (self.pipettes.aspirate, Pipettes.LLDMode.PRESSURE, "P1ZE", "zl"),
+      (self.pipettes.aspirate, Pipettes.LLDMode.ZTOUCH, "P1ZH", "zu"),
+      (self.pipettes.dispense, Pipettes.LLDMode.CAPACITIVE, "P1ZL", "zl"),
+      (self.pipettes.dispense, Pipettes.LLDMode.ZTOUCH, "P1ZH", "zu"),
+    ):
+      for given, speed in ((None, 5.0), (8.0, 8.0)):
+        with self.subTest(command=command.__name__, mode=mode.name, given=given):
+          sent.clear()
+          await command(self.wells[:1], piston_volumes=[0.0], lld_mode=mode, search_speed=given)
+          (searched,) = [written for written in sent if written.startswith(search)]
+          self.assertIn(f"{field}{increments(speed):05}", searched)
+
 
 class TestEmptyTipsInSimulation(_SimulatedPlateWithWater):
   """`empty_tips` after an aspirate: the pistons, the held air and the tips' trackers."""
