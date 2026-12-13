@@ -1,6 +1,7 @@
 # pylint: disable=empty-docstring
 # pylint: disable=invalid-name
 # pylint: disable=line-too-long
+from collections import OrderedDict
 from typing import Dict, Optional
 
 from pylabrobot.resources.tecan.tecan_resource import TecanResource
@@ -85,15 +86,34 @@ class TecanTipRack(TipRack, TecanResource):
     z_max: float,
     area: float,
     ordered_items: Optional[Dict[str, TipSpot]] = None,
+    ordering: Optional[OrderedDict[str, str]] = None,
     category: str = "tecan_plate",
     model: Optional[str] = None,
   ):
-    super().__init__(name, size_x, size_y, size_z, ordered_items, category=category, model=model)
+    super().__init__(
+      name,
+      size_x,
+      size_y,
+      size_z,
+      ordered_items,
+      ordering=ordering,
+      category=category,
+      model=model,
+    )
 
     self.z_start = z_start
     self.z_dispense = z_dispense
     self.z_max = z_max
     self.area = area
+
+  def serialize(self) -> dict:
+    return {
+      **super().serialize(),
+      "z_start": self.z_start,
+      "z_dispense": self.z_dispense,
+      "z_max": self.z_max,
+      "area": self.area,
+    }
 
 
 def DiTi_100ul_Te_MO(name: str) -> TecanTipRack:
