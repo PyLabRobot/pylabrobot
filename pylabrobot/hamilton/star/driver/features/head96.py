@@ -28,6 +28,7 @@ from pylabrobot.hamilton.liquid_class_resolver import (
   from_class,
 )
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
+from pylabrobot.hamilton.star.driver.deprecated_ranges import deprecated_range_in_tenths
 from pylabrobot.hamilton.star.driver.errors import STARFirmwareError
 from pylabrobot.hamilton.star.driver.features.head import Head, HeadConfiguration
 from pylabrobot.hamilton.star.driver.lld_mode import LLDMode
@@ -113,20 +114,20 @@ class Head96Configuration(HeadConfiguration):
   # mount tips against it.
   dispensing_drive_position_before_rack_pickup: float = 218.19
 
-  # The master's aspirate and dispense fields for this head: volumes in 0.1 uL, speeds in
-  # 0.1 uL/s or 0.1 mm/s, distances in 0.1 mm, times in 0.1 s.
-  pipetting_volume_range_increments: Tuple[int, int] = (0, 11_500)
-  pipetting_speed_range_increments: Tuple[int, int] = (3, 5_000)
-  pipetting_distance_range_increments: Tuple[int, int] = (0, 3_425)
-  immersion_depth_range_increments: Tuple[int, int] = (0, 990)
-  surface_following_distance_range_increments: Tuple[int, int] = (0, 990)
-  swap_speed_range_increments: Tuple[int, int] = (3, 1_000)
-  transport_air_volume_range_increments: Tuple[int, int] = (0, 500)
-  stop_back_volume_range_increments: Tuple[int, int] = (0, 999)
-  side_touch_off_distance_range_increments: Tuple[int, int] = (0, 45)
-  settling_time_range_increments: Tuple[int, int] = (0, 99)
+  # The master's aspirate and dispense fields for this head.
+  pipetting_volume_range: Tuple[float, float] = (0.0, 1_150.0)
+  pipetting_speed_range: Tuple[float, float] = (0.3, 500.0)
+  pipetting_distance_range: Tuple[float, float] = (0.0, 342.5)
+  immersion_depth_range: Tuple[float, float] = (0.0, 99.0)
+  surface_following_distance_range: Tuple[float, float] = (0.0, 99.0)
+  swap_speed_range: Tuple[float, float] = (0.3, 100.0)
+  transport_air_volume_range: Tuple[float, float] = (0.0, 50.0)
+  stop_back_volume_range: Tuple[float, float] = (0.0, 99.9)
+  side_touch_off_distance_range: Tuple[float, float] = (0.0, 4.5)
+  settling_time_range: Tuple[float, float] = (0.0, 9.9)
   mix_cycles_range: Tuple[int, int] = (0, 99)
-  second_section_ratio_range_increments: Tuple[int, int] = (0, 10_000)
+  # The ratio times 1000.
+  second_section_ratio_range: Tuple[float, float] = (0.0, 1_000.0)
   lld_sensitivity_range: Tuple[int, int] = (1, 4)
   limit_curve_index_range: Tuple[int, int] = (0, 999)
 
@@ -249,6 +250,24 @@ class Head96Configuration(HeadConfiguration):
       return self.squeezer_drive_acceleration_firmware_reported
     increments = 300000 if self.firmware_year >= 2010 else 100000
     return self.squeezer_drive_increments_to_mm(increments)
+
+  # -- deprecated --------------------------------------------------------------------------------
+
+  pipetting_volume_range_increments = deprecated_range_in_tenths("pipetting_volume_range")
+  pipetting_speed_range_increments = deprecated_range_in_tenths("pipetting_speed_range")
+  pipetting_distance_range_increments = deprecated_range_in_tenths("pipetting_distance_range")
+  immersion_depth_range_increments = deprecated_range_in_tenths("immersion_depth_range")
+  surface_following_distance_range_increments = deprecated_range_in_tenths(
+    "surface_following_distance_range"
+  )
+  swap_speed_range_increments = deprecated_range_in_tenths("swap_speed_range")
+  transport_air_volume_range_increments = deprecated_range_in_tenths("transport_air_volume_range")
+  stop_back_volume_range_increments = deprecated_range_in_tenths("stop_back_volume_range")
+  side_touch_off_distance_range_increments = deprecated_range_in_tenths(
+    "side_touch_off_distance_range"
+  )
+  settling_time_range_increments = deprecated_range_in_tenths("settling_time_range")
+  second_section_ratio_range_increments = deprecated_range_in_tenths("second_section_ratio_range")
 
 
 class Head96(Head):
@@ -1548,34 +1567,33 @@ class Head96(Head):
       ValueError: Settings out of range, all of them named.
     """
     c = self.configuration
-    volume, speed = c.pipetting_volume_range_increments, c.pipetting_speed_range_increments
-    distance = c.pipetting_distance_range_increments
-    following = c.surface_following_distance_range_increments
-    deepest = c.immersion_depth_range_increments[1]
-    # Each setting's unit on the wire, None for a plain number, and the (lowest, highest) it takes.
-    fields: Dict[str, Tuple[Optional[str], Tuple[int, int]]] = {
-      "piston_volume": ("0.1 uL", volume),
-      "flow_rate": ("0.1 uL/s", speed),
-      "cut_off_speed": ("0.1 uL/s", speed),
-      "stop_back_volume": ("0.1 uL", c.stop_back_volume_range_increments),
-      "transport_air_volume": ("0.1 uL", c.transport_air_volume_range_increments),
-      "blow_out_air_volume": ("0.1 uL", volume),
-      "pre_wetting_volume": ("0.1 uL", volume),
-      "side_touch_off_distance": ("0.1 mm", c.side_touch_off_distance_range_increments),
-      "swap_speed": ("0.1 mm/s", c.swap_speed_range_increments),
-      "settling_time": ("0.1 s", c.settling_time_range_increments),
-      "mix volume": ("0.1 uL", volume),
-      "mix repetitions": (None, c.mix_cycles_range),
-      "mix flow rate": ("0.1 uL/s", speed),
-      "mix surface following": ("0.1 mm", following),
-      "mix_position_from_liquid_surface": ("0.1 mm", following),
-      "immersion_depth": ("0.1 mm", (-deepest, deepest)),
-      "surface_following_distance": ("0.1 mm", following),
-      "pull_out_distance_transport_air": ("0.1 mm", distance),
-      "second_section_height": ("0.1 mm", distance),
-      "second_section_ratio": ("tenths", c.second_section_ratio_range_increments),
-      "clld_sensitivity": (None, c.lld_sensitivity_range),
-      "limit_curve_index": (None, c.limit_curve_index_range),
+    volume, speed = c.pipetting_volume_range, c.pipetting_speed_range
+    distance = c.pipetting_distance_range
+    following = c.surface_following_distance_range
+    deepest = c.immersion_depth_range[1]
+    ranges: Dict[str, Tuple[float, float]] = {
+      "piston_volume": volume,
+      "flow_rate": speed,
+      "cut_off_speed": speed,
+      "stop_back_volume": c.stop_back_volume_range,
+      "transport_air_volume": c.transport_air_volume_range,
+      "blow_out_air_volume": volume,
+      "pre_wetting_volume": volume,
+      "side_touch_off_distance": c.side_touch_off_distance_range,
+      "swap_speed": c.swap_speed_range,
+      "settling_time": c.settling_time_range,
+      "mix volume": volume,
+      "mix repetitions": c.mix_cycles_range,
+      "mix flow rate": speed,
+      "mix surface following": following,
+      "mix_position_from_liquid_surface": following,
+      "immersion_depth": (-deepest, deepest),
+      "surface_following_distance": following,
+      "pull_out_distance_transport_air": distance,
+      "second_section_height": distance,
+      "second_section_ratio": c.second_section_ratio_range,
+      "clld_sensitivity": c.lld_sensitivity_range,
+      "limit_curve_index": c.limit_curve_index_range,
     }
     given = dict(settings)
     if mix is not None:
@@ -1587,11 +1605,10 @@ class Head96(Head):
     for name, value in given.items():
       if value is None:
         continue
-      unit, (low, high) = fields[name]
-      sent = value if unit is None else round(value * 10)
-      if not low <= sent <= high:
-        label = name if unit is None else f"{name}, in {unit},"
-        errors.append(f"{label} must be between {low} and {high}, is {sent}")
+      low, high = ranges[name]
+      # The firmware takes one decimal.
+      if not low <= round(value * 10) / 10 <= high:
+        errors.append(f"{name} must be between {low} and {high}, is {value}")
     if errors:
       raise ValueError("Invalid 96-head parameters:\n" + "\n".join(errors))
 
