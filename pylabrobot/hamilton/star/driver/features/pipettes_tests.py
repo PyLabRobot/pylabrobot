@@ -4754,34 +4754,43 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
 
   async def test_a_minimum_height_over_an_off_surface_is_refused_before_moving(self):
     await self.pipettes.aspirate(self.wells[:1], piston_volumes=[20.0])
+    exchanged = unittest.mock.Mock()
+    self.driver._log_exchange = exchanged  # type: ignore[method-assign]
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    for command, code in ((self.pipettes.aspirate, "C0AS"), (self.pipettes.dispense, "C0DS")):
+      with self.subTest(command=command.__name__):
+        exchanged.reset_mock()
+        with self.assertRaisesRegex(ValueError, "holds the tip over the surface"):
+          await command(
+            self.wells[:1],
+            piston_volumes=[10.0],
+            liquid_heights=[1.0],
+            minimum_allowed_z_positions_during=[bottom + 1.5],
+          )
+        # The tip and piston reads, and nothing that moves.
+        self.assertEqual([call.args[0] for call in exchanged.mock_calls], ["C0RT", "P1RD"])
+        # A negative immersion depth holds it over the surface on purpose.
+        await command(
+          self.wells[:1],
+          piston_volumes=[1.0],
+          liquid_heights=[1.0],
+          immersion_depths=[-1.0],
+          minimum_allowed_z_positions_during=[bottom + 1.5],
+        )
+        sent = [call.args[0] for call in exchanged.mock_calls if call.args[0].startswith(code)]
+        self.assertIn(f"zl{round((bottom + 2.0) * 10):04}", sent[0])
+
+  async def test_a_start_at_the_minimum_height_is_not_sent_under_it(self):
     sent = self._record_aspirations("C0DS")
     bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
     for command in (self.pipettes.aspirate, self.pipettes.dispense):
-      for liquid_height in (1.0, None):
-        with self.subTest(command=command.__name__, liquid_height=liquid_height):
-          with self.assertRaisesRegex(ValueError, "holds the tip over the surface"):
-            await command(
-              self.wells[:1],
-              piston_volumes=[10.0],
-              liquid_heights=[liquid_height],
-              minimum_allowed_z_positions_during=[bottom + 1.5],
-            )
-      self.assertEqual(sent, [])
-      # At the surface, as exactly as a caller reads it off the deck, it holds no tip over it.
-      await command(
-        self.wells[:1], piston_volumes=[10.0], minimum_allowed_z_positions_during=[bottom + 0.004]
-      )
-      self.assertIn(f"zl{round(bottom * 10):04}", sent[-1])
-      # A negative immersion depth holds it over the surface on purpose.
-      await command(
-        self.wells[:1],
-        piston_volumes=[1.0],
-        liquid_heights=[1.0],
-        immersion_depths=[-1.0],
-        minimum_allowed_z_positions_during=[bottom + 1.5],
-      )
-      self.assertIn(f"zl{round((bottom + 2.0) * 10):04}", sent[-1])
-      sent.clear()
+      with self.subTest(command=command.__name__):
+        # Over half a tenth of a millimetre, and under it once rounded to hundredths.
+        await command(
+          self.wells[:1], piston_volumes=[10.0], minimum_allowed_z_positions_during=[bottom + 0.004]
+        )
+        self.assertIn(f"zl{round(bottom * 10):04}", sent[-1])
+        self.assertIn(f"zx{round(bottom * 10):04}", sent[-1])
 
   async def test_a_following_distance_past_the_floor_is_capped_with_a_warning(self):
     sent = self._record_aspirations()

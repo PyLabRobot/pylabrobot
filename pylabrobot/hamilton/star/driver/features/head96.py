@@ -2447,13 +2447,15 @@ class Head96(Head):
     ]
     tracking = does_volume_tracking()
     surface = round(a1.z + (liquid_height or 0.0), 2)
-    floor = (
-      bottom if minimum_allowed_z_position_during is None else minimum_allowed_z_position_during
-    )
+    # Rounded as the surface is, so a start at the floor is never sent under it.
+    floor = bottom
+    if minimum_allowed_z_position_during is not None:
+      floor = minimum_allowed_z_position_during
+    floor = round(floor, 2)
     # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
     # a negative immersion depth holds the tips there.
     if minimum_allowed_z_position_during is not None and not searched:
-      if round(floor, 2) > max(surface, round(surface - (immersion_depth or 0.0), 2)):
+      if floor > max(surface, round(surface - (immersion_depth or 0.0), 2)):
         raise ValueError(
           f"the minimum height of {floor:.2f} mm holds the tips over the surface in "
           f"{anchor.name} at {surface:.2f} mm"
@@ -3065,13 +3067,15 @@ class Head96(Head):
     pairs = [(t.tracker, container.tracker) for t, container in zip(tipped, givers)]
     tracking = does_volume_tracking()
     surface = round(a1.z + (liquid_height or 0.0), 2)
-    floor = (
-      bottom if minimum_allowed_z_position_during is None else minimum_allowed_z_position_during
-    )
+    # Rounded as the surface is, so a start at the floor is never sent under it.
+    floor = bottom
+    if minimum_allowed_z_position_during is not None:
+      floor = minimum_allowed_z_position_during
+    floor = round(floor, 2)
     # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
     # a negative immersion depth holds the tips there.
     if minimum_allowed_z_position_during is not None and not searched:
-      if round(floor, 2) > max(surface, round(surface - (immersion_depth or 0.0), 2)):
+      if floor > max(surface, round(surface - (immersion_depth or 0.0), 2)):
         raise ValueError(
           f"the minimum height of {floor:.2f} mm holds the tips over the surface in "
           f"{anchor.name} at {surface:.2f} mm"

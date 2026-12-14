@@ -5933,8 +5933,9 @@ class Pipettes:
       for c, z in zip(containers, dz)
     ]
     # The floor sent is the caller's when given; the heights are still measured from the cavity
-    # bottom, since the liquid stands on that.
-    sent_floors = list(given_floors) if given_floors is not None else list(floors)
+    # bottom, since the liquid stands on that. Rounded as the surfaces are, so a start at the floor
+    # is never sent under it.
+    sent_floors = [round(floor, 2) for floor in (floors if given_floors is None else given_floors)]
     tops = [c.get_location_wrt(deck, "c", "c", "t").z + z for c, z in zip(containers, dz)]
     searches = [
       round(
@@ -5965,9 +5966,9 @@ class Pipettes:
       if given_floors is None or lld_modes[job] != self.LLDMode.OFF:
         continue
       depth = 0.0 if immersion_depths is None else immersion_depths[job]
-      if round(given_floors[job], 2) > max(surface, round(surface - depth, 2)):
+      if sent_floors[job] > max(surface, round(surface - depth, 2)):
         raise ValueError(
-          f"the minimum height of {given_floors[job]:.2f} mm holds the tip over the surface in "
+          f"the minimum height of {sent_floors[job]:.2f} mm holds the tip over the surface in "
           f"{containers[job].name} at {surface:.2f} mm"
         )
     # What a search finds becomes a volume by the container's own functions: refused here, before
