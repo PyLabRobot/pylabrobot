@@ -2,6 +2,8 @@
 
 from typing import Optional, Tuple
 
+from pylabrobot.agilent.biotek._reader import BioTekError
+
 
 def parse_response(response: Optional[bytes], command: str) -> bytes:
   """Check the hexadecimal status of a reply and return its data, excluding ACK."""
@@ -11,7 +13,7 @@ def parse_response(response: Optional[bytes], command: str) -> bytes:
   if any(c not in b"0123456789ABCDEFabcdef" for c in status):
     raise ValueError(f"BioTek {command}: invalid status: {status!r}")
   if int(status, 16) != 0:
-    raise RuntimeError(f"BioTek {command}: instrument status 0x{status.decode()}")
+    raise BioTekError(int(status, 16), command)
   data = response[:-5]
   return data[1:] if data.startswith(b"\x06") else data
 
