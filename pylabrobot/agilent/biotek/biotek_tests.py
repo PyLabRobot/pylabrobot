@@ -12,7 +12,13 @@ import pytest
 
 pytest.importorskip("pylibftdi")
 
-from pylabrobot.agilent.biotek import Cytation1, SynergyH1, SynergyHT
+from pylabrobot.agilent.biotek import (
+  BioTekError,
+  BioTekHandshakeError,
+  Cytation1,
+  SynergyH1,
+  SynergyHT,
+)
 from pylabrobot.agilent.biotek.plate_reader_base import BioTekPlateReaderDriver
 from pylabrobot.io.ftdi import FTDI
 from pylabrobot.resources import CellVis_24_wellplate_3600uL_Fb, CellVis_96_wellplate_350uL_Fb
@@ -532,8 +538,10 @@ class TestSharedBioTekReader(unittest.IsolatedAsyncioTestCase):
           "\x067090202  Version 2.24    0000\x03\x06237002A\x03"
         )
         await reader.request_firmware_version()
-        with self.assertRaisesRegex(RuntimeError, "002A"):
+        with self.assertRaisesRegex(BioTekError, "002A") as caught:
           await reader.get_temperature()
+        self.assertEqual(caught.exception.code, 0x002A)
+        self.assertEqual(caught.exception.command, "h")
         reader.io.stop.assert_awaited_once()
         with self.assertRaisesRegex(RuntimeError, "Firmware version is not set"):
           _ = reader.version
@@ -600,6 +608,35 @@ class TestSharedBioTekReader(unittest.IsolatedAsyncioTestCase):
     with self.assertRaisesRegex(RuntimeError, "expected ACK"):
       await reader.open()
     reader.io.stop.assert_awaited_once()
+
+  async def test_baud_fallback_accepts_garbled_acknowledgement(self):
+    """A controller left at 38400 baud can return 0xF8 when opened at 9600."""
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = [
+      b"\xf8",
+      *_byte_iter("\x061320200  Version 1.12   0000\x03"),
+    ]
+    await reader.setup()
+    self.assertEqual(reader.version, "1.12")
+    reader.io.set_baudrate.assert_awaited_with(38_461)
+    reader.io.stop.assert_not_awaited()
+
+  async def test_command_handshake_error_is_distinct_from_firmware_status(self) -> None:
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.return_value = b"\x15"
+    with self.assertRaises(BioTekHandshakeError):
+      await reader.send_command("A")
+    reader.io.write.assert_awaited_once_with(b"A")
+
+  async def test_identity_status_error_does_not_retry_at_another_baud(self) -> None:
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x060A01\x03")
+    with self.assertRaises(BioTekError) as caught:
+      await reader.setup()
+    self.assertEqual(caught.exception.code, 0x0A01)
+    self.assertEqual(caught.exception.command, "e")
+    reader.io.write.assert_awaited_once_with(b"e")
+    reader.io.set_baudrate.assert_awaited_once_with(9600)
 
   async def test_synergy_h1_retries_without_discarding_the_following_frame(self):
     from pylibftdi import FtdiError

@@ -5,7 +5,7 @@ from abc import ABCMeta
 from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from pylabrobot.agilent.biotek._reader import _BioTekReader
+from pylabrobot.agilent.biotek._reader import BioTekHandshakeError, _BioTekReader
 from pylabrobot.agilent.biotek.plate_reader_protocol import (
   encode_absorbance,
   parse_assay_response,
@@ -82,7 +82,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
     """Identify the reader, retrying at the alternate supported baud rate."""
     try:
       await super()._initialize_reader()
-    except TimeoutError:
+    except (TimeoutError, BioTekHandshakeError):
       await self.io.set_baudrate(38_461)
       await super()._initialize_reader()
 
