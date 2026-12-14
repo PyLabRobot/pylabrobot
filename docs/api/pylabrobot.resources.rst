@@ -110,6 +110,17 @@ Corning Falcon
     corning.falcon.tubes
 
 
+Formulatrix
+-----------
+
+.. autosummary::
+  :toctree: _autosummary
+  :nosignatures:
+  :recursive:
+
+    formulatrix.mantis_chips
+
+
 Hamilton
 --------
 
@@ -204,6 +215,7 @@ Thermo Fisher
   :recursive:
 
     thermo_fisher.troughs
+    thermo_fisher.tubes
 
 
 VWR

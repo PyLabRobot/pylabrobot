@@ -3,9 +3,9 @@ import math
 import re
 import unittest
 import unittest.mock
-from typing import Any, Dict, List, Literal, Mapping, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Literal, Mapping, Optional, Set, Tuple, Union, cast
 
-from pylabrobot.hamilton.protocol.text.framing import assemble_command
+from pylabrobot.hamilton.protocol.text.framing import assemble_command, parse_fw_string
 from pylabrobot.hamilton.star.device import RECORDING_STAR
 from pylabrobot.hamilton.star.driver.errors import STARFirmwareError, check_fw_string_error
 from pylabrobot.hamilton.star.driver.features.pipettes import (
@@ -18,6 +18,7 @@ from pylabrobot.hamilton.star.driver.simulator import STARSimulationDriver
 from pylabrobot.lib.liquid_handling.pipette_batch_scheduling import plan_batches
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.corning.axygen.plates import cor_axy_96_wellplate_500uL_Ub
+from pylabrobot.resources.errors import NoTipError
 from pylabrobot.resources.hamilton import STARDeck
 
 
@@ -218,6 +219,22 @@ class TestXYMove(unittest.IsolatedAsyncioTestCase):
       moves[2:], ["X0XPla05000lr3lw7", jy("4200 3000 2000 1600 1420 1240 1060 0880")]
     )
 
+  async def test_a_given_speed_and_levels_reach_x_and_y(self):
+    await self.pipettes.move_to_xy_positions(
+      500.0, {0: 420.0}, x_acceleration_level=1, y_speed=100.0, y_acceleration_level=1
+    )
+    self.assertIn("X0XPla05000lr1lw7", self.sent)
+    move = self._first("C0JY")
+    self.assertIn("P1AAyv2160", self.sent[:move])
+    self.assertIn("P1AAyr1", self.sent[:move])
+
+  async def test_an_out_of_range_speed_or_level_moves_nothing(self):
+    for given in ({"x_acceleration_level": 9}, {"y_speed": 1000.0}, {"y_acceleration_level": 9}):
+      with self.assertRaises(ValueError):
+        await self.pipettes.move_to_xy_positions(500.0, {0: 420.0}, **given)
+    moves = [command for command in self.sent if command[2:4] in ("ZA", "XP", "JY", "AA")]
+    self.assertEqual(moves, [])
+
   async def test_a_raise_out_of_reach_moves_nothing(self):
     with self.assertRaises(ValueError):
       await self.pipettes.move_to_xy_positions(500.0, {0: 420.0}, minimum_traverse_height_start=400)
@@ -236,6 +253,67 @@ class TestXYMove(unittest.IsolatedAsyncioTestCase):
     with self.assertRaisesRegex(RuntimeError, "X refused"):
       await self.pipettes.move_to_xy_positions(500.0, {0: 420.0})
     self.assertEqual(self.sent[-1], jy("4200 3000 2000 1600 1420 1240 1060 0880"))
+
+
+class TestXMove(unittest.IsolatedAsyncioTestCase):
+  """`move_to_x_position`: checked first, the low channels and head up, then the arm."""
+
+  async def asyncSetUp(self):
+    self.pipettes, self.sent = await channels(width=9.0, positions=TestXYMove.SPREAD)
+    await self.pipettes.move_stop_disc_to_z_positions({0: 200.0, 1: 250.0})
+    self.sent.clear()
+
+  def _moves(self) -> List[str]:
+    return [command for command in self.sent if command[2:4] in ("ZA", "XP")]
+
+  async def test_only_the_low_channels_rise_and_before_x(self):
+    await self.pipettes.move_to_x_position(x=500.0)
+    self.assertEqual(self._moves(), ["P1ZAza22838zv11652zr075zw3", "X0XPla05000lr3lw7"])
+
+  async def test_a_refused_x_or_raise_moves_nothing(self):
+    with self.assertRaises(ValueError):
+      await self.pipettes.move_to_x_position(x=5000.0)
+    with self.assertRaises(ValueError):
+      await self.pipettes.move_to_x_position(x=500.0, minimum_traverse_height_start=400)
+    self.assertEqual(self._moves(), [])
+
+  async def test_moving_x_with_y_raises_only_once(self):
+    await self.pipettes.move_to_xy_positions(500.0, {0: 420.0})
+    raised = [command for command in self.sent if command[2:4] == "ZA"]
+    self.assertEqual(raised, ["P1ZAza22838zv11652zr075zw3"])
+
+  def _low_head(self) -> None:
+    """Put the 96-head below every traverse height; its safe-Z moves are recorded as sent."""
+    head = self.pipettes.arm.head96
+    assert head is not None
+
+    async def low() -> float:
+      return 150.0
+
+    async def to_safe_z(*args: Any, **kwargs: Any) -> float:
+      self.sent.append("head to safe Z")
+      return 300.0
+
+    head.request_z_position = low  # type: ignore[method-assign]
+    head.move_to_safe_z = to_safe_z  # type: ignore[method-assign]
+
+  async def test_a_low_head_rises_before_x(self):
+    self._low_head()
+    await self.pipettes.move_to_x_position(x=500.0)
+    x_move = next(i for i, command in enumerate(self.sent) if command.startswith("X0XP"))
+    self.assertLess(self.sent.index("head to safe Z"), x_move)
+
+  async def test_a_height_of_0_raises_neither_channels_nor_head(self):
+    self._low_head()
+    await self.pipettes.move_to_x_position(x=500.0, minimum_traverse_height_start=0)
+    self.assertEqual(self._moves(), ["X0XPla05000lr3lw7"])
+    await self.pipettes.move_to_xy_positions(500.0, {0: 420.0}, minimum_traverse_height_start=0)
+    self.assertNotIn("head to safe Z", self.sent)
+
+  async def test_without_safety_checks_only_the_arm_moves(self):
+    await self.pipettes.move_to_x_position(x=500.0, perform_safety_checks=False)
+    self.assertTrue(self.sent)
+    self.assertEqual([command for command in self.sent if not command.startswith("X0")], [])
 
 
 async def simulated_channels() -> Pipettes:
@@ -382,26 +460,26 @@ class TestDriveParameters(unittest.IsolatedAsyncioTestCase):
       speed=46.3, acceleration_level=1, channels=[7]
     ):
       self.assertEqual(self.sent, ["P8AAyv1000", "P8AAyr1"])
-    self.assertEqual(self.sent[2:], ["P8AAyv5399", "P8AAyr3"])
+    self.assertEqual(self.sent[2:], ["P8AAyv5939", "P8AAyr4"])
 
   async def test_profile_touches_only_the_named_channels(self):
     async with self.pipettes._temporary_y_drive_profile(acceleration_level=1, channels=[6, 7]):
       pass
-    self.assertEqual(self.sent, ["P7AAyr1", "P8AAyr1", "P7AAyr3", "P8AAyr3"])
+    self.assertEqual(self.sent, ["P7AAyr1", "P8AAyr1", "P7AAyr4", "P8AAyr4"])
 
 
 class TestDriveParametersAtSetup(unittest.IsolatedAsyncioTestCase):
-  """Setup writes the driver's defaults into every channel, whatever an earlier session left."""
+  """Setup gives every channel the driver's defaults, whatever an earlier session left."""
 
   async def test_every_channel_holds_the_defaults_after_setup(self):
     pipettes = await simulated_channels()
     for channel in range(pipettes.num_channels):
-      self.assertEqual(await pipettes.request_y_speed(channel), 249.98)
-      self.assertEqual(await pipettes.request_y_acceleration_level(channel), 3)
+      self.assertEqual(await pipettes.request_y_speed(channel), 274.99)
+      self.assertEqual(await pipettes.request_y_acceleration_level(channel), 4)
       self.assertEqual(await pipettes.request_z_speed(channel), 125.0)
       self.assertEqual(await pipettes.request_z_acceleration(channel), 804.6)
 
-  async def test_setup_writes_four_per_channel(self):
+  async def test_setup_writes_z_per_channel_and_y_only_where_it_differs(self):
     driver = STARSimulationDriver(deck=STARDeck(), declared_configuration_json=RECORDING_STAR)
     sent: List[str] = []
     answer = driver.send_command
@@ -414,8 +492,17 @@ class TestDriveParametersAtSetup(unittest.IsolatedAsyncioTestCase):
     driver.send_command = recorded  # type: ignore[assignment]
     await driver.setup()
     written = [command for command in sent if command[0] == "P"]
-    self.assertEqual(len(written), 32)
-    self.assertEqual(written[:4], ["P1AAyv5399", "P1AAyr3", "P1AAzv11652", "P1AAzr075"])
+    # the simulated drives start at the firmware's 6000 steps/s and level 4: only the speed differs
+    self.assertEqual(len(written), 24)
+    self.assertEqual(written[:2], ["P1AAyv5939", "P2AAyv5939"])
+
+  async def test_setup_does_not_take_what_every_channel_holds_as_the_default(self):
+    pipettes = await simulated_channels()
+    for channel in range(pipettes.num_channels):
+      await pipettes._set_y_speed(channel=channel, speed=350.0)
+    await pipettes._driver.setup()
+    for channel in range(pipettes.num_channels):
+      self.assertEqual(await pipettes.request_y_speed(channel), 274.99)
 
   async def test_a_repeated_setup_puts_back_what_a_session_changed(self):
     pipettes = await simulated_channels()
@@ -423,7 +510,90 @@ class TestDriveParametersAtSetup(unittest.IsolatedAsyncioTestCase):
     await pipettes._set_y_acceleration_level(2, 1)
     await pipettes._driver.setup()
     self.assertEqual(await pipettes.request_z_speed(2), 125.0)
-    self.assertEqual(await pipettes.request_y_acceleration_level(2), 3)
+    self.assertEqual(await pipettes.request_y_acceleration_level(2), 4)
+
+  async def recorded_y_moves(self, pipettes: Pipettes) -> List[str]:
+    """Record every `AA` and `JY` the channels are sent, answered as before."""
+    sent: List[str] = []
+    answer = pipettes._driver.send_command
+
+    async def recorded(module: str, command: str, **kwargs: Any):
+      if command in ("AA", "JY"):
+        fields = {key: value for key, value in kwargs.items() if key != "subsystem"}
+        sent.append(assemble_command(module=module, command=command, id_=None, **fields))
+      return await answer(module=module, command=command, **kwargs)
+
+    pipettes._driver.send_command = recorded  # type: ignore[assignment]
+    return sent
+
+  async def test_a_y_move_first_gives_a_channel_left_at_another_speed_the_default(self):
+    pipettes = await simulated_channels()
+    await pipettes._set_y_speed(channel=7, speed=10.0)
+    await pipettes._set_y_acceleration_level(channel=7, level=1)
+    sent = await self.recorded_y_moves(pipettes)
+    ys = await pipettes.request_y_positions()
+    await pipettes.move_to_y_positions(ys={7: ys[7] - 5.0})
+    self.assertEqual(sent[:2], ["P8AAyv5939", "P8AAyr4"])
+    self.assertTrue(sent[2].startswith("C0JY"))
+    self.assertEqual(len(sent), 3)
+
+  async def test_a_y_move_never_sends_one_channel_two_commands_at_once(self):
+    pipettes = await simulated_channels()
+    await pipettes._set_y_speed(channel=7, speed=10.0)
+    await pipettes._set_y_acceleration_level(channel=7, level=1)
+    answer = pipettes._driver.send_command
+    in_flight: Set[str] = set()
+    overlaps: List[str] = []
+
+    async def one_at_a_time(module: str, command: str, **kwargs: Any):
+      if module != "C0" and module in in_flight:
+        overlaps.append(f"{module}{command}")
+      in_flight.add(module)
+      try:
+        await asyncio.sleep(0)
+        return await answer(module=module, command=command, **kwargs)
+      finally:
+        in_flight.discard(module)
+
+    pipettes._driver.send_command = one_at_a_time  # type: ignore[assignment]
+    ys = await pipettes.request_y_positions()
+    await pipettes.move_to_y_position(channel=7, y=ys[7] - 5.0, speed=100.0, acceleration_level=1)
+    self.assertEqual(overlaps, [])
+
+  async def test_a_y_move_given_a_speed_holds_it_for_that_move_only(self):
+    pipettes = await simulated_channels()
+    sent = await self.recorded_y_moves(pipettes)
+    ys = await pipettes.request_y_positions()
+    await pipettes.move_to_y_position(channel=7, y=ys[7] - 5.0, speed=100.0, acceleration_level=1)
+    move = next(index for index, command in enumerate(sent) if command.startswith("C0JY"))
+    channels = range(1, pipettes.num_channels + 1)
+    given = {f"P{n}AAyv2160" for n in channels} | {f"P{n}AAyr1" for n in channels}
+    default = {f"P{n}AAyv5939" for n in channels} | {f"P{n}AAyr4" for n in channels}
+    self.assertEqual(set(sent[:move]), given)
+    self.assertEqual(set(sent[move + 1 :]), default)
+    for channel in range(pipettes.num_channels):
+      self.assertEqual(await pipettes.request_y_speed(channel), 274.99)
+      self.assertEqual(await pipettes.request_y_acceleration_level(channel), 4)
+
+  async def test_a_failed_y_move_given_a_speed_still_puts_the_default_back(self):
+    pipettes = await simulated_channels()
+    sent = await self.recorded_y_moves(pipettes)
+    recording = pipettes._driver.send_command
+
+    async def failing(module: str, command: str, **kwargs: Any):
+      answer = await recording(module=module, command=command, **kwargs)
+      if command == "JY":
+        raise RuntimeError("the move")
+      return answer
+
+    pipettes._driver.send_command = failing  # type: ignore[assignment]
+    ys = await pipettes.request_y_positions()
+    with self.assertRaises(RuntimeError):
+      await pipettes.move_to_y_position(channel=7, y=ys[7] - 5.0, speed=100.0)
+    move = next(index for index, command in enumerate(sent) if command.startswith("C0JY"))
+    self.assertEqual(
+      set(sent[move + 1 :]), {f"P{n}AAyv5939" for n in range(1, pipettes.num_channels + 1)}
+    )
 
   async def test_a_channel_move_writes_what_it_moved_with(self):
     pipettes = await simulated_channels()
@@ -578,18 +748,38 @@ class TestCLLDProbing(unittest.IsolatedAsyncioTestCase):
     reads.assert_awaited_once_with(module="P3", command="RD", fmt="rd#####")
 
   async def test_x_firmware(self):
-    await self.pipettes._unchecked_fw_probe_x_using_clld(134.0)
-    self.assertEqual(self.sent, ["C0XLxs01340"])
+    await self.pipettes._unchecked_fw_probe_x_using_clld(channel=4, end_position=134.0)
+    self.assertEqual(self.sent, ["C0XLpn05xs01340"])
 
   async def test_y_firmware(self):
     await self.pipettes._unchecked_fw_probe_y_using_clld(0, 2160, 10, 216, 4, 7)
     self.assertEqual(self.sent, ["P1YLya02160gt0010gl0000yv0216yr4yw7"])
 
+  async def test_move_y_relative_firmware(self):
+    for channel, distance_increments in ((0, 43), (2, -11)):
+      await self.pipettes._unchecked_fw_move_y_relative(
+        channel=channel,
+        distance_increments=distance_increments,
+        speed_increments=216,
+        acceleration_level=4,
+        current_limit=7,
+      )
+    self.assertEqual(self.sent, ["P1YSys00043yt0yv0216yr4yw7", "P3YSys00011yt1yv0216yr4yw7"])
+
   async def test_x_probe_searches_backs_away_and_corrects_for_the_tip(self):
     self._stand_at_x(300.0, 250.04)
     x = await self.pipettes.probe_x_using_clld(0, "left", search_end_position=200.0)
-    self.assertEqual(self.sent, ["C0XLxs02000"])
-    self.moves.assert_awaited_once_with(252.0)
+    self.assertEqual(self.sent, ["C0XLpn01xs02000"])
+    self.moves.assert_awaited_once_with(x=252.0, perform_safety_checks=False)
+    self.assertEqual(x, 249.4)
+
+  async def test_x_probe_with_no_post_detection_distance_sends_only_the_search(self):
+    self._stand_at_x(300.0, 250.04)
+    x = await self.pipettes.probe_x_using_clld(
+      channel=0, direction="left", search_end_position=200.0, post_detection_distance=0
+    )
+    self.assertEqual(self.sent, ["C0XLpn01xs02000"])
+    self.moves.assert_not_awaited()
     self.assertEqual(x, 249.4)
 
   async def test_x_probe_searches_to_the_end_of_its_reach_by_default(self):
@@ -598,8 +788,8 @@ class TestCLLDProbing(unittest.IsolatedAsyncioTestCase):
     high = device.instrument_size_slots * 22.5 + 125.0
     self._stand_at_x(300.0, 400.0)
     x = await self.pipettes.probe_x_using_clld(0, "right")
-    self.assertEqual(self.sent, [f"C0XLxs{round(high * 10):05}"])
-    self.moves.assert_awaited_once_with(398.0)
+    self.assertEqual(self.sent, [f"C0XLpn01xs{round(high * 10):05}"])
+    self.moves.assert_awaited_once_with(x=398.0, perform_safety_checks=False)
     self.assertEqual(x, 400.6)
 
   async def test_x_probe_refuses_an_end_behind_the_arm_or_out_of_reach(self):
@@ -613,25 +803,58 @@ class TestCLLDProbing(unittest.IsolatedAsyncioTestCase):
   async def test_y_probe_searches_to_the_neighbour_by_default(self):
     after = list(self.ys)
     after[1] = 250.0
-    self._stand_at_y(self.ys, self.ys, after)
+    self._stand_at_y(self.ys, self.ys, after, after)
     front = 200.0 + self.pipettes._min_spacing_between(1, 2)
     y = await self.pipettes.probe_y_using_clld(1, "forward")
     end = self.pipettes.configuration.y_drive_mm_to_increments(front)
-    self.assertEqual(self.sent, [f"P2YLya{end:05}gt0010gl0000yv0216yr4yw7"])
-    self.moves.assert_awaited_once_with(1, 252.0)
+    self.assertEqual(
+      self.sent,
+      [f"P2YLya{end:05}gt0010gl0000yv0216yr4yw7", "P2YSys00043yt0yv0216yr4yw7", "P2AAyv5939"],
+    )
+    self.moves.assert_not_awaited()
     self.assertEqual(y, 249.4)
 
-  async def test_y_probe_backs_away_no_further_than_the_neighbour_allows(self):
+  async def test_y_probe_post_detection_move_stays_within_the_searched_path(self):
     back = 300.0 - self.pipettes._min_spacing_between(1, 2)
-    front = 100.0 + self.pipettes._min_spacing_between(2, 3)
     after = list(self.ys)
-    after[2] = front + 0.5
-    self._stand_at_y(self.ys, self.ys, after)
+    after[2] = 200.5
+    self._stand_at_y(self.ys, self.ys, after, after)
     y = await self.pipettes.probe_y_using_clld(2, "backward")
     end = self.pipettes.configuration.y_drive_mm_to_increments(back)
-    self.assertEqual(self.sent, [f"P3YLya{end:05}gt0010gl0000yv0216yr4yw7"])
-    self.moves.assert_awaited_once_with(2, front)
-    self.assertEqual(y, round(front + 0.5 + 0.6, 1))
+    self.assertEqual(
+      self.sent,
+      [f"P3YLya{end:05}gt0010gl0000yv0216yr4yw7", "P3YSys00011yt1yv0216yr4yw7", "P3AAyv5939"],
+    )
+    self.moves.assert_not_awaited()
+    self.assertEqual(y, 201.1)
+
+  async def test_y_probe_with_no_post_detection_distance_sends_only_the_search(self):
+    after = list(self.ys)
+    after[1] = 250.0
+    self._stand_at_y(self.ys, self.ys, after)
+    y = await self.pipettes.probe_y_using_clld(
+      channel=1, direction="forward", post_detection_distance=0
+    )
+    self.assertEqual([command[2:4] for command in self.sent], ["YL", "AA"])
+    self.moves.assert_not_awaited()
+    self.assertEqual(y, 249.4)
+
+  async def test_y_probe_that_fails_still_reads_where_it_stopped_and_puts_the_default_back(self):
+    after = list(self.ys)
+    after[1] = 250.0
+    sending = self.pipettes._driver.send_command
+    # The search fails after 2 reads, the post-detection move after 3: each adds one read.
+    for command, read_count in (("YL", 3), ("YS", 4)):
+      self.pipettes._driver.send_command = sending  # type: ignore[method-assign]
+      self._answer_the_search_with(command, f"P2{command}id0001er99")
+      reads = unittest.mock.AsyncMock(side_effect=[self.ys, self.ys, after, after])
+      self.pipettes.request_y_positions = reads  # type: ignore[method-assign]
+      self.sent.clear()
+      with self.assertRaises(STARFirmwareError):
+        await self.pipettes.probe_y_using_clld(1, "forward")
+      self.assertEqual(reads.await_count, read_count)
+      # and the default speed is back in the drive
+      self.assertEqual(self.sent[-1], "P2AAyv5939")
 
   async def test_y_probe_refuses_a_start_or_end_past_the_neighbour(self):
     for kwargs in ({"search_start_position": 399.0}, {"search_end_position": 150.0}):
@@ -651,15 +874,19 @@ class TestCLLDProbing(unittest.IsolatedAsyncioTestCase):
     self._answer_the_search_with("XL", "C0XLid0001er12/00")
     self._stand_at_x(300.0, 200.0)
     self.assertIsNone(await self.pipettes.probe_x_using_clld(0, "left", search_end_position=200.0))
-    self.moves.assert_awaited_once_with(202.0)
+    self.moves.assert_awaited_once_with(x=202.0, perform_safety_checks=False)
 
-  async def test_y_probe_that_finds_nothing_backs_away_and_answers_none(self):
+  async def test_y_probe_that_finds_nothing_makes_its_post_detection_move_and_answers_none(self):
     for trace in (70, 73):
       self.moves.reset_mock()
       self._answer_the_search_with("YL", f"P2YLid0001er{trace}")
-      self._stand_at_y(self.ys, self.ys, self.ys)
+      self.sent.clear()
+      after = list(self.ys)
+      after[1] = 200.0 + self.pipettes._min_spacing_between(1, 2)
+      self._stand_at_y(self.ys, self.ys, after, after)
       self.assertIsNone(await self.pipettes.probe_y_using_clld(1, "forward"))
-      self.moves.assert_awaited_once_with(1, 302.0)
+      self.assertEqual(self.sent[-2:], ["P2YSys00043yt0yv0216yr4yw7", "P2AAyv5939"])
+      self.moves.assert_not_awaited()
 
   async def test_any_other_error_is_raised_and_nothing_backs_away(self):
     self._answer_the_search_with("XL", "C0XLid0001er02/00")
@@ -795,14 +1022,17 @@ class TestCLLDProbing(unittest.IsolatedAsyncioTestCase):
   async def test_a_bare_channel_z_probes_on_its_stop_disc_when_allowed(self):
     self._carry_tips(False)
     self.pipettes.move_to_safe_z = self.moves  # type: ignore[method-assign]
-    self._answer_the_heights_with({"lh": [1234] * self.pipettes.num_channels})
+    c = self.pipettes.configuration
+    self._answer_the_heights_with({"rh": c.z_drive_mm_to_increments(234.74)})
     z = await self.pipettes.probe_z_using_clld(1, allow_without_tip=True)
-    # No overhang: the window is the drive's own, floor to top.
-    floor, top = self.pipettes.configuration.z_range_increments
+    # No overhang: the window is the drive's own, floor to top, and the height the stop disc's,
+    # from the channel: the master's `C0 RL` can still subtract a tool put back since.
+    floor, top = c.z_range_increments
     self.assertEqual(
-      self.sent, [f"P2ZLzh{floor:05}zc{top:05}zl00932zr075gt0010gl0002zj1zi0186", "C0RL"]
+      self.sent, [f"P2ZLzh{floor:05}zc{top:05}zl00932zr075gt0010gl0002zj1zi0186", "P2RH"]
     )
-    self.assertEqual(z, 123.4)
+    assert z is not None
+    self.assertAlmostEqual(z, 234.74, delta=0.01)
 
   async def test_plld_firmware(self):
     self._answer_the_heights_with({"if": [22964, 0]})
@@ -1010,6 +1240,59 @@ class TestZTouchProbing(unittest.IsolatedAsyncioTestCase):
     self.assertIsNone(await self.pipettes.probe_z_using_ztouch(0))
     self.back_off.assert_awaited_once()
 
+  def _answer_with_recorded_replies(self, ztouch_reply: str, position_reply: str) -> None:
+    """Answer `Px ZH` and `Px RZ` with the replies a device gave."""
+
+    async def recorded(module: str, command: str, fmt: str = "", **kwargs: Any):
+      self.sent.append(assemble_command(module=module, command=command, id_=None, **kwargs))
+      reply = ztouch_reply if command == "ZH" else position_reply
+      check_fw_string_error(reply)
+      return parse_fw_string(reply, fmt)
+
+    self.pipettes._driver.send_command = recorded  # type: ignore[assignment]
+
+  async def _touch_over_an_empty_site(self, end: float, **kwargs: Any) -> Optional[float]:
+    """Channel 7's z-touch over an empty NTR carrier site, from stop disc 277.0 mm to `end`."""
+    return await self.pipettes.probe_z_using_ztouch(
+      7,
+      search_start_position=round(277.0 - 51.9, 2),
+      search_end_position=round(end - 51.9, 2),
+      **kwargs,
+    )
+
+  async def test_a_search_that_stopped_just_above_its_end_met_nothing(self):
+    self._answer_with_recorded_replies("P8ZHid0317er00rz+15046", "P8RZid0325rz+14946 +15046")
+    self.assertIsNone(await self._touch_over_an_empty_site(161.0, search_speed=15.0))
+    self.assertEqual(self.sent, ["P8ZHzb25821za15008zv11652zr075zu01398cg001cf000"])
+
+  async def test_error_63_with_the_channel_at_the_end_met_nothing(self):
+    # 1.06, 0.14 and 0.13 mm past the end.
+    search_to_171 = {"search_speed": 20.0, "acceleration": 200.0, "detection_limiter_pwm": 5}
+    for end, kwargs, ztouch, position in (
+      (161.0, {"search_speed": 15.0}, "P8ZHid0442er63rz+00000", "P8RZid0450rz+14909 +14914"),
+      (171.0, search_to_171, "P8ZHid0565er63rz+00000", "P8RZid0573rz+15927 +15927"),
+      (171.0, search_to_171, "P8ZHid0472er63rz+00000", "P8RZid0480rz+15928 +15928"),
+    ):
+      self.sent.clear()
+      self.back_off.reset_mock()
+      self._answer_with_recorded_replies(ztouch, position)
+      self.assertIsNone(await self._touch_over_an_empty_site(end, **kwargs))
+      # Where it stands is read before anything moves; the back-off starts from there.
+      self.assertEqual([command[:4] for command in self.sent], ["P8ZH", "P8RZ"])
+      read = self.pipettes.configuration.z_drive_increments_to_mm(
+        parse_fw_string(position, "rz######")["rz"]
+      )
+      self.back_off.assert_awaited_once_with(7, round(read + 2.0, 2))
+    self.assertEqual(self.sent[0], "P8ZHzb25821za15940zv11652zr019zu01864cg005cf000")
+    self.safe_z.assert_not_awaited()
+
+  async def test_error_63_with_the_channel_above_the_end_is_raised(self):
+    # The channel stands 2.41 mm above the end: it stopped mid-search.
+    self._answer_with_recorded_replies("P8ZHid0442er63rz+00000", "P8RZid0327rz+15233 +15233")
+    with self.assertRaises(STARFirmwareError):
+      await self._touch_over_an_empty_site(161.0, search_speed=15.0)
+    self.safe_z.assert_awaited_once()
+
   async def test_a_50_uL_tip_under_a_z_touch_is_a_warning(self):
     from pylabrobot.resources.hamilton.tip_creators import hamilton_tip_50uL
 
@@ -1170,6 +1453,79 @@ class TestLiquidProbingInSimulation(unittest.IsolatedAsyncioTestCase):
     self.assertIsNone(await self.pipettes.probe_z_using_ztouch(0))
 
 
+class TestZTouchOnSolidsInSimulation(unittest.IsolatedAsyncioTestCase):
+  """A simulated touch stops on the highest surface under the tip, as a device's does.
+
+  A tip on channel 0 over an NTR carrier: site 0 empty, site 1 an empty rack, site 2 a stack of
+  three nested empty racks.
+  """
+
+  async def asyncSetUp(self):
+    from pylabrobot.resources import ResourceStack
+    from pylabrobot.resources.hamilton import (
+      hamilton_96_tiprack_300uL_NTR,
+      hamilton_tip_300uL,
+      hamilton_tip_carrier_L5_ntr_a00,
+    )
+    from pylabrobot.resources.n_channel_pipettes import TipMountingShaft
+
+    self.deck = STARDeck()
+    self.carrier = hamilton_tip_carrier_L5_ntr_a00(name="ntr_carrier")
+    self.deck.assign_child_resource(self.carrier, track=30)
+    self.rack = hamilton_96_tiprack_300uL_NTR(name="rack", with_tips=False)
+    self.carrier[1] = self.rack
+    self.stack = ResourceStack(name="stack", direction="z")
+    for index in range(3):
+      self.stack.assign_child_resource(
+        resource=hamilton_96_tiprack_300uL_NTR(name=f"nested_{index}", with_tips=False)
+      )
+    self.carrier[2] = self.stack
+    self.driver = STARSimulationDriver(deck=self.deck, declared_configuration_json=RECORDING_STAR)
+    await self.driver.setup()
+    assert self.driver.pipettes is not None
+    self.pipettes = self.driver.pipettes
+    shaft = next(
+      child for child in self.pipettes.resources[0].children if isinstance(child, TipMountingShaft)
+    )
+    shaft.mount_tip(hamilton_tip_300uL(name="tip"))
+
+  async def asyncTearDown(self):
+    await self.driver.stop()
+
+  async def _touch_over_centre_of(
+    self, resource, search_start_position: Optional[float] = None
+  ) -> Optional[float]:
+    """Put channel 0 over `resource`'s centre and touch down, from the top of its range if None."""
+    centre = resource.get_location_wrt(self.deck, x="c", y="c", z="t")
+    await self.pipettes.move_to_x_position(x=centre.x)
+    await self.pipettes.move_to_y_position(channel=0, y=centre.y, make_space=True)
+    return await self.pipettes.probe_z_using_ztouch(
+      channel=0, search_start_position=search_start_position
+    )
+
+  async def test_an_empty_site_is_touched_on_its_surface(self):
+    site = self.carrier.sites[0]
+    touched = await self._touch_over_centre_of(resource=site)
+    assert touched is not None
+    self.assertAlmostEqual(touched, site.get_location_wrt(self.deck).z, delta=0.1)
+
+  async def test_an_empty_rack_is_touched_on_its_top(self):
+    touched = await self._touch_over_centre_of(resource=self.rack)
+    assert touched is not None
+    self.assertAlmostEqual(touched, self.rack.get_location_wrt(self.deck, z="t").z, delta=0.1)
+
+  async def test_a_stack_of_nested_racks_is_touched_on_the_top_rack(self):
+    top_rack = self.stack.get_top_item()
+    touched = await self._touch_over_centre_of(resource=self.stack)
+    assert touched is not None
+    self.assertAlmostEqual(touched, top_rack.get_location_wrt(self.deck, z="t").z, delta=0.1)
+
+  async def test_a_search_starting_inside_a_rack_meets_nothing_of_it(self):
+    top = self.rack.get_location_wrt(self.deck, z="t").z
+    touched = await self._touch_over_centre_of(resource=self.rack, search_start_position=top - 5.0)
+    self.assertIsNone(touched)
+
+
 class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
   """Containers are batched, every batch searched at once, and the heights read in one `C0 RL`.
 
@@ -1187,7 +1543,7 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     self.pipettes = self.driver.pipettes
     self.deck = deck
     self.sent: List[str] = []
-    self.lh = [1500] * self.pipettes.num_channels
+    self.lh = [1100] * self.pipettes.num_channels
     # Where a z-touch stops, in stop disc increments; a list gives one reply per search.
     self.rz: Union[int, List[int]] = 22300
     self.fail_with: dict = {}  # module -> list of error strings, one per search, in order
@@ -1196,7 +1552,7 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
       module: str, command: str, fmt: Optional[Any] = None, read_timeout: float = 0, **kwargs: Any
     ):
       self.sent.append(assemble_command(module=module, command=command, id_=None, **kwargs))
-      if command in ("ZL", "ZE") and self.fail_with.get(module):
+      if command in ("ZL", "ZE", "ZH") and self.fail_with.get(module):
         reply = self.fail_with[module].pop(0)
         if reply is not None:
           check_fw_string_error(reply)
@@ -1255,7 +1611,7 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
       + ["C0RL"],
     )
     bottom = wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
-    self.assertEqual(heights, [round(150.0 - bottom, 2)] * 4)
+    self.assertEqual(heights, [round(110.0 - bottom, 2)] * 4)
     self.xy.assert_awaited_once()
     assert self.xy.await_args is not None
     x, ys = self.xy.await_args.args
@@ -1264,12 +1620,27 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.safe_z.await_count, 2, "up before the first batch and at the end")
 
   async def test_two_columns_are_two_batches_with_safe_z_between(self):
-    # A search leaves its channel down; the stubbed link records nothing, so the model is told.
-    self.pipettes._get_channels_below_safe_z = unittest.mock.Mock(return_value=[0])  # type: ignore[method-assign]
+    # A search leaves its channel down and, as with the real driver, nothing records it: the model
+    # still has the channel up, and the lift before the next column must not trust it.
+    order: List[str] = []
+    self.safe_z.side_effect = lambda *args, **kwargs: order.append("safe_z")
+    self.xy.side_effect = lambda *args, **kwargs: order.append("xy")
     await self.pipettes.probe_liquid_heights(self._wells("A1", "A2"))
-    self.assertEqual(self.xy.await_count, 2)
     self.assertEqual([c[:4] for c in self.sent], ["P1ZL", "C0RL", "P2ZL", "C0RL"])
-    self.assertEqual(self.safe_z.await_count, 3, "before, between, and at the end")
+    self.assertEqual(order, ["safe_z", "xy", "safe_z", "xy", "safe_z"], "up before each column")
+
+  async def test_a_search_leaves_the_model_where_the_channels_stopped(self):
+    # From what the device answered, with no read: the surface found plus the overhang, or the
+    # window's end for a channel that found nothing. Not still up at the start of the search.
+    self.fail_with["P2"] = ["P2ZLid0001er70"]
+    wells = self._wells("A1", "B1")
+    await self.pipettes.probe_liquid_heights(wells)
+    overhang = 334.7 - 282.8
+    found, nothing = (self.pipettes.get_reference_point_location(ch) for ch in (0, 1))
+    assert found is not None and nothing is not None
+    self.assertAlmostEqual(found.z, 110.0 + overhang)
+    bottom = wells[1].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    self.assertAlmostEqual(nothing.z, bottom - 1.0 + overhang, places=1)
 
   async def test_a_traverse_height_raises_the_low_channels_instead_of_safe_z(self):
     self.pipettes._traverse_raise_targets = unittest.mock.AsyncMock(  # type: ignore[method-assign]
@@ -1292,6 +1663,24 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     self.assertGreater(heights[0], 0.0)
     self.assertIn("C0RL", self.sent)
 
+  async def test_a_container_where_nothing_was_found_holds_0_uL(self):
+    # A trough's data can start above its floor; nothing found is no liquid, not a height to look
+    # up in it.
+    self.fail_with["P2"] = ["P2ZLid0001er70"]
+    wells = self._wells("A1", "B1")
+
+    def starts_above_the_floor(height: float) -> float:
+      if height < 1.0:
+        raise ValueError(f"x={height} below range 1.0-40.0")
+      return height * 10
+
+    for well in wells:
+      well._compute_volume_from_height = starts_above_the_floor  # type: ignore[method-assign]
+      well._compute_height_from_volume = lambda volume: volume / 10  # type: ignore[method-assign]
+    volumes = await self.pipettes.probe_liquid_volumes(wells)
+    self.assertEqual(volumes[1], 0.0)
+    self.assertGreater(volumes[0], 0.0)
+
   async def test_a_dual_search_that_finds_nothing_stands_at_zero_too(self):
     self.fail_with["P1"] = ["P1ZLid0001er73"]
     self.assertEqual(await self.pipettes.probe_liquid_heights(self._wells("A1")), [0.0])
@@ -1304,7 +1693,7 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.safe_z.await_count, 2, "up before the first batch and after the failure")
 
   async def test_replicates_are_averaged(self):
-    self.lh = [1500] * self.pipettes.num_channels
+    self.lh = [1100] * self.pipettes.num_channels
     calls = {"n": 0}
     original = self.pipettes._driver.send_command
 
@@ -1312,14 +1701,56 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
       result = await original(module=module, command=command, **kwargs)
       if command == "RL":
         calls["n"] += 1
-        result["lh"] = [1500 + 10 * calls["n"]] * self.pipettes.num_channels
+        result["lh"] = [1100 + 10 * calls["n"]] * self.pipettes.num_channels
       return result
 
     self.pipettes._driver.send_command = varying  # type: ignore[assignment]
     wells = self._wells("A1")
     bottom = wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
     heights = await self.pipettes.probe_liquid_heights(wells, n_replicates=3)
-    self.assertEqual(heights, [round(152.0 - bottom, 2)])
+    self.assertEqual(heights, [round(112.0 - bottom, 2)])
+
+  async def test_a_surface_above_the_top_raises_naming_every_channel_and_comes_up(self):
+    # Sensors that trigger as the search begins answer a height above the wells searched.
+    wells = self._wells("A1", "B1", "C1")
+    top = wells[0].get_location_wrt(self.deck, "c", "c", "t").z
+    surface = round(top + 3.0, 1)
+    self.lh[0] = self.lh[1] = round(surface * 10)
+    with self.assertRaises(RuntimeError) as refused:
+      await self.pipettes.probe_liquid_heights(wells)
+    message = str(refused.exception)
+    self.assertIn("cannot be a liquid surface", message)
+    self.assertIn(f"channel 0 in {wells[0].name}: {surface:.1f} mm", message)
+    self.assertIn(f"channel 1 in {wells[1].name}", message)
+    self.assertIn(f"its top is at {top:.2f} mm", message)
+    self.assertNotIn("channel 2", message)
+    self.assertEqual(self.safe_z.await_count, 2, "up before the first batch and after the failure")
+
+  async def test_a_surface_above_the_top_in_one_round_is_not_averaged_away(self):
+    wells = self._wells("A1")
+    top = wells[0].get_location_wrt(self.deck, "c", "c", "t").z
+    n = self.pipettes.num_channels
+    reads = [[1100] * n, [round((top + 3.0) * 10)] * n]
+    original = self.pipettes._driver.send_command
+
+    async def varying(module: str, command: str, **kwargs: Any):
+      result = await original(module=module, command=command, **kwargs)
+      if command == "RL":
+        result["lh"] = reads.pop(0)
+      return result
+
+    self.pipettes._driver.send_command = varying  # type: ignore[assignment]
+    with self.assertRaises(RuntimeError) as refused:
+      await self.pipettes.probe_liquid_heights(wells, n_replicates=3)
+    self.assertIn("cannot be a liquid surface", str(refused.exception))
+    self.assertEqual(self.sent.count("C0RL"), 2, "the third round is not searched")
+
+  async def test_a_surface_up_to_a_seating_error_above_the_top_is_liquid(self):
+    wells = self._wells("A1")
+    surface = round(wells[0].get_location_wrt(self.deck, "c", "c", "t").z + 1.0, 1)
+    bottom = wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    self.lh = [round(surface * 10)] * self.pipettes.num_channels
+    self.assertEqual(await self.pipettes.probe_liquid_heights(wells), [round(surface - bottom, 2)])
 
   async def test_any_other_channel_error_is_raised_after_coming_up(self):
     self.fail_with["P1"] = ["P1ZLid0001er99"]
@@ -1393,6 +1824,26 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     self.tool_bottoms.assert_not_awaited()
     self.assertEqual(self.safe_z.await_count, 2)
 
+  async def test_with_tracking_an_empty_well_is_touched_from_half_its_depth(self):
+    from pylabrobot.resources import set_volume_tracking
+
+    set_volume_tracking(True)
+    self.addCleanup(set_volume_tracking, False)
+    self.pipettes._record_where_they_stopped = unittest.mock.AsyncMock()  # type: ignore[method-assign]
+    wells = self._wells("A1", "B1")
+    wells[1].tracker.set_volume(450.0)
+    await self.pipettes.probe_z_heights_using_ztouch(wells)
+
+    bottom = wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    top = wells[0].get_location_wrt(self.deck, "c", "c", "t").z
+    # The empty well from half its depth; the one holding liquid this plate cannot place, from
+    # the top.
+    half_way = round(bottom + 0.5 * (top - bottom), 2)
+    self.assertFalse(wells[1].supports_compute_height_volume_functions())
+    self.stop_discs.assert_awaited_once_with(
+      {0: round(half_way + 51.9, 2), 1: round(top + 51.9, 2)}, speed=125.0
+    )
+
   async def test_a_floor_search_ends_no_lower_than_the_drive_reaches(self):
     self.pipettes._record_where_they_stopped = unittest.mock.AsyncMock()  # type: ignore[method-assign]
     wells = self._wells("A1")
@@ -1442,6 +1893,28 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     self.rz = self.pipettes.configuration.z_drive_mm_to_increments(round(bottom - 10.0 + 51.9, 2))
     self.assertEqual(await self.pipettes.probe_z_heights_using_ztouch(wells), [None])
 
+  async def test_error_63_with_the_channel_at_the_end_is_a_floor_out_of_reach(self):
+    self.pipettes._record_where_they_stopped = unittest.mock.AsyncMock()  # type: ignore[method-assign]
+    wells = self._wells("A1")
+    bottom = wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    c = self.pipettes.configuration
+    end = c.z_drive_mm_to_increments(round(bottom - 10.0 + 51.9, 2))
+    self.fail_with["P1"] = ["P1ZHid0615er63rz+00000"]
+    # Once searched, 8 increments past the end, as the channel stood after that reply.
+    self.pipettes.request_stop_disc_z_position = unittest.mock.AsyncMock(  # type: ignore[method-assign]
+      side_effect=lambda channel: (
+        c.z_drive_increments_to_mm(end - 8) if "P1ZH" in (sent[:4] for sent in self.sent) else 334.7
+      )
+    )
+    self.assertEqual(await self.pipettes.probe_z_heights_using_ztouch(wells), [None])
+
+  async def test_error_63_with_the_channel_above_the_end_is_raised_after_coming_up(self):
+    self.pipettes._record_where_they_stopped = unittest.mock.AsyncMock()  # type: ignore[method-assign]
+    self.fail_with["P1"] = ["P1ZHid0615er63rz+00000"]
+    with self.assertRaises(STARFirmwareError):
+      await self.pipettes.probe_z_heights_using_ztouch(self._wells("A1"))
+    self.assertEqual(self.safe_z.await_count, 2)
+
   async def test_an_interrupted_batch_brings_the_channels_up_before_it_propagates(self):
     self.pipettes._probe_batch_liquid_heights = unittest.mock.AsyncMock(  # type: ignore[method-assign]
       side_effect=asyncio.CancelledError()
@@ -1482,7 +1955,7 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     )
     self.assertEqual(self.xy.await_count, 2)
     bottom = wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
-    self.assertEqual(heights, [round(150.0 - bottom, 2)] * 6)
+    self.assertEqual(heights, [round(110.0 - bottom, 2)] * 6)
 
   async def test_a_turned_plate_is_searched_where_its_wells_stand(self):
     turned = cor_axy_96_wellplate_500uL_Ub("turned")
@@ -1508,18 +1981,23 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
 
   async def test_an_offset_moves_the_channel_within_its_container(self):
     wells = self._wells("A1")
-    await self.pipettes.probe_liquid_heights(wells, resource_offsets=[Coordinate(1.0, -2.0, 0)])
+    offset = Coordinate(1.0, -2.0, 0)
+    await self.pipettes.probe_liquid_heights(wells, offsets=[offset])
     assert self.xy.await_args is not None
     x, ys = self.xy.await_args.args
     centre = wells[0].get_location_wrt(self.deck, "c", "c", "b")
     self.assertAlmostEqual(x, centre.x + 1.0)
     self.assertAlmostEqual(ys[0], centre.y - 2.0)
+    # The deprecated `resource_offsets` warns and moves the channel as `offsets` does.
+    for probe in (self.pipettes.probe_liquid_heights, self.pipettes.probe_z_heights_using_ztouch):
+      self.xy.reset_mock()
+      with self.assertWarns(DeprecationWarning):
+        await probe(wells, resource_offsets=[offset])
+      self.assertEqual(self.xy.await_args.args, (x, ys), probe.__name__)
 
   async def test_offsets_must_match_the_containers(self):
     with self.assertRaises(ValueError):
-      await self.pipettes.probe_liquid_heights(
-        self._wells("A1", "B1"), resource_offsets=[Coordinate.zero()]
-      )
+      await self.pipettes.probe_liquid_heights(self._wells("A1", "B1"), offsets=[Coordinate.zero()])
     self.assertEqual(self.sent, [])
 
   async def test_volumes_come_from_each_containers_own_function(self):
@@ -1538,10 +2016,15 @@ class TestLiquidHeightProbing(unittest.IsolatedAsyncioTestCase):
     ]
     for i, tube in enumerate(tubes):
       self.deck.assign_child_resource(tube, location=Coordinate(600, 100 + 9 * i, 100))
-    self.pipettes.probe_liquid_heights = unittest.mock.AsyncMock(  # type: ignore[method-assign]
-      return_value=[12.5, 0.0]
-    )
+    heights = unittest.mock.AsyncMock(return_value=[12.5, 0.0])
+    self.pipettes.probe_liquid_heights = heights  # type: ignore[method-assign]
     self.assertEqual(await self.pipettes.probe_liquid_volumes(tubes), [125.0, 0.0])
+    # The deprecated `resource_offsets` warns and reaches the search as `offsets`.
+    offsets = [Coordinate(1.0, 0, 0)] * 2
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.probe_liquid_volumes(tubes, resource_offsets=offsets)
+    assert heights.await_args is not None
+    self.assertEqual(heights.await_args.args[2], offsets)
 
   async def test_volumes_refuse_a_container_without_the_function(self):
     with self.assertRaises(ValueError):
@@ -1745,6 +2228,31 @@ class TestEachTipsWaterClass(unittest.IsolatedAsyncioTestCase):
           ("wt", water.dispense_settling_time),
         ):
           self.assertEqual(self._field(sent[2], name), [round(value * 10)] * 2, name)
+
+  async def test_the_cut_off_speed_is_the_class_s_unless_given(self):
+    from pylabrobot.hamilton.star.liquid_classes import get_star_liquid_class
+    from pylabrobot.resources.hamilton import hamilton_96_tiprack_1000uL
+    from pylabrobot.resources.liquid import Liquid
+
+    driver, plate, sent = await self._channels_carrying(hamilton_96_tiprack_1000uL)
+    pipettes = driver.pipettes
+    assert pipettes is not None
+    jet = get_star_liquid_class(1000.0, False, True, False, Liquid.WATER, True, True)
+    assert jet is not None and jet.dispense_stop_flow_rate != 5.0
+    wells = [plate.get_well("A1"), plate.get_well("B1")]
+    await pipettes.aspirate(wells, piston_volumes=[300.0, 300.0], liquid_heights=[3.0, 3.0])
+    await pipettes.dispense(
+      wells, [50.0, 50.0], hamilton_liquid_classes=[jet] * 2, jets=[True, True]
+    )
+    self.assertEqual(self._field(sent[1], "ss"), [round(jet.dispense_stop_flow_rate * 10)] * 2)
+    await pipettes.dispense(
+      wells,
+      [50.0, 50.0],
+      hamilton_liquid_classes=[jet] * 2,
+      jets=[True, True],
+      cut_off_speeds=[4.5, 4.5],
+    )
+    self.assertEqual(self._field(sent[2], "ss"), [45, 45])
 
   async def test_a_50_uL_tip_has_no_class_without_blow_out(self):
     from pylabrobot.resources.hamilton import hamilton_96_tiprack_50uL
@@ -1965,6 +2473,20 @@ class TestTipHandling(unittest.IsolatedAsyncioTestCase):
       sent[-1], "C0TRxp00000 04554 00000&yp0000 1458 0000&tm0 1 0&tp2244tz2164th2828te2828ti1"
     )
 
+  async def test_a_sorted_tip_returns_to_the_spot_it_was_last_picked_up_from(self):
+    """Moved to another spot, a tip keeps the name of the spot that made it; picked up again by
+    another channel, what the first channel remembers of it is out of date."""
+    pipettes, rack, _ = await channels_over_a_rack()
+    source, destination = rack.get_item("A1"), rack.get_item("A2")
+    destination.unassign_tip()
+    tip = source.tip
+    await pipettes.pick_up_tips([source], use_channels=[0])
+    await pipettes.drop_tips([destination], use_channels=[0])
+    await pipettes.pick_up_tips([destination], use_channels=[1])
+    await pipettes.return_tips()
+    self.assertIs(tip.parent, destination)
+    self.assertIsNone(source.tip)
+
   async def test_returning_only_some_channels_leaves_the_others_carrying(self):
     pipettes, rack, _ = await channels_over_a_rack()
     spots = [rack.get_item("A1"), rack.get_item("B1")]
@@ -2171,15 +2693,41 @@ class TestTipHandling(unittest.IsolatedAsyncioTestCase):
     self.assertIs(tips[1].parent, spots[1])
 
   async def test_a_failed_pickup_lifts_the_channels_out_of_the_rack(self):
-    """Whatever state a failure leaves them in, the channels come up to the traverse height."""
+    """A channel a failure leaves below the traverse height comes up to it."""
     from unittest.mock import AsyncMock, patch
 
     pipettes, rack, _ = await channels_over_a_rack()
+    await pipettes.move_stop_disc_to_z_position(0, 250.0)
     with patch.object(pipettes, "_unchecked_fw_pick_up_tips", AsyncMock(side_effect=RuntimeError)):
       with self.assertRaises(RuntimeError):
         await pipettes.pick_up_tips([rack.get_item("A1")])
     # The height the command would have travelled at: as high as a 300 uL tip goes.
     self.assertAlmostEqual(await pipettes.request_stop_disc_z_position(0), 282.8, places=1)
+
+  async def test_a_failed_pickup_leaves_a_channel_above_the_traverse_height_where_it_is(self):
+    """The traverse height is a minimum: a channel already above it is not taken down to it."""
+    from unittest.mock import AsyncMock, patch
+
+    pipettes, rack, _ = await channels_over_a_rack()
+    await pipettes.move_to_safe_z()
+    safe = await pipettes.request_stop_disc_z_position(0)
+    with patch.object(pipettes, "_unchecked_fw_pick_up_tips", AsyncMock(side_effect=RuntimeError)):
+      with self.assertRaises(RuntimeError):
+        await pipettes.pick_up_tips([rack.get_item("A1")])
+    self.assertAlmostEqual(await pipettes.request_stop_disc_z_position(0), safe, places=1)
+
+  async def test_a_failed_drop_leaves_a_channel_above_the_traverse_height_where_it_is(self):
+    from unittest.mock import AsyncMock, patch
+
+    pipettes, rack, _ = await channels_over_a_rack()
+    spot = rack.get_item("A1")
+    await pipettes.pick_up_tips([spot])
+    await pipettes.move_to_safe_z()
+    safe = await pipettes.request_stop_disc_z_position(0)
+    with patch.object(pipettes, "_unchecked_fw_drop_tips", AsyncMock(side_effect=RuntimeError)):
+      with self.assertRaises(RuntimeError):
+        await pipettes.drop_tips([spot])
+    self.assertAlmostEqual(await pipettes.request_stop_disc_z_position(0), safe, places=1)
 
   async def test_a_pickup_that_faults_on_one_channel_keeps_the_others_tips(self):
     """Not every pick-up uses every channel: the error names the ones that faulted, by channel.
@@ -2297,6 +2845,47 @@ def _answer_pick_ups_as_the_device(pipettes: Pipettes, rack: Any, empty: List[st
     return await answer(module, command, **kwargs)
 
   driver._answer = answered
+
+
+class TestChannelsArePlacedBeforeATipCommand(unittest.IsolatedAsyncioTestCase):
+  """Every channel is placed in Y by its width before a `C0 TP` or `C0 TR` into spots, so the
+  device moves none aside itself."""
+
+  async def asyncSetUp(self):
+    self.pipettes, self.rack, _ = await channels_over_a_rack()
+    self.order: List[str] = []
+    log = self.pipettes._driver._log_exchange  # type: ignore[attr-defined]
+
+    def recorded(written: str, read: Optional[str]) -> None:
+      if written[:4] in ("X0XP", "C0JY", "C0TP", "C0TR"):
+        self.order.append(written[:4])
+      log(written, read)
+
+    self.pipettes._driver._log_exchange = recorded  # type: ignore[attr-defined]
+
+  async def test_channels_behind_the_batch_are_placed_in_front_of_it_first(self):
+    """Channels 6 and 7 stand behind where channel 5 is going; they are moved out first."""
+    await self.pipettes.move_to_y_positions(
+      {0: 470.0, 1: 400.0, 2: 380.0, 3: 360.0, 4: 340.0, 5: 320.0, 6: 300.0, 7: 290.0}
+    )
+    self.order.clear()
+    spots = [self.rack.get_item(f"{row}1") for row in "ABCDEF"]
+    await self.pipettes.pick_up_tips(spots, use_channels=[0, 1, 2, 3, 4, 5])
+    self.assertEqual(self.order, ["X0XP", "C0JY", "C0TP"])
+
+  async def test_a_drop_with_a_channel_without_a_tip_moves_nothing(self):
+    await self.pipettes.pick_up_tips([self.rack.get_item("A1")], use_channels=[0])
+    self.order.clear()
+    with self.assertRaises(NoTipError):
+      await self.pipettes.drop_tips([self.rack.get_item("D1")], use_channels=[3])
+    self.assertEqual(self.order, [])
+
+  async def test_a_drop_into_spots_is_placed_first(self):
+    spots = [self.rack.get_item(row + "1") for row in "AB"]
+    await self.pipettes.pick_up_tips(spots, use_channels=[0, 1])
+    self.order.clear()
+    await self.pipettes.drop_tips(spots, use_channels=[0, 1])
+    self.assertEqual(self.order, ["X0XP", "C0JY", "C0TR"])
 
 
 class TestTipCommandsRefuseARackNoHeadCanReach(unittest.IsolatedAsyncioTestCase):
@@ -2615,9 +3204,11 @@ class TestNestedTipRacksGroundTruth(unittest.IsolatedAsyncioTestCase):
           )
           ntr_carrier = hamilton_tip_carrier_L5_ntr_a00("ntr_carrier")
           deck.assign_child_resource(ntr_carrier, location=Coordinate(752.5, 63, 100))
-          holder = module if holder_name == "ntr4_module" else ntr_carrier.sites[site]
           rack = rack_fn(f"{holder_name}_{size}")
-          holder.assign_child_resource(rack)
+          if holder_name == "ntr4_module":
+            module.assign_child_resource(resource=rack)
+          else:
+            ntr_carrier[site] = rack
           sent.clear()
 
           spots = rack["A1:H1"]
@@ -2834,7 +3425,9 @@ class TestSimulatedMotionTime(unittest.IsolatedAsyncioTestCase):
     await pipettes.request_y_positions()
     self.sleep.assert_awaited_once()
     self.assertAlmostEqual(
-      self.sleep.await_args_list[0].args[0], 30.0 / Pipettes.default_y_speed, places=3
+      self.sleep.await_args_list[0].args[0],
+      30.0 / pipettes.default_y_speed,
+      places=3,
     )
 
   async def test_nothing_is_waited_when_the_device_keeps_no_time(self):
@@ -2869,53 +3462,168 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(await self.pipettes.request_channel_pressure(7), -123)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "RP"})
 
-  async def test_auto_adjust_pressure_sensor(self):
-    await self.pipettes.auto_adjust_pressure_sensor(7)
-    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AC"})
-
-  async def test_set_and_request_tadm_mode(self):
-    await self.pipettes.set_tadm_mode(7)
-    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AF", "af": "1"})
-    await self.pipettes.set_tadm_mode(7, enabled=False)
-    self.assertEqual(self.send.call_args.kwargs["af"], "0")
-    self.answer("P8QFid0001qf1", "P8QFid0002qf0")
-    self.assertTrue(await self.pipettes.request_tadm_mode(7))
-    self.assertFalse(await self.pipettes.request_tadm_mode(7))
-
-  async def test_fifo_and_limit_curves(self):
-    await self.pipettes.clear_tadm_fifo(7)
-    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AN"})
-    await self.pipettes.reset_tadm_limit_curves(7)
-    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AQ"})
-
-  async def test_monitoring_session(self):
-    await self.pipettes.start_tadm_monitoring(7)
+  async def test_auto_adjust_pressure_sensors(self):
+    await self.pipettes.auto_adjust_pressure_sensors(use_channels=[6, 7])
     self.assertEqual(
-      self.send.call_args.kwargs,
-      {"module": "P8", "command": "BG", "gi": "000", "gj": "1", "gk": "2"},
+      [c.kwargs for c in self.send.call_args_list],
+      [{"module": "P7", "command": "AC"}, {"module": "P8", "command": "AC"}],
     )
-    await self.pipettes.start_tadm_monitoring(
-      7, storage_level="errors_only", limit_curve_index=5, measurement_id="REF0"
+
+  async def test_set_tadm_limit_curves(self):
+    # the band a device stored and read back with `QR`, and its `QQ` reply: index 1
+    lower = "0000 -0064 0010 -0108 0021 -0196 0032 -0211 0043 -0216 0053 -0201 0064 -0226 0075 -0230 0086 -0240 0097 -0250 0107 -0206 0118 -0211 0129 -0216 0140 -0226 0151 -0226 0161 -0230 0172 -0240 0183 -0201 0194 -0191 0205 -0191"
+    upper = "0000 +0056 0010 +0012 0021 -0076 0032 -0091 0043 -0096 0053 -0081 0064 -0106 0075 -0110 0086 -0120 0097 -0130 0107 -0086 0118 -0091 0129 -0096 0140 -0106 0151 -0106 0161 -0110 0172 -0120 0183 -0081 0194 -0071 0205 -0071"
+    self.answer("", "", "", "", "", "P6QQid0260qq0020 0020 0001")
+    indices = await self.pipettes.set_tadm_limit_curves(
+      use_channels=[5],
+      name="TIGHTBAND",
+      sample_indices=[int(v) for v in lower.split()[::2]],
+      lower_pressures=[float(v) for v in lower.split()[1::2]],
+      upper_pressures=[float(v) for v in upper.split()[1::2]],
     )
+    self.assertEqual(indices, [1])
+    sent = [c.kwargs for c in self.send.call_args_list]
+    name = "TIGHTBAND000000000000000000000000000"
+    self.assertEqual(
+      sent[0], {"module": "P6", "command": "AG", "gd": name, "gb": "0020", "gc": "0020"}
+    )
+    writes = [(c["ga"], c["ll"]) for c in sent if c["command"] == "AR"]
+    self.assertEqual(writes, [("0", "0000"), ("0", "0018"), ("1", "0000"), ("1", "0018")])
+    for edge, band in (("0", lower), ("1", upper)):
+      self.assertEqual(" ".join(c["gr"] for c in sent if c.get("ga") == edge), band)
+    self.assertEqual(sent[-1], {"module": "P6", "command": "QQ", "gd": name})
+
+  async def test_set_tadm_limit_curves_refuses_a_bad_band(self):
+    good: Dict[str, Any] = {"use_channels": [5], "name": "BAND", "sample_indices": [0, 10]}
+    bad_bands: List[Dict[str, Any]] = [
+      {**good, "name": "band", "lower_pressures": [0.0, 0.0], "upper_pressures": [1.0, 1.0]},
+      {
+        **good,
+        "sample_indices": [10, 0],
+        "lower_pressures": [0.0, 0.0],
+        "upper_pressures": [1.0, 1.0],
+      },
+      {**good, "lower_pressures": [0.0], "upper_pressures": [1.0, 1.0]},
+      {**good, "lower_pressures": [2.0, 0.0], "upper_pressures": [1.0, 1.0]},
+      {**good, "lower_pressures": [0.0, 0.0], "upper_pressures": [1.0, 10000.0]},
+    ]
+    for bad in bad_bands:
+      with self.subTest(bad=bad), self.assertRaises(ValueError):
+        await self.pipettes.set_tadm_limit_curves(**bad)
+    self.send.assert_not_called()
+
+  async def test_set_tadm_modes_takes_a_mode_per_channel(self):
+    await self.pipettes.set_tadm_modes([0, 1], [True, False])
+    sent = [(c.kwargs["module"], c.kwargs["af"]) for c in self.send.call_args_list]
+    self.assertEqual(sent, [("P1", "1"), ("P2", "0")])
+    with self.assertRaises(ValueError):
+      await self.pipettes.set_tadm_modes([0, 1], [True])
+
+  async def test_set_tadm_mode_is_deprecated(self):
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.set_tadm_mode(7)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AF", "af": "1"})
+
+  async def test_set_and_request_tadm_modes(self):
+    await self.pipettes.set_tadm_modes([7], [True])
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AF", "af": "1"})
+    await self.pipettes.set_tadm_modes([7], [False])
+    self.assertEqual(self.send.call_args.kwargs["af"], "0")
+    self.answer("P7QFid0001qf1", "P8QFid0002qf0")
+    self.assertEqual(await self.pipettes.request_tadm_modes(use_channels=[6, 7]), [True, False])
+
+  async def test_fifos_and_limit_curves_take_a_list_of_channels(self):
+    await self.pipettes.clear_tadm_fifos(use_channels=[0, 7])
+    sent = [c.kwargs for c in self.send.call_args_list]
+    self.assertEqual(sent, [{"module": "P1", "command": "AN"}, {"module": "P8", "command": "AN"}])
+    self.send.reset_mock()
+    await self.pipettes.reset_tadm_limit_curves(use_channels=[0, 7])
+    sent = [c.kwargs for c in self.send.call_args_list]
+    self.assertEqual(sent, [{"module": "P1", "command": "AQ"}, {"module": "P8", "command": "AQ"}])
+    with self.assertRaises(ValueError):
+      await self.pipettes.reset_tadm_limit_curves(use_channels=[7, 7])
+
+  async def test_one_channel_tadm_helpers_are_deprecated(self):
+    self.answer("P8QFid0001qf1")
+    with self.assertWarns(DeprecationWarning):
+      self.assertTrue(await self.pipettes.request_tadm_mode(7))
+    self.send.side_effect = None
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.clear_tadm_fifo(7)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AN"})
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.reset_tadm_limit_curves(7)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AQ"})
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.reset_tadm_limit_curves(channel=6)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P7", "command": "AQ"})
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.auto_adjust_pressure_sensor(7)
+    self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "AC"})
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.start_tadm_monitoring(
+        7, storage_level="errors_only", limit_curve_index=5, measurement_id="REF0"
+      )
     self.assertEqual(
       self.send.call_args.kwargs,
       {"module": "P8", "command": "BG", "gi": "005", "gj": "1", "gk": "1", "nr": "REF0"},
     )
-    await self.pipettes.stop_tadm_monitoring(7)
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.stop_tadm_monitoring(7)
     self.assertEqual(self.send.call_args.kwargs, {"module": "P8", "command": "BH"})
 
-  async def test_monitoring_rejects_what_the_firmware_cannot_do(self):
-    with self.assertRaises(ValueError):
-      await self.pipettes.start_tadm_monitoring(7, limit_curve_index=1000)
-    with self.assertRaises(ValueError):
-      await self.pipettes.start_tadm_monitoring(7, measurement_id="TOOLONG")
-    with self.assertRaises(ValueError):
-      await self.pipettes.start_tadm_monitoring(
-        7, enforce_limit_curve_control=False, storage_level="errors_only"
-      )
+  async def test_a_list_and_the_deprecated_channel_together_are_refused(self):
+    for method in (
+      self.pipettes.reset_tadm_limit_curves,
+      self.pipettes.start_tadm_monitoring,
+      self.pipettes.stop_tadm_monitoring,
+    ):
+      with self.subTest(method=method.__name__), self.assertRaises(ValueError):
+        await method(use_channels=[6], channel=7)
     self.send.assert_not_called()
 
-  async def test_read_tadm_curve(self):
+  async def test_monitoring_session(self):
+    await self.pipettes.start_tadm_monitoring(use_channels=[6, 7])
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [
+        {"module": "P7", "command": "BG", "gi": "000", "gj": "1", "gk": "2"},
+        {"module": "P8", "command": "BG", "gi": "000", "gj": "1", "gk": "2"},
+      ],
+    )
+    self.send.reset_mock()
+    await self.pipettes.start_tadm_monitoring(
+      use_channels=[6, 7],
+      tadm_storage_level="errors_only",
+      limit_curve_indices=[5, 0],
+      measurement_ids=["REF0", "REF1"],
+    )
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [
+        {"module": "P7", "command": "BG", "gi": "005", "gj": "1", "gk": "1", "nr": "REF0"},
+        {"module": "P8", "command": "BG", "gi": "000", "gj": "1", "gk": "1", "nr": "REF1"},
+      ],
+    )
+    self.send.reset_mock()
+    await self.pipettes.stop_tadm_monitoring(use_channels=[6, 7])
+    self.assertEqual(
+      [c.kwargs for c in self.send.call_args_list],
+      [{"module": "P7", "command": "BH"}, {"module": "P8", "command": "BH"}],
+    )
+
+  async def test_monitoring_rejects_what_the_firmware_cannot_do(self):
+    for kwargs in (
+      {"limit_curve_indices": [1000]},
+      {"measurement_ids": ["TOOLONG"]},
+      {"tadm_monitoring": False, "tadm_storage_level": "errors_only"},
+      {"tadm_monitoring": False, "tadm_storage_level": "all"},
+    ):
+      with self.subTest(**kwargs), self.assertRaises(ValueError):
+        await self.pipettes.start_tadm_monitoring(use_channels=[7], **kwargs)
+    self.send.assert_not_called()
+
+  async def test_read_tadm_curves(self):
     self.answer(
       "P8QMid0001qm1",
       "P8QLid0002qm1ql0003 0001 0000 0000 0000nrMHD0gd00000000-0000-0000-0000-000000000000",
@@ -2923,24 +3631,29 @@ class TestPressureMonitoring(unittest.IsolatedAsyncioTestCase):
       "P8QNid0004qn-0434",
       "P8QNid0005qn+0012",
     )
-    curve = await self.pipettes.read_tadm_curve(7, points_per_read=1)
+    (curve,) = await self.pipettes.read_tadm_curves([7], points_per_read=1)
     self.assertEqual(curve, TADMCurve("MHD0", "dispense", False, [-439, -434, 12]))
 
-  async def test_read_tadm_curve_in_batches(self):
+  async def test_read_tadm_curves_in_batches(self):
     self.answer(
       "P8QMid1qm1",
       "P8QLid2qm1ql0005 0000 0000 0000 0000nrAAAAgd00000000-0000-0000-0000-000000000000",
       "P8QNid3qn-0439 -0434 -0434",
       "P8QNid4qn-0439 +0012",
     )
-    curve = await self.pipettes.read_tadm_curve(7, points_per_read=3)
+    (curve,) = await self.pipettes.read_tadm_curves([7], points_per_read=3)
     self.assertEqual(curve, TADMCurve("AAAA", "aspirate", False, [-439, -434, -434, -439, 12]))
     qn = [call.kwargs for call in self.send.call_args_list if call.kwargs["command"] == "QN"]
     self.assertEqual([(c["li"], c["ln"]) for c in qn], [("0000", "03"), ("0003", "02")])
 
-  async def test_read_tadm_curve_from_an_empty_fifo(self):
+  async def test_read_tadm_curves_from_an_empty_fifo(self):
     self.answer("P8QMid0001qm0")
-    self.assertIsNone(await self.pipettes.read_tadm_curve(7))
+    self.assertEqual(await self.pipettes.read_tadm_curves([7]), [None])
+
+  async def test_read_tadm_curve_is_deprecated(self):
+    self.answer("P8QMid0001qm0")
+    with self.assertWarns(DeprecationWarning):
+      self.assertIsNone(await self.pipettes.read_tadm_curve(7))
 
 
 class TestAspirateFirmware(unittest.IsolatedAsyncioTestCase):
@@ -3076,7 +3789,7 @@ class TestAspirateInOneMove(unittest.IsolatedAsyncioTestCase):
     assert self.fw.await_args is not None
     return self.fw.await_args.kwargs
 
-  async def test_defaults_are_legacys_and_the_fields_are_tenths(self):
+  async def test_defaults_are_legacys_but_the_swap_speed_and_the_fields_are_tenths(self):
     await self.pipettes._aspirate_in_one_move(
       [0, 1], self.locations, self.searches, self.floors, [100.0, 50.0]
     )
@@ -3099,7 +3812,7 @@ class TestAspirateInOneMove(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(
       (sent["second_section_height"], sent["second_section_ratio"]), ([32, 32], [6180, 6180])
     )
-    self.assertEqual((sent["swap_speed"], sent["settling_time"]), ([1000, 1000], [0, 0]))
+    self.assertEqual((sent["swap_speed"], sent["settling_time"]), ([40, 40], [0, 0]))
     self.assertEqual((sent["immersion_depth"], sent["immersion_depth_direction"]), ([0, 0], [0, 0]))
     self.assertEqual(sent["use_2nd_section_aspiration"], [False, False])
     self.assertEqual(
@@ -3118,6 +3831,13 @@ class TestAspirateInOneMove(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ValueError):
       await self.pipettes._aspirate_in_one_move(
         [0, 1], self.locations, self.searches, self.floors, [10.0, 10.0], pre_mixes=[auto_mix, None]
+      )
+    self.fw.assert_not_awaited()
+
+  async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
+    with self.assertRaises(ValueError):
+      await self.pipettes._aspirate_in_one_move(
+        [0, 1], self.locations, self.searches, self.floors, [10.0, 10.0], tadm_storage_level="all"
       )
     self.fw.assert_not_awaited()
 
@@ -3694,21 +4414,51 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
     self.wells[0].tracker.set_volume(120.0)  # The model is wrong; the search will say 150 is 120.
     await self.pipettes.aspirate(self.wells[:2], [50.0, 20.0], lld_mode=Pipettes.LLDMode.CAPACITIVE)
     self.assertEqual([c[:4] for c in sent], ["P1ZL", "P2ZL", "C0RL", "C0AS"])
-    # The command starts where the tips rest, the lower of the two surfaces, with the LLD off.
+    # The command starts where the tips rest, 2 mm under the lower surface, with the LLD off.
     lowest = min(
       self._surface_field(self.wells[0], 120.0), self._surface_field(self.wells[1], 100.0)
     )
-    self.assertIn(f"th{lowest}te2450", sent[-1])
+    self.assertIn(f"th{int(lowest) - 20:04}te2450", sent[-1])
     self.assertIn("lm0 0", sent[-1])
-    self.assertIn(
-      f"zl{self._surface_field(self.wells[0], 120.0)} {self._surface_field(self.wells[1], 100.0)}",
-      sent[-1],
-    )
+    # Each tip goes 2 mm under the surface it found, by the start height, with no immersion sent.
+    a1 = int(self._surface_field(self.wells[0], 120.0)) - 20
+    b1 = int(self._surface_field(self.wells[1], 100.0)) - 20
+    self.assertIn(f"zl{a1:04} {b1:04}", sent[-1])
+    self.assertIn("ip0000 0000", sent[-1])
     # The tips follow nothing unless told to, as legacy sends it.
     self.assertIn("fp0000 0000", sent[-1])
     # Measured volume less what was drawn, to the resolution of the well's height-volume model.
     self.assertAlmostEqual(self.wells[0].tracker.get_used_volume(), 70.0, delta=2.0)
     self.assertAlmostEqual(self.wells[1].tracker.get_used_volume(), 80.0, delta=2.0)
+
+  async def test_a_searched_tip_starts_its_immersion_under_the_surface_above_the_floor(self):
+    sent = self._record_aspirations("P1ZA", "P2ZA", "P3ZA", "P1AA", "P2AA", "P3AA")
+    modes = [Pipettes.LLDMode.CAPACITIVE, Pipettes.LLDMode.CAPACITIVE, Pipettes.LLDMode.OFF]
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.pipettes", "WARNING") as logs:
+      await self.pipettes.aspirate(
+        self.wells[:3], [10.0] * 3, lld_mode=modes, immersion_depths=[3.0, 50.0, 1.5]
+      )
+    # The firmware immerses only after a search of its own: every tip is sent its immersion in
+    # the start height, no lower than the floor, and 0 as ip. Depths past the floor warn.
+    self.assertEqual(len(logs.output), 2)
+    a1 = int(self._surface_field(self.wells[0], 150.0)) - 30
+    b1 = self._surface_field(self.wells[1], 0.0)
+    c1 = self._surface_field(self.wells[2], 0.0)
+    self.assertIn(f"zl{a1:04} {b1} {c1}", sent[-1])
+    self.assertIn("ip0000 0000 0000", sent[-1])
+    # After their approach moves, the two searched tips are taken there at the water class's
+    # 2 mm/s swap speed; the OFF tip is not.
+    speed = self.pipettes.configuration.z_drive_mm_to_increments(2.0)
+    default = self.pipettes.configuration.z_drive_mm_to_increments(self.pipettes.default_z_speed)
+    self.assertEqual(
+      [c[:4] for c in sent],
+      ["P1ZA", "P2ZA", "P1AA", "P2AA", "P1ZA", "P2ZA", "P1AA", "P2AA", "C0AS"],
+    )
+    for command in sent[4:6]:
+      self.assertIn(f"zv{speed:05}", command)
+    # A `Px ZA` keeps its speed as the drive's, so the default goes back before the command.
+    for command in sent[6:8]:
+      self.assertIn(f"zv{default:05}", command)
 
   async def test_a_container_without_height_volume_functions_is_refused_before_any_batch(self):
     for row in "EFGH":
@@ -3735,7 +4485,7 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
       await self.pipettes.aspirate(
         self.wells[:1],
         [10.0],
-        resource_offsets=[Coordinate(0.0, 0.0, -1.0)],
+        offsets=[Coordinate(0.0, 0.0, -1.0)],
         lld_mode=Pipettes.LLDMode.CAPACITIVE,
       )
     self.assertEqual(len(sent), 1)
@@ -3775,7 +4525,8 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
     # The touch, then the two searches, each its own way; then one command for all four, LLD off,
     # from the lowest height any tip rests at: 0.2 mm off the floor touched.
     self.assertEqual(
-      [c[:4] for c in sent], ["P4ZA", "P4ZH", "P2ZA", "P3ZA", "P2ZL", "P3ZE", "C0RL", "C0AS"]
+      [c[:4] for c in sent],
+      ["P4ZA", "P4ZH", "P2ZA", "P3ZA", "P2ZL", "P3ZE", "C0RL", "P2ZA", "P3ZA", "C0AS"],
     )
     self.assertIn("lm0 0 0 0", sent[-1])
     # The approach takes the two searching tips to the command's lp, 2 mm above the well, and the
@@ -3786,13 +4537,26 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
     self.assertIn(f"zc{start:05}", sent[4])
     self.assertIn(f"lp{round((top + 2.0) * 10):04}", sent[-1])
     floor = f"{int(self._surface_field(self.wells[3], 0.0)) + 2:04}"
-    self.assertIn(f"th{floor}te2450", sent[-1])
-    # The OFF channel draws at the cavity bottom, the searched ones where they found the liquid.
-    self.assertIn(
-      f"zl{self._surface_field(self.wells[0], 0.0)} {self._surface_field(self.wells[1], 100.0)} "
-      f"{self._surface_field(self.wells[2], 50.0)} {floor}",
-      sent[-1],
-    )
+    # The lowest tip is C1's, immersed to its floor, under the one that touched.
+    self.assertIn(f"th{self._surface_field(self.wells[2], 0.0)}te2450", sent[-1])
+    # The OFF channel draws at the cavity bottom, the searched ones 2 mm under the liquid found,
+    # C1's 50 uL standing less than that, so at its floor.
+    bottom = self._surface_field(self.wells[0], 0.0)
+    b1 = int(self._surface_field(self.wells[1], 100.0)) - 20
+    self.assertIn(f"zl{bottom} {b1:04} {bottom} {floor}", sent[-1])
+
+  async def test_a_z_touch_starts_above_the_liquid_a_well_holds(self):
+    sent = self._record_aspirations("P1ZH")
+    well = self.wells[0]
+    await self.pipettes.aspirate([well], [10.0], lld_mode=Pipettes.LLDMode.ZTOUCH)
+    bottom = well.get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    top = well.get_location_wrt(self.deck, "c", "c", "t").z
+    # Half its depth would be in A1's 150 uL: the touch starts 2 mm over the liquid instead.
+    above_liquid = round(bottom + well.compute_height_from_volume(150.0) + 2.0, 2)
+    self.assertGreater(above_liquid, bottom + 0.5 * (top - bottom))
+    overhang = await self.pipettes.request_tip_overhang(0)
+    start = self.pipettes.configuration.z_drive_mm_to_increments(round(above_liquid + overhang, 2))
+    self.assertIn(f"zb{start:05}", sent[0])
 
   async def test_a_z_touch_draws_just_off_the_floor(self):
     sent = self._record_aspirations("P1ZA", "P1ZH")
@@ -3824,6 +4588,24 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
       )
     self.assertIn("met no floor", str(refused.exception))
     self.assertEqual(sent, [])
+
+  async def test_a_surface_found_above_the_top_is_refused_before_the_command(self):
+    # The simulator answers a search from the tracker, so the read is stood in for: every channel
+    # answers the height the search of a well starts from.
+    top = self.wells[0].get_location_wrt(self.deck, "c", "c", "t").z
+    start = round(top + self.pipettes.well_search_start_clearance, 1)
+    self.pipettes.request_last_lld_z_positions = unittest.mock.AsyncMock(  # type: ignore[method-assign]
+      return_value=[start] * self.pipettes.num_channels
+    )
+    sent = self._record_aspirations()
+    with self.assertRaises(RuntimeError) as refused:
+      await self.pipettes.aspirate(self.wells[:2], [10.0] * 2, lld_mode=Pipettes.LLDMode.CAPACITIVE)
+    message = str(refused.exception)
+    self.assertIn("cannot be a liquid surface", message)
+    self.assertIn(f"channel 0 in {self.wells[0].name}", message)
+    self.assertIn(f"channel 1 in {self.wells[1].name}", message)
+    self.assertEqual(sent, [])
+    self.assertEqual(self.wells[0].tracker.get_used_volume(), 150.0)
 
   async def test_no_liquid_found_is_refused_and_earlier_batches_stand(self):
     for row in "EFGH":
@@ -3912,14 +4694,14 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
     bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
     await self.pipettes.aspirate(self.wells[:1], [10.0])
     self.assertIn(f"zl{round(bottom * 10):04}", sent[0])
-    await self.pipettes.aspirate(self.wells[:1], [10.0], liquid_heights=[2.0])
-    self.assertIn(f"zl{round((bottom + 2.0) * 10):04}", sent[1])
+    await self.pipettes.aspirate(self.wells[:1], [10.0], liquid_heights=[5.0])
+    self.assertIn(f"zl{round((bottom + 3.0) * 10):04}", sent[1])
     # A capacitive search first: the simulator answers it from the tracker, the surface it found
     # is sent, and with tracking off the tracker is left alone.
     await self.pipettes.aspirate(self.wells[:1], [10.0], lld_mode=Pipettes.LLDMode.CAPACITIVE)
     surface = self._surface_field(self.wells[0], 150.0)
-    self.assertIn(f"th{surface}te2450", sent[2])
-    self.assertIn(f"zl{surface}", sent[2])
+    self.assertIn(f"th{int(surface) - 20:04}te2450", sent[2])
+    self.assertIn(f"zl{int(surface) - 20:04}", sent[2])
     self.assertIn("lm0", sent[2])
     self.assertEqual(self.wells[0].tracker.get_used_volume(), 150.0)
 
@@ -3943,16 +4725,146 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
       await self.pipettes.aspirate(
         self.wells[2:3],
         [10.0],
-        resource_offsets=[Coordinate(0.0, 0.0, 2.0)],
+        offsets=[Coordinate(0.0, 0.0, 2.0)],
         lld_mode=Pipettes.LLDMode.CAPACITIVE,
       )
     self.assertEqual([c[:4] for c in sent], ["P1ZL", "C0AS"])
-    self.assertEqual(len(logs.output), 1)
+    # That floor leaves no room to go under the surface, which is warned about as well.
+    self.assertEqual(len(logs.output), 2)
     self.assertIn("0.35 mm below its modelled cavity bottom; the floor sent", logs.output[0])
+    self.assertIn("immersion depth 2.00 -> 0.00 mm", logs.output[1])
     surface = self._surface_field(self.wells[2], 50.0)
     self.assertIn(f"zl{surface}", sent[1])
     self.assertIn(f"zx{surface}", sent[1])
     self.assertEqual(self.wells[2].tracker.get_used_volume(), 40.0)
+
+  async def test_a_given_floor_over_the_surface_found_holds_the_tip_there(self):
+    sent = self._record_aspirations()
+    floor = int(self._surface_field(self.wells[0], 150.0)) + 10
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.pipettes", "WARNING"):
+      await self.pipettes.aspirate(
+        self.wells[:1],
+        [10.0],
+        lld_mode=Pipettes.LLDMode.CAPACITIVE,
+        minimum_allowed_z_positions_during=[floor / 10],
+      )
+    self.assertIn(f"zl{floor:04}", sent[-1])
+
+  async def test_a_following_distance_past_the_floor_is_capped_with_a_warning(self):
+    sent = self._record_aspirations()
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.pipettes", "WARNING"):
+      await self.pipettes.aspirate(
+        self.wells[:1],
+        piston_volumes=[10.0],
+        liquid_heights=[5.0],
+        surface_following_distances=[4.0],
+        minimum_allowed_z_positions_during=[bottom],
+      )
+    self.assertIn("fp0030", sent[-1])
+
+  async def test_a_lower_minimum_height_given_is_room_for_the_immersion(self):
+    sent = self._record_aspirations()
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    for lowest, start in ((0.0, 0.0), (-1.0, -1.0), (-3.0, -1.5)):
+      with self.subTest(lowest=lowest):
+        # 2 mm under a surface 0.5 mm up, no lower than the minimum height.
+        await self.pipettes.aspirate(
+          self.wells[:1],
+          piston_volumes=[10.0],
+          liquid_heights=[0.5],
+          minimum_allowed_z_positions_during=[bottom + lowest],
+        )
+        self.assertIn(f"zl{round((bottom + start) * 10):04}", sent[-1])
+
+  async def test_searched_tips_go_in_together_at_the_slowest_of_their_swap_speeds(self):
+    sent = self._record_aspirations("P1ZA", "P2ZA")
+    await self.pipettes.aspirate(
+      self.wells[:2],
+      piston_volumes=[10.0, 10.0],
+      lld_mode=Pipettes.LLDMode.CAPACITIVE,
+      swap_speeds=[6.0, 3.0],
+    )
+    moves = [command for command in sent if command[2:4] == "ZA"]
+    speed = self.pipettes.configuration.z_drive_mm_to_increments(3.0)
+    for command in moves[-2:]:
+      self.assertIn(f"zv{speed:05}", command)
+
+  async def test_a_liquid_height_under_the_bottom_is_not_immersed(self):
+    sent = self._record_aspirations()
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    await self.pipettes.aspirate(
+      self.wells[:1],
+      piston_volumes=[10.0],
+      liquid_heights=[-0.5],
+      minimum_allowed_z_positions_during=[bottom - 1.0],
+    )
+    self.assertIn(f"zl{round((bottom - 0.5) * 10):04}", sent[-1])
+
+  async def test_a_z_touch_ignores_an_immersion_depth_with_a_warning(self):
+    sent = self._record_aspirations()
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.pipettes", "WARNING") as logs:
+      await self.pipettes.aspirate(
+        self.wells[3:4],
+        piston_volumes=[10.0],
+        lld_mode=Pipettes.LLDMode.ZTOUCH,
+        immersion_depths=[1.0],
+      )
+    self.assertTrue(any("cannot be executed together" in line for line in logs.output))
+    floor = f"{int(self._surface_field(self.wells[3], 0.0)) + 2:04}"
+    self.assertIn(f"zl{floor}", sent[-1])
+    self.assertIn("ip0000", sent[-1])
+
+  async def test_default_swap_speed_is_checked_against_the_channels_range_on_assignment(self):
+    self.pipettes.default_swap_speed = 160.0
+    for speed in (0.2, 160.1):
+      with self.subTest(speed=speed), self.assertRaises(ValueError):
+        self.pipettes.default_swap_speed = speed
+    self.assertEqual(self.pipettes.default_swap_speed, 160.0)
+
+  async def test_default_search_and_approach_speeds_are_checked_against_the_channels_range(self):
+    low, high = self.pipettes.configuration.z_speed_range
+    for name in ("default_lld_search_speed", "default_approach_speed"):
+      setattr(self.pipettes, name, high)
+      for speed in (low - 0.1, high + 0.1):
+        with self.subTest(name=name, speed=speed), self.assertRaisesRegex(ValueError, name):
+          setattr(self.pipettes, name, speed)
+      self.assertEqual(getattr(self.pipettes, name), high)
+
+  async def test_the_channels_go_down_to_every_search_at_the_default_approach_speed(self):
+    self.pipettes.default_approach_speed = 50.0
+    sent = self._record_aspirations("P1ZA")
+    increments = self.pipettes.configuration.z_drive_mm_to_increments
+    for command, mode in (
+      (self.pipettes.aspirate, Pipettes.LLDMode.CAPACITIVE),
+      (self.pipettes.aspirate, Pipettes.LLDMode.ZTOUCH),
+      (self.pipettes.dispense, Pipettes.LLDMode.CAPACITIVE),
+      (self.pipettes.dispense, Pipettes.LLDMode.ZTOUCH),
+    ):
+      for given, speed in ((None, 50.0), (80.0, 80.0)):
+        with self.subTest(command=command.__name__, mode=mode.name, given=given):
+          sent.clear()
+          await command(self.wells[:1], piston_volumes=[0.0], lld_mode=mode, approach_speed=given)
+          down = next(written for written in sent if written.startswith("P1ZA"))
+          self.assertIn(f"zv{increments(speed):05}", down)
+
+  async def test_every_search_goes_at_the_default_lld_search_speed_unless_given(self):
+    self.pipettes.default_lld_search_speed = 5.0
+    sent = self._record_aspirations("P1ZL", "P1ZE", "P1ZH")
+    increments = self.pipettes.configuration.z_drive_mm_to_increments
+    for command, mode, search, field in (
+      (self.pipettes.aspirate, Pipettes.LLDMode.CAPACITIVE, "P1ZL", "zl"),
+      (self.pipettes.aspirate, Pipettes.LLDMode.PRESSURE, "P1ZE", "zl"),
+      (self.pipettes.aspirate, Pipettes.LLDMode.ZTOUCH, "P1ZH", "zu"),
+      (self.pipettes.dispense, Pipettes.LLDMode.CAPACITIVE, "P1ZL", "zl"),
+      (self.pipettes.dispense, Pipettes.LLDMode.ZTOUCH, "P1ZH", "zu"),
+    ):
+      for given, speed in ((None, 5.0), (8.0, 8.0)):
+        with self.subTest(command=command.__name__, mode=mode.name, given=given):
+          sent.clear()
+          await command(self.wells[:1], piston_volumes=[0.0], lld_mode=mode, search_speed=given)
+          (searched,) = [written for written in sent if written.startswith(search)]
+          self.assertIn(f"{field}{increments(speed):05}", searched)
 
 
 class TestEmptyTipsInSimulation(_SimulatedPlateWithWater):
@@ -4205,7 +5117,14 @@ class TestDispenseInOneMove(unittest.IsolatedAsyncioTestCase):
     assert self.fw.await_args is not None
     return self.fw.await_args.kwargs
 
-  async def test_defaults_are_legacys_and_the_fields_are_tenths(self):
+  async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
+    with self.assertRaises(ValueError):
+      await self.pipettes._dispense_in_one_move(
+        [0, 1], self.locations, self.searches, self.floors, [10.0, 10.0], tadm_storage_level="all"
+      )
+    self.fw.assert_not_awaited()
+
+  async def test_defaults_are_legacys_but_the_swap_speed_and_the_fields_are_tenths(self):
     await self.pipettes._dispense_in_one_move(
       [0, 1], self.locations, self.searches, self.floors, [100.0, 50.0]
     )
@@ -4223,7 +5142,7 @@ class TestDispenseInOneMove(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(
       (sent["minimum_traverse_height_start"], sent["minimum_z_end_position"]), (traverse, traverse)
     )
-    self.assertEqual((sent["swap_speed"], sent["settling_time"]), ([100, 100], [0, 0]))
+    self.assertEqual((sent["swap_speed"], sent["settling_time"]), ([40, 40], [0, 0]))
     self.assertEqual(sent["side_touch_off_distance"], 0)
     self.assertEqual((sent["mix_cycles"], sent["mix_speed"]), ([0, 0], [10, 10]))
     self.assertEqual((sent["tadm_algorithm"], sent["recording_mode"]), (False, 0))
@@ -4299,6 +5218,33 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     bottom = well.get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
     return f"{round((bottom + height) * 10):04}"
 
+  async def test_the_aspirate_and_the_dispense_carry_the_tadm_settings(self):
+    sent = self._record("C0AS")
+    await self.pipettes.aspirate(
+      self.wells[:2], piston_volumes=[50.0, 20.0], tadm_monitoring=True, tadm_storage_level="all"
+    )
+    await self.pipettes.dispense(
+      self.wells[2:4], piston_volumes=[50.0, 20.0], tadm_monitoring=True, tadm_storage_level="all"
+    )
+    self.assertEqual([c[:4] for c in sent], ["C0AS", "C0DS"])
+    for command in sent:
+      self.assertIn("gj1gk2", command)
+
+  async def test_a_limit_curve_index_is_sent_with_tadm_monitoring(self):
+    sent = self._record("C0AS")
+    await self.pipettes.aspirate(
+      self.wells[:2], piston_volumes=[50.0, 20.0], limit_curve_indices=[3, 4], tadm_monitoring=True
+    )
+    self.assertIn("gi003 004 003&gj1gk0", sent[0])
+
+  async def test_tadm_storage_without_tadm_monitoring_is_refused(self):
+    sent = self._record("C0AS")
+    for step in (self.pipettes.aspirate, self.pipettes.dispense):
+      for level in ("errors_only", "all"):
+        with self.subTest(step=step.__name__, level=level), self.assertRaises(ValueError):
+          await step(self.wells[:2], piston_volumes=[20.0, 20.0], tadm_storage_level=level)
+    self.assertEqual(sent, [])
+
   async def test_the_tips_give_and_the_wells_take_in_one_command(self):
     await self.pipettes.aspirate(self.wells[:2], piston_volumes=[50.0, 20.0])
     sent = self._record()
@@ -4365,6 +5311,73 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     # Only the mixing channel's container is read; one draw of 20 uL lowers the risen surface.
     self.assertEqual(_get_fields(sent[-1], "mh")[:2], [round(20.0 / area * 10), 0])
 
+  async def test_resource_offsets_and_jet_warn_and_send_what_offsets_and_jets_do(self):
+    offset = Coordinate(1.0, 0.0, 0.0)
+    sent = self._record("C0AS")
+    await self.pipettes.aspirate(self.wells[:1], piston_volumes=[50.0], offsets=[offset])
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.aspirate(self.wells[:1], piston_volumes=[50.0], resource_offsets=[offset])
+    await self.pipettes.dispense(
+      self.wells[3:4], piston_volumes=[50.0], offsets=[offset], jets=[True]
+    )
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.dispense(
+        self.wells[3:4], piston_volumes=[50.0], resource_offsets=[offset], jet=[True]
+      )
+    self.assertEqual([command[:4] for command in sent], ["C0AS", "C0AS", "C0DS", "C0DS"])
+    self.assertEqual(sent[0], sent[1])
+    self.assertEqual(sent[2], sent[3])
+
+  async def test_the_mode_follows_the_blow_out_air_and_an_empty_wins(self):
+    await self.pipettes.aspirate(
+      self.wells[:3], piston_volumes=[30.0] * 3, blow_out_air_volumes=[10.0] * 3
+    )
+    before = self.pipettes.piston_positions[:2]
+    sent = self._record()
+    await self.pipettes.dispense(
+      self.wells[:3],
+      piston_volumes=[10.0] * 3,
+      blow_out_air_volumes=[0.0, 5.0, 5.0],
+      empty=[False, False, True],
+    )
+    self.assertIn("dm2 3 4", sent[0])
+    # Only the blow-out mode pushes its air out after the liquid.
+    after = self.pipettes.piston_positions[:2]
+    self.assertEqual([b - a for b, a in zip(before, after)], [10.0, 15.0])
+    self.assertEqual((await self.pipettes.dispensing_drives_request_uL_positions())[:2], after)
+    await self.pipettes.dispense(
+      self.wells[:2], piston_volumes=[10.0] * 2, jets=[True] * 2, blow_out_air_volumes=[0.0, 5.0]
+    )
+    self.assertIn("dm0 1", sent[1])
+
+  async def test_a_deprecated_blow_out_warns_and_picks_the_mode_unless_the_air_contradicts_it(self):
+    from pylabrobot.hamilton.star.liquid_classes.mapping import (
+      StandardVolumeFilter_Water_DispenseJet_Empty as jet,
+    )
+
+    await self.pipettes.aspirate(self.wells[:2], piston_volumes=[100.0] * 2)
+    sent = self._record()
+    # The class's air is over 0: the flag still decides where it is given and the air is not.
+    with self.assertWarns(DeprecationWarning):
+      await self.pipettes.dispense(
+        self.wells[2:4],
+        [10.0] * 2,
+        hamilton_liquid_classes=[jet] * 2,
+        jets=[True] * 2,
+        blow_out=[True, False],
+      )
+    self.assertIn("dm1 0", sent[0])
+    sent = self._record("C0", "P")
+    for flag, air in ((True, 0.0), (False, 5.0)):
+      with self.assertWarns(DeprecationWarning), self.assertRaisesRegex(ValueError, "contradicts"):
+        await self.pipettes.dispense(
+          self.wells[2:4],
+          piston_volumes=[10.0] * 2,
+          blow_out=[True, flag],
+          blow_out_air_volumes=[5.0, air],
+        )
+    self.assertEqual(sent, [])
+
   async def test_a_jet_with_blow_out_takes_the_liquid_class_fields_and_the_pistons_rest(self):
     from pylabrobot.hamilton.star.liquid_classes.mapping import get_star_liquid_class
     from pylabrobot.resources.liquid import Liquid
@@ -4383,7 +5396,9 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     )
     assert water is not None
     sent = self._record()
-    await self.pipettes.dispense(self.wells[3:4], [50.0], jet=[True], blow_out=[True])
+    await self.pipettes.dispense(
+      self.wells[3:4], [50.0], hamilton_liquid_classes=[water], jets=[True]
+    )
     self.assertIn("dm1", sent[0])
     self.assertIn(f"dv{round(water.compute_corrected_volume(50.0) * 10):05}", sent[0])
     self.assertIn(f"ds{round(water.dispense_flow_rate * 10):04}", sent[0])
@@ -4402,8 +5417,8 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     )
     self.assertEqual([c[:4] for c in sent], ["P1ZL", "C0RL", "C0DS"])
     surface = self._field(self.wells[1], self.wells[1].compute_height_from_volume(100.0))
-    self.assertIn(f"th{surface}te2450", sent[-1])
-    self.assertIn(f"zl{surface}", sent[-1])
+    self.assertIn(f"th{int(surface) - 20:04}te2450", sent[-1])
+    self.assertIn(f"zl{int(surface) - 20:04}", sent[-1])
     self.assertIn("lm0", sent[-1])
     # The tracker takes the measured volume, read in tenths of a millimetre, then the 10 given.
     self.assertAlmostEqual(self.wells[1].tracker.get_used_volume(), 110.0, delta=2.0)
@@ -4453,11 +5468,57 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
       await self.pipettes.dispense(self.wells[:1], piston_volumes=[10.0], use_channels=[9])
     self.assertEqual(sent, [])
 
-  async def test_a_piston_without_travel_is_refused_before_anything_moves(self):
+  async def test_what_the_firmware_does_not_take_is_refused_before_anything_moves(self):
+    from pylabrobot.lib.liquid_handling.mix import Mix
+
+    await self.pipettes.aspirate(self.wells[:1], piston_volumes=[30.0])
+    searching: Dict[str, Any] = {
+      "piston_volumes": [2.0],
+      "lld_mode": self.pipettes.LLDMode.CAPACITIVE,
+    }
+    mix = Mix(volume=2.0, repetitions=100, flow_rate=50.0)
+    refused: List[Tuple[Any, Dict[str, Any], str]] = [
+      (self.pipettes.aspirate, {**searching, "swap_speeds": [9999.0]}, "swap_speeds"),
+      (self.pipettes.aspirate, {**searching, "piston_volumes": [-2.0]}, "piston_volumes"),
+      (self.pipettes.aspirate, {**searching, "blow_out_air_volumes": [-1.0]}, "blow_out_air"),
+      (self.pipettes.aspirate, {**searching, "pre_mixes": [mix]}, "mix_cycles"),
+      (self.pipettes.dispense, {**searching, "swap_speeds": [9999.0]}, "swap_speeds"),
+      (self.pipettes.dispense, {**searching, "piston_volumes": [-2.0]}, "piston_volumes"),
+      (self.pipettes.dispense, {**searching, "post_mixes": [mix]}, "mix_cycles"),
+    ]
+    sent = self._record("")
+    for command, kwargs, named in refused:
+      with self.subTest(command=command.__name__, named=named):
+        sent.clear()
+        with self.assertRaisesRegex(ValueError, named):
+          await command(self.wells[1:2], **kwargs)
+        # Only reads of the tips and pistons go out.
+        self.assertEqual([written for written in sent if written[2] not in "RQ"], [])
+
+  async def test_off_dispenses_the_default_immersion_under_the_liquid_height(self):
+    sent = self._record("C0DS")
+    await self.pipettes.dispense(self.wells[:1], piston_volumes=[2.0], liquid_heights=[5.0])
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    self.assertIn(f"zl{round((bottom + 3.0) * 10):04}", sent[-1])
+    self.assertIn("ip0000", sent[-1])
+
+  async def test_a_none_among_immersion_depths_is_the_default(self):
+    sent = self._record("C0AS")
+    depths: Any = [None, 1.5]
+    await self.pipettes.aspirate(
+      self.wells[:2], [2.0, 2.0], liquid_heights=[5.0, 5.0], immersion_depths=depths
+    )
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    under = self.pipettes.default_immersion_depth
+    starts = [round((bottom + 5.0 - depth) * 10) for depth in (under, 1.5)]
+    self.assertIn(f"zl{starts[0]:04} {starts[1]:04}", sent[-1])
+
+  async def test_a_piston_pushed_past_its_bottom_limit_is_refused_before_anything_moves(self):
     sent = self._record()
     with self.assertRaises(ValueError) as refused:
-      await self.pipettes.dispense(self.wells[3:4], piston_volumes=[10.0])
-    self.assertIn("holds 0.0 uL of travel", str(refused.exception))
+      await self.pipettes.dispense(self.wells[3:4], piston_volumes=[50.0])
+    self.assertIn("stands at 0.0 uL and cannot push out 50.0 uL", str(refused.exception))
+    self.assertIn("past its -45.0 uL limit", str(refused.exception))
     self.assertEqual(sent, [])
 
   async def test_a_well_without_room_is_refused_before_anything_moves(self):
@@ -4533,11 +5594,11 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
       self.assertEqual(self.pipettes.piston_positions[0], standing)
       self.assertEqual((await self.pipettes.dispensing_drives_request_uL_positions())[0], standing)
 
-  async def test_a_piston_without_the_travel_for_the_air_it_holds_is_refused(self):
+  async def test_the_air_a_piston_holds_counts_toward_its_bottom_limit(self):
     await self.pipettes.aspirate(self.wells[:1], piston_volumes=[19.0], transport_air_volumes=[5.0])
     sent = self._record()
-    with self.assertRaisesRegex(ValueError, "holds 24.0 uL of travel for the 25.0 uL"):
-      await self.pipettes.dispense(self.wells[3:4], piston_volumes=[20.0])
+    with self.assertRaisesRegex(ValueError, "stands at 24.0 uL and cannot push out 70.0 uL"):
+      await self.pipettes.dispense(self.wells[3:4], piston_volumes=[65.0])
     self.assertEqual(sent, [])
 
   async def test_a_tip_command_leaves_the_pistons_where_a_device_did(self):
@@ -4574,3 +5635,80 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
     self.assertEqual([w.tracker.volume for w in self.wells[2:4]], [100.0, 0.0])
     tips = [self.pipettes.get_mounted_tip(channel) for channel in (0, 1)]
     self.assertEqual([tip.tracker.volume for tip in tips if tip is not None], [0.0, 20.0])
+
+
+class TestJetDispenseOfWhatTheAspirateDrew(unittest.IsolatedAsyncioTestCase):
+  """1000 uL filter tips over a 2 mL plate: a jet dispense pushes what the same class drew."""
+
+  async def asyncSetUp(self):
+    from pylabrobot.resources import set_tip_tracking, set_volume_tracking
+    from pylabrobot.resources.corning.plates import cor_96_wellplate_2mL_Vb
+    from pylabrobot.resources.hamilton import (
+      PLT_CAR_L5AC_A00,
+      TIP_CAR_480_A00,
+      hamilton_96_tiprack_1000uL_filter,
+    )
+
+    set_tip_tracking(True)
+    set_volume_tracking(True)
+    self.addCleanup(set_tip_tracking, False)
+    self.addCleanup(set_volume_tracking, False)
+    self.deck = STARDeck()
+    tips = TIP_CAR_480_A00(name="tips")
+    tips[1] = self.rack = hamilton_96_tiprack_1000uL_filter(name="rack")
+    self.deck.assign_child_resource(tips, track=22)
+    plates = PLT_CAR_L5AC_A00(name="plates")
+    plates[0] = self.plate = cor_96_wellplate_2mL_Vb(name="plate")
+    self.deck.assign_child_resource(plates, track=30)
+    self.driver = STARSimulationDriver(deck=self.deck, declared_configuration_json=RECORDING_STAR)
+    await self.driver.setup()
+    assert self.driver.pipettes is not None
+    self.pipettes = self.driver.pipettes
+    self.source, self.target = self.plate.get_well("A1"), self.plate.get_well("B1")
+    self.source.tracker.set_volume(1500.0)
+    await self.pipettes.pick_up_tips([self.rack.get_item("A1")])
+
+  async def asyncTearDown(self):
+    await self.driver.stop()
+
+  def _jet_water(self):
+    """The jet water class for the mounted tip, as a protocol looks it up."""
+    from pylabrobot.hamilton.star.liquid_classes import get_star_liquid_class
+    from pylabrobot.resources.liquid import Liquid
+
+    tip = self.pipettes.get_mounted_tip(0)
+    assert tip is not None
+    water = get_star_liquid_class(
+      tip_volume=tip.maximal_volume,
+      is_core=False,
+      is_tip=True,
+      has_filter=tip.has_filter,
+      liquid=Liquid.WATER,
+      jet=True,
+      blow_out=False,
+    )
+    assert water is not None
+    return water
+
+  async def test_321_uL_of_water_drawn_is_dispensed(self):
+    # The class corrects 321 uL to 337.449 uL: kept as 337.4 once drawn, pushed as 337.45. The
+    # 0.05 uL between them is rounding alone, and the dispense goes ahead.
+    water = self._jet_water()
+    await self.pipettes.aspirate([self.source], volumes=[321.0], hamilton_liquid_classes=[water])
+    await self.pipettes.dispense(
+      [self.target], volumes=[321.0], hamilton_liquid_classes=[water], jets=[True]
+    )
+    self.assertAlmostEqual(self.target.tracker.get_used_volume(), 321.0)
+
+  async def test_a_drive_resting_below_zero_dispenses_what_it_drew(self):
+    # As a device reads after a reset: 2 increments under zero. The 889.8 uL drawn then pushes out
+    # 0.1 uL past where the piston stood, which is air, not a reason to refuse.
+    water = self._jet_water()
+    c = self.pipettes.configuration
+    self.driver.dispensing_drive_uL[0] = 2 * -c.dispensing_drive_uL_per_increment
+    await self.pipettes.dispensing_drive_request_uL_position(0)
+    await self.pipettes.aspirate([self.source], volumes=[889.8], hamilton_liquid_classes=[water])
+    await self.pipettes.dispense(
+      [self.target], volumes=[889.8], hamilton_liquid_classes=[water], jets=[True]
+    )
+    self.assertAlmostEqual(self.target.tracker.get_used_volume(), 889.8)

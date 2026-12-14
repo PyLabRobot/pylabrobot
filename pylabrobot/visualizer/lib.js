@@ -925,7 +925,7 @@ function getSnappingGrid(x, y, width, height) {
       snappingLines.resourceX = deck.location.x;
     }
 
-    for (let rail = 0; rail < deck.num_rails; rail++) {
+    for (let rail = 0; rail < deck.num_tracks; rail++) {
       const railX = railOffset + 22.5 * rail;
       if (Math.abs(x - railX) < SNAP_MARGIN) {
         snappingLines.resourceX = railX;
@@ -1359,8 +1359,8 @@ class Deck extends Resource {
 class HamiltonSTARDeck extends Deck {
   constructor(resourceData) {
     super(resourceData, undefined);
-    const { num_rails } = resourceData;
-    this.num_rails = num_rails;
+    const { num_tracks } = resourceData;
+    this.num_tracks = num_tracks;
     this.railHeight = 497;
   }
 
@@ -1413,8 +1413,8 @@ class HamiltonSTARDeck extends Deck {
       })
     );
 
-    // Draw vertical rails as lines
-    for (let i = 0; i < this.num_rails; i++) {
+    // Draw vertical rails as lines: each track's left edge, then the last track's right edge
+    for (let i = 0; i <= this.num_tracks; i++) {
       const railBottomTickHeight = 10;
       const rail = new Konva.Line({
         points: [
@@ -1430,7 +1430,7 @@ class HamiltonSTARDeck extends Deck {
 
       // Add a text label every 5 rails. Rails are 1-indexed.
       // Keep in mind that the stage is flipped vertically.
-      if ((i + 1) % 5 === 0 || i === 0) {
+      if (i < this.num_tracks && ((i + 1) % 5 === 0 || i === 0)) {
         const railLabel = new Konva.Text({
           x: 100 + i * 22.5 + 11.25, // center of rail (between lines)
           y: 50,
@@ -1450,7 +1450,7 @@ class HamiltonSTARDeck extends Deck {
     return {
       ...super.serialize(),
       ...{
-        num_rails: this.num_rails,
+        num_tracks: this.num_tracks,
         with_trash: false,
         with_trash96: false,
       },
@@ -1464,10 +1464,10 @@ class VantageDeck extends Deck {
     const { size } = resourceData;
     this.size = size;
     if (size === 1.3) {
-      this.num_rails = 54;
+      this.num_tracks = 54;
     } else {
       alert(`Unsupported Vantage Deck size: ${size}. Only 1.3 is supported.`);
-      this.num_rails = 0;
+      this.num_tracks = 0;
     }
     this.railHeight = 497;
   }
@@ -1518,7 +1518,7 @@ class VantageDeck extends Deck {
       })
     );
 
-    for (let i = 0; i < this.num_rails; i++) {
+    for (let i = 0; i < this.num_tracks; i++) {
       const railX = 32.5 + i * 22.5;
       const railBottomTickHeight = 10;
       const rail = new Konva.Line({
@@ -1772,6 +1772,45 @@ class Container extends Resource {
   }
 }
 
+// Draws a container seen from above as its cross section: a circle or a rectangle.
+function drawCrossSection(container) {
+  const mainShape = new Konva.Group({});
+  let liquid;
+  if (container.cross_section_type === "circle") {
+    mainShape.add(new Konva.Circle({  // background
+      radius: container.size_x / 2,
+      fill: RESOURCE_COLORS["ContainerBackground"],
+      offsetX: -container.size_x / 2,
+      offsetY: -container.size_y / 2,
+    }));
+    liquid = new Konva.Circle({ // liquid
+      radius: container.size_x / 2,
+      fill: Container.colorForVolume(container.getVolume(), container.maxVolume),
+      stroke: "black",
+      strokeWidth: 1,
+      offsetX: -container.size_x / 2,
+      offsetY: -container.size_y / 2,
+    });
+    mainShape.add(liquid);
+  } else {
+    mainShape.add(new Konva.Rect({  // background
+      width: container.size_x,
+      height: container.size_y,
+      fill: RESOURCE_COLORS["ContainerBackground"],
+    }));
+    liquid = new Konva.Rect({ // liquid
+      width: container.size_x,
+      height: container.size_y,
+      fill: Container.colorForVolume(container.getVolume(), container.maxVolume),
+      stroke: "black",
+      strokeWidth: 1,
+    });
+    mainShape.add(liquid);
+  }
+  container._liquidShape = liquid;
+  return mainShape;
+}
+
 class Well extends Container {
   get draggable() { return false; }
   get canDelete() { return false; }
@@ -1792,41 +1831,30 @@ class Well extends Container {
   }
 
   drawMainShape() {
-    const mainShape = new Konva.Group({});
-    let liquid;
-    if (this.cross_section_type === "circle") {
-      mainShape.add(new Konva.Circle({  // background
-        radius: this.size_x / 2,
-        fill: RESOURCE_COLORS["ContainerBackground"],
-        offsetX: -this.size_x / 2,
-        offsetY: -this.size_y / 2,
-      }));
-      liquid = new Konva.Circle({ // liquid
-        radius: this.size_x / 2,
-        fill: Well.colorForVolume(this.getVolume(), this.maxVolume),
-        stroke: "black",
-        strokeWidth: 1,
-        offsetX: -this.size_x / 2,
-        offsetY: -this.size_y / 2,
-      });
-      mainShape.add(liquid);
-    } else {
-      mainShape.add(new Konva.Rect({  // background
-        width: this.size_x,
-        height: this.size_y,
-        fill: RESOURCE_COLORS["ContainerBackground"],
-      }));
-      liquid = new Konva.Rect({ // liquid
-        width: this.size_x,
-        height: this.size_y,
-        fill: Well.colorForVolume(this.getVolume(), this.maxVolume),
-        stroke: "black",
-        strokeWidth: 1,
-      });
-      mainShape.add(liquid);
-    }
-    this._liquidShape = liquid;
-    return mainShape;
+    return drawCrossSection(this);
+  }
+}
+
+// A petri dish is serialized as its diameter and height, and is always round.
+class PetriDish extends Container {
+  constructor(resourceData, parent) {
+    const { diameter, height } = resourceData;
+    super({ ...resourceData, size_x: diameter, size_y: diameter, size_z: height }, parent);
+    this.diameter = diameter;
+    this.height = height;
+    this.cross_section_type = "circle";
+  }
+
+  serialize() {
+    return {
+      ...super.serialize(),
+      diameter: this.diameter,
+      height: this.height,
+    };
+  }
+
+  drawMainShape() {
+    return drawCrossSection(this);
   }
 }
 
@@ -3112,6 +3140,8 @@ function classForResourceType(type, category) {
       return Plate;
     case "Well":
       return Well;
+    case "PetriDish":
+      return PetriDish;
     case "TipRack":
       return TipRack;
     case "TipSpot":
@@ -4974,7 +5004,7 @@ function getUmlAttributes(resource) {
   }
   // HamiltonSTARDeck
   if (resource instanceof HamiltonSTARDeck) {
-    attrs.push({ key: "num_rails", value: resource.num_rails });
+    attrs.push({ key: "num_tracks", value: resource.num_tracks });
   }
   // PlateAdapter
   if (resource instanceof PlateAdapter) {

@@ -29,6 +29,7 @@ from pylabrobot.hamilton.star.driver.errors import (
 from pylabrobot.hamilton.star.driver.features.autoload import Autoload
 from pylabrobot.hamilton.star.driver.features.core_grippers import CoreGrippers
 from pylabrobot.hamilton.star.driver.features.cover import FrontCover
+from pylabrobot.hamilton.star.driver.features.diagnostics import Diagnostics
 from pylabrobot.hamilton.star.driver.features.head96 import Head96
 from pylabrobot.hamilton.star.driver.features.head384 import Head384
 from pylabrobot.hamilton.star.driver.features.iswap import iSWAP, iSWAPConfiguration
@@ -49,7 +50,7 @@ from pylabrobot.io.io import IOBase
 from pylabrobot.io.usb import USB
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.end_effector import MechanicalGripper
-from pylabrobot.resources.hamilton.hamilton_decks import HamiltonDeck
+from pylabrobot.resources.hamilton.hamilton_decks import FRAME_BY_NUM_TRACKS, HamiltonDeck
 from pylabrobot.resources.hamilton.star_decks import HamiltonSTARDeck
 from pylabrobot.resources.hamilton.tip_creators import HamiltonTip, TipPickupMethod, TipSize
 from pylabrobot.resources.manipulator import LinkBody
@@ -193,6 +194,7 @@ class STARDriver:
     self.left_x_arm: Optional[XArm] = None
     self.right_x_arm: Optional[XArm] = None
     self.autoload: Optional[Autoload] = None
+    self.diagnostics: Optional[Diagnostics] = None
 
   # ----------------------------------------
   # Connection and lifecycle
@@ -1150,12 +1152,31 @@ class STARDriver:
         "the declared configuration does not describe this device:\n  " + "\n  ".join(differences)
       )
 
+  def _check_deck_against(self, discovered: DeviceConfiguration) -> None:
+    """Raise if the deck is not built for the number of slots the device answered.
+
+    Args:
+      discovered: what the device answered.
+
+    Raises:
+      ValueError: If the deck's track count differs from the device's slot count.
+    """
+    if self.deck is None or self.deck.num_tracks == discovered.instrument_size_slots:
+      return
+    slots = discovered.instrument_size_slots
+    frame = FRAME_BY_NUM_TRACKS.get(slots)
+    build = f": build it for the {frame} frame" if frame is not None else ""
+    raise ValueError(
+      f"this device has {slots} slots, the deck is built for {self.deck.num_tracks}{build}"
+    )
+
   async def discover(self):
     """Read what device is on the other end, and build the subsystems it turns out to have.
 
     Read-only: nothing moves. Call `initialize` to bring the device up.
     """
     self.configuration = await self.request_device_configuration()
+    self._check_deck_against(self.configuration)
     # Which device answered, and what it is running. Read into the same configuration the rest of
     # discovery fills, so a saved one says where it came from. A device that will not answer keeps
     # nothing rather than failing setup: the identity is for telling recordings apart, and nothing
@@ -1198,6 +1219,12 @@ class STARDriver:
         arm.core_grippers = CoreGrippers(self)
     if self.configuration.autoload_installed and self.autoload is None:
       self.autoload = Autoload(self)
+    # Diagnostics probe with the channels, the CoRe gripper tools among what they probe.
+    if self.diagnostics is None and any(
+      arm is not None and arm.pipettes is not None and arm.core_grippers is not None
+      for arm in (self.left_x_arm, self.right_x_arm)
+    ):
+      self.diagnostics = Diagnostics(self)
     if self.configuration.main_front_cover_monitoring_installed and self.front_cover is None:
       self.front_cover = FrontCover(self)
 
@@ -1385,7 +1412,13 @@ class STARDriver:
       if already_initialized:
         # Said, not acted on: initializing discards whatever is mounted and moves the channels,
         # which is not something to do off a reading. The caller decides.
-        await self._channels_keep_no_reference(arm)
+        no_reference = await self._channels_keep_no_reference(arm)
+        if any(tips) and not no_reference and arm.core_grippers is not None:
+          # Initializing would discard CoRe gripper tools with the tips: they go back first.
+          await arm.core_grippers.return_tools()
+          tips = await arm.pipettes.sense_tip_presence()
+        if any(tips):
+          await arm.pipettes.move_to_safe_z()
       if not already_initialized or any(tips):
         logger.debug(
           "channels: %d of %d carrying tips, device %s - initializing",
