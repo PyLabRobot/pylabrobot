@@ -617,7 +617,7 @@ class TestProbeZUsingCLLD(unittest.IsolatedAsyncioTestCase):
     detected = await self.head.probe_z_using_clld(tip_overhang=50.0)
     self.assertEqual(
       self.sent,
-      ["H0ZLzh36100zc67200zi0400zj1lm2gt0010gl0002zv17000zl02000zr060000zw15"],
+      ["H0ZLzh36100zc67200zi0400zj1lm2gt0010gl0002zv16000zl02000zr060000zw15"],
     )
     self.assertEqual(detected, 150.0)
 
@@ -628,16 +628,21 @@ class TestProbeZUsingCLLD(unittest.IsolatedAsyncioTestCase):
     self.assertIn("zl01000", self.sent[0])
     self.assertIn("zl02000", self.sent[1])
 
-  async def test_the_default_lld_search_speed_is_checked_against_the_head_s_range(self):
+  async def test_default_search_and_approach_speeds_are_checked_against_the_head_s_range(self):
     low, high = self.head.configuration.z_speed_range
-    self.head.default_lld_search_speed = high
-    for speed in (low - 0.1, high + 0.1):
-      with (
-        self.subTest(speed=speed),
-        self.assertRaisesRegex(ValueError, "default_lld_search_speed"),
-      ):
-        self.head.default_lld_search_speed = speed
-    self.assertEqual(self.head.default_lld_search_speed, high)
+    for name in ("default_lld_search_speed", "default_approach_speed"):
+      setattr(self.head, name, high)
+      for speed in (low - 0.1, high + 0.1):
+        with self.subTest(name=name, speed=speed), self.assertRaisesRegex(ValueError, name):
+          setattr(self.head, name, speed)
+      self.assertEqual(getattr(self.head, name), high)
+
+  async def test_the_deprecated_default_mix_descent_speed_is_default_approach_speed(self):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_mix_descent_speed = 60.0
+    self.assertEqual(self.head.default_approach_speed, 60.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_approach_speed`"):
+      self.assertEqual(self.head.default_mix_descent_speed, 60.0)
 
   async def test_the_deprecated_default_clld_search_speed_is_default_lld_search_speed(self):
     with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
@@ -929,10 +934,35 @@ class TestHead96InSimulation(unittest.IsolatedAsyncioTestCase):
     with self.assertRaisesRegex(ValueError, "the tool bottom reaches .* not 1000.0"):
       await self.head.move_to_xy_position(a1.x, a1.y, minimum_traverse_height_start=1000.0)
 
-  async def test_mix_rises_at_the_drive_default_not_its_descent_speed(self):
+  async def test_mix_rises_at_the_drive_default_not_its_approach_speed(self):
     with patch.object(self.head, "move_to_safe_z", AsyncMock()) as raised:
       await self.head.mix(self.plate, Mix(volume=50.0, repetitions=1, flow_rate=100.0))
     self.assertEqual(raised.await_args_list[0].kwargs, {"speed": None, "acceleration": None})
+
+  async def test_an_off_mix_goes_down_at_its_approach_speed_and_rises_at_the_drive_default(self):
+    mix = Mix(volume=50.0, repetitions=1, flow_rate=100.0)
+    self.head.default_approach_speed = 40.0
+    end = self.head._get_target(self.plate, None)[3] + 20.0
+    for given, speed in ((None, 40.0), (60.0, 60.0)):
+      with (
+        self.subTest(given=given),
+        patch.object(self.head, "move_tool_bottom_to_z_position", AsyncMock()) as moved,
+      ):
+        await self.head.mix(self.plate, mix, minimum_traverse_height_end=end, approach_speed=given)
+        self.assertEqual(moved.await_args_list[0].kwargs, {"speed": speed})
+        self.assertEqual(moved.await_args_list[-1].args, (end,))
+        self.assertEqual(moved.await_args_list[-1].kwargs, {})
+
+  async def test_the_deprecated_descent_speed_of_a_mix_is_its_approach_speed(self):
+    mix = Mix(volume=50.0, repetitions=1, flow_rate=100.0)
+    with patch.object(self.head, "move_tool_bottom_to_z_position", AsyncMock()) as moved:
+      with self.assertWarnsRegex(DeprecationWarning, "March 2027: give `approach_speed`"):
+        await self.head.mix(self.plate, mix, descent_speed=60.0)
+      self.assertEqual(moved.await_args_list[0].kwargs, {"speed": 60.0})
+      moved.reset_mock()
+      with self.assertWarns(DeprecationWarning), self.assertRaises(ValueError):
+        await self.head.mix(self.plate, mix, descent_speed=60.0, approach_speed=60.0)
+      moved.assert_not_awaited()
 
   async def test_an_unreachable_y_is_refused_before_the_head_is_raised(self):
     a1 = self.head._get_target(self.plate, None)[1]
@@ -1321,8 +1351,9 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
   def well_volumes(self) -> Set[float]:
     return {well.tracker.get_used_volume() for well in self.plate.get_all_items()}
 
-  async def test_aspirate_dispense_and_mix_search_at_the_default_lld_search_speed(self):
+  async def test_aspirate_dispense_and_mix_approach_and_search_at_the_defaults(self):
     self.head.default_lld_search_speed = 5.0
+    self.head.default_approach_speed = 40.0
     search = unittest.mock.AsyncMock(side_effect=RuntimeError("searched"))
     self.head._unchecked_fw_probe_z_using_clld = search  # type: ignore[method-assign]
     increments = self.head.configuration.z_drive_mm_to_increments
@@ -1331,11 +1362,13 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
       ("dispense", functools.partial(self.head.dispense, self.trough, piston_volume=0.0)),
       ("mix", functools.partial(self.head.mix, self.trough, Mix(10.0, 1, 50.0))),
     ):
-      for given, speed in ((None, 5.0), (6.0, 6.0)):
+      for given, searched, approached in ((None, 5.0, 40.0), (6.0, 6.0, 6.0)):
         with self.subTest(command=name, given=given):
           with self.assertRaisesRegex(RuntimeError, "searched"):
-            await command(lld_mode=LLDMode.CAPACITIVE, search_speed=given)
-          self.assertEqual(search.await_args_list[-1].kwargs["search_speed"], increments(speed))
+            await command(lld_mode=LLDMode.CAPACITIVE, search_speed=given, approach_speed=given)
+          sent = search.await_args_list[-1].kwargs
+          self.assertEqual(sent["search_speed"], increments(searched))
+          self.assertEqual(sent["approach_speed"], increments(approached))
 
   async def test_off_over_a_plate_draws_at_the_cavity_bottom_and_books_each_well(self):
     await self.head.aspirate(self.plate, 50.0)
