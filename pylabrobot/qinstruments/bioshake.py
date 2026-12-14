@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from typing import Optional, Union
+import math
+from typing import Literal, Optional, Union
 
 from pylabrobot.io.serial import Serial
 from pylabrobot.resources import Coordinate
@@ -15,6 +16,33 @@ except ImportError as e:
   _SERIAL_IMPORT_ERROR = e
 
 logger = logging.getLogger(__name__)
+
+ShakeState = Literal[
+  "shaking",
+  "stopping",
+  "braking",
+  "home",
+  "manual",
+  "accelerating",
+  "decelerating",
+  "eco",
+  "booting",
+]
+ElmState = Literal["undefined", "locked", "unlocked", "error"]
+
+_SHAKE_STATES: dict[str, ShakeState] = {
+  "0": "shaking",
+  "1": "stopping",
+  "2": "braking",
+  "3": "home",
+  "4": "manual",
+  "5": "accelerating",
+  "6": "decelerating",
+  "7": "braking",
+  "90": "eco",
+  "99": "booting",
+}
+_ELM_STATES: dict[str, ElmState] = {"0": "undefined", "1": "locked", "3": "unlocked", "9": "error"}
 
 
 class BioShake(PlateHolder):
@@ -100,6 +128,61 @@ class BioShake(PlateHolder):
 
     except Exception as e:
       raise RuntimeError(f"Unexpected error while sending '{cmd}': {type(e).__name__}: {e}") from e
+
+  async def _request_number(self, command: str) -> float:
+    """Read a finite numeric value from the device."""
+    response = await self.send_command(command, delay=0.2)
+    try:
+      value = float(response)
+    except (TypeError, ValueError) as exc:
+      raise RuntimeError(f"Unexpected BioShake reply to {command}: {response!r}") from exc
+    if not math.isfinite(value):
+      raise RuntimeError(f"Unexpected BioShake reply to {command}: {response!r}")
+    return value
+
+  async def request_shake_state(self) -> ShakeState:
+    """Read the shaker's motion and home state."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    response = await self.send_command("getShakeState", delay=0.2)
+    if response not in _SHAKE_STATES:
+      raise RuntimeError(f"Unknown BioShake shaker state: {response!r}")
+    return _SHAKE_STATES[response]
+
+  async def request_current_speed_rpm(self) -> float:
+    """Read the current shaking speed in revolutions per minute."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    return await self._request_number("getShakeActualSpeed")
+
+  async def request_elm_state(self) -> ElmState:
+    """Read the physical state of the edge-locking mechanism."""
+    if not self.supports_locking:
+      raise RuntimeError("This BioShake device does not have an ELM.")
+    response = await self.send_command("getElmState", delay=0.2)
+    if response not in _ELM_STATES:
+      raise RuntimeError(f"Unknown BioShake ELM state: {response!r}")
+    return _ELM_STATES[response]
+
+  async def request_shake_speed_limits_rpm(self) -> tuple[int, int]:
+    """Read the firmware's minimum and maximum target speeds in revolutions per minute."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    minimum = await self._request_number("getShakeMinRpm")
+    maximum = await self._request_number("getShakeMaxRpm")
+    if not minimum.is_integer() or not maximum.is_integer() or not 0 < minimum <= maximum:
+      raise RuntimeError(f"Invalid BioShake speed limits: {minimum}, {maximum} rpm")
+    return int(minimum), int(maximum)
+
+  async def request_shake_ramp_limits(self) -> tuple[int, int]:
+    """Read the minimum and maximum acceleration/deceleration times in seconds."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    minimum = await self._request_number("getShakeAccelerationMin")
+    maximum = await self._request_number("getShakeAccelerationMax")
+    if not minimum.is_integer() or not maximum.is_integer() or not 0 <= minimum <= maximum:
+      raise RuntimeError(f"Invalid BioShake ramp limits: {minimum}, {maximum} seconds")
+    return int(minimum), int(maximum)
 
   async def setup(self, skip_home: bool = False):
     """
