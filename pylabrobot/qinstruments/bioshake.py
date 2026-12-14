@@ -106,6 +106,8 @@ class BioShake(PlateHolder):
     Args:
       skip_home: If True, skip the reset and home steps during setup.
     """
+    if self.model == "BioShake5000Elm":
+      logger.warning("BioShake 5000 elm needs hardware verification; please report a verified run.")
     await self.io.setup()
     if not skip_home and self.supports_shaking:
       await self.reset()
@@ -333,8 +335,24 @@ def BioShakeD30Elm(name: str, port: str) -> BioShake:
 
 
 def BioShake5000Elm(name: str, port: str) -> BioShake:
-  """BioShake 5000 elm - shaking 200-5000 rpm, ELM, no heating."""
-  raise NotImplementedError("BioShake5000Elm is missing resource definition.")
+  """BioShake 5000 elm (2016-0022), with plate locking and no heating.
+
+  The plate-seat geometry follows the shared 3000 elm / 5000 elm assembly in the
+  QInstruments integration drawing. Dimensions exclude feet and mounting hardware.
+  https://www.qinstruments.com/fileadmin/Article/MANUALS/Integration-manual-en.pdf#page=22
+  """
+  return BioShake(
+    name=name,
+    port=port,
+    size_x=142,  # from spec
+    size_y=99,  # from spec
+    size_z=55.35,  # from spec, including locking pins
+    child_location=Coordinate(7.12, 6.76, 48.20),  # from shared ELM assembly
+    pedestal_size_z=0,
+    supports_shaking=True,
+    supports_locking=True,
+    model=BioShake5000Elm.__name__,
+  )
 
 
 def BioShake3000T(name: str, port: str) -> BioShake:
