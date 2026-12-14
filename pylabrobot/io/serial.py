@@ -1,10 +1,11 @@
 import asyncio
 import contextlib
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from io import IOBase
-from typing import Collection, Iterator, Optional, cast
+from typing import Callable, Collection, Iterator, Optional, TypeVar, cast
 
 from pylabrobot.events import emit_event
 from pylabrobot.io.capture import CaptureReader, Command, capturer, get_capture_or_validation_active
@@ -21,7 +22,43 @@ except ImportError as e:
   HAS_SERIAL = False
   _SERIAL_IMPORT_ERROR = e
 
+try:
+  import termios
+except ImportError:  # Windows
+  termios = None  # type: ignore[assignment]
+
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+
+def _port_gone(ser: "serial.Serial") -> bool:
+  """Whether the device behind an open port has gone.
+
+  A USB-serial adapter that was unplugged or re-enumerated leaves its file descriptor behind:
+  every call on it fails (`Device not configured` on macOS, `EIO` on Linux), even once the adapter
+  is back under the same path. termios no longer knows such a descriptor, while a port that only
+  timed out still answers. Without termios (Windows) this is unknown, and reported as not gone.
+
+  Args:
+    ser: The pyserial port an operation failed on.
+
+  Returns:
+    True if the port is open but its device has gone.
+  """
+  if termios is None or not ser.is_open:
+    return False
+  try:
+    fd = ser.fileno()
+  except OSError:
+    return False
+  if not isinstance(fd, int):
+    return False
+  try:
+    termios.tcgetattr(fd)
+  except (termios.error, OSError):
+    return True
+  return False
 
 
 def find_serial_ports(vid_pid_pairs: Collection[tuple[int, int]]) -> list[str]:
@@ -84,6 +121,9 @@ class Serial(IOBase):
     self.parity = parity
     self.stopbits = stopbits
     self._ser: Optional[serial.Serial] = None
+    # Set when the device behind `_ser` went away; the next operation reopens the port first.
+    self._lost = False
+    self._lost_lock = threading.Lock()
     self._executor: Optional[ThreadPoolExecutor] = None
     self.write_timeout = write_timeout
     self.timeout = timeout
@@ -108,10 +148,60 @@ class Serial(IOBase):
     assert self._ser is not None, "Serial port not open. Did you call setup()?"
     return float(self._ser.timeout)
 
+  def _use(self, operation: Callable[["serial.Serial"], T]) -> T:
+    """Run one operation on the port, on the calling thread.
+
+    When the operation fails because the device behind the port went away (a USB-serial adapter
+    re-enumerated, for example after its hub dropped), the dead port is closed and the failure is
+    raised. The next operation reopens the same port with the same settings before it runs; a
+    reopen that fails (the adapter is not back yet) raises, and the one after tries again. A failed
+    operation is never retried: what a write did to the device is unknown.
+
+    Args:
+      operation: The call to make on the pyserial port.
+
+    Returns:
+      What the operation returns.
+    """
+    assert self._ser is not None, "Serial port not open. Did you call setup()?"
+    with self._lost_lock:
+      if self._lost:
+        self._ser.open()
+        self._lost = False
+        logger.warning("[%s] reopened %s", self._port, self.human_readable_device_name)
+    try:
+      return operation(self._ser)
+    except Exception as error:
+      with self._lost_lock:
+        if not self._lost and _port_gone(self._ser):
+          logger.warning(
+            "[%s] %s went away (%s); reopening the port before the next operation",
+            self._port,
+            self.human_readable_device_name,
+            error,
+          )
+          try:
+            self._ser.close()
+          except OSError:
+            logger.debug("Closing the lost port failed", exc_info=True)
+          self._lost = True
+      raise
+
   def set_read_timeout(self, timeout: float) -> None:
     """Set the read timeout in seconds."""
     assert self._ser is not None, "Serial port not open. Did you call setup()?"
-    self._ser.timeout = timeout
+    if self._lost:
+      # A closed port keeps the timeout and applies it when it reopens. Not reopening here lets
+      # `temporary_timeout` restore the original after a read found the device gone, while the
+      # adapter is still away, and raise that read's error rather than the reopen's.
+      self._ser.timeout = timeout
+      return
+
+    def set_timeout(ser: "serial.Serial") -> None:
+      """Set the timeout, which pyserial applies to an open port at once."""
+      ser.timeout = timeout
+
+    self._use(set_timeout)
 
   @contextlib.contextmanager
   def temporary_timeout(self, timeout: float) -> Iterator[None]:
@@ -240,6 +330,7 @@ class Serial(IOBase):
         "Please specify the correct port address explicitly (e.g. /dev/ttyUSB0 or COM3)."
       )
 
+    self._lost = False
     try:
       self._ser = serial.Serial(
         port=candidate_port,
@@ -280,7 +371,7 @@ class Serial(IOBase):
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
 
-    await loop.run_in_executor(self._executor, self._ser.write, data)
+    await loop.run_in_executor(self._executor, self._use, lambda ser: ser.write(data))
 
     logger.log(LOG_LEVEL_IO, "[%s] write %s", self._port, data)
     capturer.record(
@@ -301,7 +392,7 @@ class Serial(IOBase):
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
 
-    data = await loop.run_in_executor(self._executor, self._ser.read, num_bytes)
+    data = await loop.run_in_executor(self._executor, self._use, lambda ser: ser.read(num_bytes))
 
     if len(data) != 0:
       logger.log(LOG_LEVEL_IO, "[%s] read %s", self._port, data)
@@ -325,7 +416,7 @@ class Serial(IOBase):
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
 
-    data = await loop.run_in_executor(self._executor, self._ser.readline)
+    data = await loop.run_in_executor(self._executor, self._use, lambda ser: ser.readline())
 
     if len(data) != 0:
       logger.log(LOG_LEVEL_IO, "[%s] readline %s", self._port, data)
@@ -349,12 +440,9 @@ class Serial(IOBase):
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
 
-    def _send_break(ser, duration: float) -> None:
-      """Send a break condition for the specified duration."""
-      assert ser is not None, "forgot to call setup?"
-      ser.send_break(duration=duration)
-
-    await loop.run_in_executor(self._executor, lambda: _send_break(self._ser, duration=duration))
+    await loop.run_in_executor(
+      self._executor, self._use, lambda ser: ser.send_break(duration=duration)
+    )
     logger.log(LOG_LEVEL_IO, "[%s] send_break %s", self._port, duration)
     capturer.record(SerialCommand(device_id=self.port, action="send_break", data=str(duration)))
 
@@ -362,7 +450,7 @@ class Serial(IOBase):
     loop = asyncio.get_running_loop()
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
-    await loop.run_in_executor(self._executor, self._ser.reset_input_buffer)
+    await loop.run_in_executor(self._executor, self._use, lambda ser: ser.reset_input_buffer())
     logger.log(LOG_LEVEL_IO, "[%s] reset_input_buffer", self._port)
     capturer.record(SerialCommand(device_id=self.port, action="reset_input_buffer", data=""))
 
@@ -370,7 +458,7 @@ class Serial(IOBase):
     loop = asyncio.get_running_loop()
     if self._executor is None or self._ser is None:
       raise RuntimeError(f"Call setup() first for device '{self.human_readable_device_name}'.")
-    await loop.run_in_executor(self._executor, self._ser.reset_output_buffer)
+    await loop.run_in_executor(self._executor, self._use, lambda ser: ser.reset_output_buffer())
     logger.log(LOG_LEVEL_IO, "[%s] reset_output_buffer", self._port)
     capturer.record(SerialCommand(device_id=self.port, action="reset_output_buffer", data=""))
 
@@ -388,7 +476,12 @@ class Serial(IOBase):
     assert self._ser is not None and self._port is not None, "forgot to call setup?"
     logger.log(LOG_LEVEL_IO, "[%s] set DTR %s", self._port, value)
     capturer.record(SerialCommand(device_id=self._port, action="set_dtr", data=str(value)))
-    self._ser.dtr = value
+
+    def set_dtr(ser: "serial.Serial") -> None:
+      """Set DTR, which pyserial applies to an open port at once."""
+      ser.dtr = value
+
+    self._use(set_dtr)
 
   @property
   def rts(self) -> bool:
@@ -404,7 +497,12 @@ class Serial(IOBase):
     assert self._ser is not None and self._port is not None, "forgot to call setup?"
     logger.log(LOG_LEVEL_IO, "[%s] set RTS %s", self._port, value)
     capturer.record(SerialCommand(device_id=self._port, action="set_rts", data=str(value)))
-    self._ser.rts = value
+
+    def set_rts(ser: "serial.Serial") -> None:
+      """Set RTS, which pyserial applies to an open port at once."""
+      ser.rts = value
+
+    self._use(set_rts)
 
   def serialize(self):
     return {
