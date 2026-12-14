@@ -5903,6 +5903,7 @@ class Pipettes:
     liquid_heights: Sequence[Optional[float]],
     lld_modes: Sequence[LLDMode],
     searched: Sequence[int],
+    immersion_depths: Optional[Sequence[float]],
   ) -> Tuple[List[float], List[float], List[float], List[float], List[float]]:
     """The liquid_heights per container on the deck, in mm, before any search moves them.
 
@@ -5915,12 +5916,14 @@ class Pipettes:
         bottom.
       lld_modes: per job.
       searched: the jobs whose liquid a search finds.
+      immersion_depths: per job, in mm; None for the default.
 
     Returns:
       The cavity bottoms, the floors sent, the tops, the search starts, and the surfaces.
 
     Raises:
-      ValueError: A height given for a job whose LLD mode finds the surface.
+      ValueError: A height given for a job whose LLD mode finds the surface, or a floor given over
+        an OFF surface.
       RuntimeError: A searched container without height-volume functions.
     """
     n = len(containers)
@@ -5956,6 +5959,17 @@ class Pipettes:
         "the surface itself; give None there"
       )
     surfaces = [round(floors[job] + (liquid_heights[job] or 0.0), 2) for job in range(n)]
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tip there.
+    for job, surface in enumerate(surfaces):
+      if given_floors is None or lld_modes[job] != self.LLDMode.OFF:
+        continue
+      depth = 0.0 if immersion_depths is None else immersion_depths[job]
+      if round(given_floors[job], 2) > max(surface, round(surface - depth, 2)):
+        raise ValueError(
+          f"the minimum height of {given_floors[job]:.2f} mm holds the tip over the surface in "
+          f"{containers[job].name} at {surface:.2f} mm"
+        )
     # What a search finds becomes a volume by the container's own functions: refused here, before
     # anything moves, not at the batch that would need them.
     lacking = [
@@ -7002,7 +7016,8 @@ class Pipettes:
         else 0.0. Capped at the floor, with a warning; ignored under ZTOUCH, with a warning.
       minimum_allowed_z_positions_during: how low each tip bottom may go, in mm on the deck. The
         cavity bottom plus the offset's z when None. Below the cavity bottom is allowed: the tip
-        then presses onto the well's floor and draws with suction, as a harvest wants.
+        then presses onto the well's floor and draws with suction, as a harvest wants. Refused over
+        the surface under OFF, unless a negative immersion depth holds the tip there.
       pre_wetting_volumes: drawn and returned first, in uL. The class's over-aspirate volume, else
         0.0, when None.
       pre_mixes: a `Mix` per container, mixed before the draw, None for no mixing. Its auto
@@ -7201,7 +7216,14 @@ class Pipettes:
       "minimum_allowed_z_positions_during", minimum_allowed_z_positions_during, n
     )
     floors, sent_floors, tops, searches, surfaces = self._get_pipetting_heights(
-      deck, containers, offsets, given_floors, heights, modes, searched
+      deck,
+      containers,
+      offsets,
+      given_floors,
+      heights,
+      modes,
+      searched,
+      per_container_settings["immersion_depths"],
     )
     tracking = does_volume_tracking()
     _, overhangs, batches = await self._prepare_batched(
@@ -7833,7 +7855,8 @@ class Pipettes:
         `default_immersion_depth` when None, under a surface found or an OFF liquid height over 0;
         else 0.0. Capped at the floor, with a warning; ignored under ZTOUCH, with a warning.
       minimum_allowed_z_positions_during: how low each tip bottom may go, in mm on the deck. The
-        cavity bottom plus the offset's z when None.
+        cavity bottom plus the offset's z when None. Refused over the surface under OFF, unless a
+        negative immersion depth holds the tip there.
       transport_air_volumes: air drawn after each dispense, in uL, pushed out ahead of the next.
         The class's, else 0.0, when None.
       cut_off_speeds: the flow each dispense ends at, in uL/s. The class's, else 5.0, when None.
@@ -8055,7 +8078,14 @@ class Pipettes:
       "minimum_allowed_z_positions_during", minimum_allowed_z_positions_during, n
     )
     floors, sent_floors, tops, searches, surfaces = self._get_pipetting_heights(
-      deck, containers, offsets, given_floors, heights, modes, searched
+      deck,
+      containers,
+      offsets,
+      given_floors,
+      heights,
+      modes,
+      searched,
+      per_container_settings["immersion_depths"],
     )
     tracking = does_volume_tracking()
     _, overhangs, batches = await self._prepare_batched(
