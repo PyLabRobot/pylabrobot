@@ -441,6 +441,8 @@ class Pipettes:
   default_immersion_depth: float = 2.0
   # Behind `default_lld_search_speed`, in mm/s.
   _default_lld_search_speed: float = 10.0
+  # Behind `default_approach_speed`, in mm/s.
+  _default_approach_speed: float = 125.0
   # How far above a container's top a liquid search starts, in mm: enough to clear a brim-full
   # well; more above a trough or tube, whose fill can dome.
   search_start_clearance: float = 5.0
@@ -504,6 +506,20 @@ class Pipettes:
     if not low <= speed <= high:
       raise ValueError(f"default_lld_search_speed must be between {low} and {high}, is {speed}")
     self._default_lld_search_speed = speed
+
+  @property
+  def default_approach_speed(self) -> float:
+    """In mm/s: down to the start of the search `lld_mode` runs, where an aspirate or dispense gives
+    no approach speed; the probe methods have their own. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_approach_speed
+
+  @default_approach_speed.setter
+  def default_approach_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_approach_speed must be between {low} and {high}, is {speed}")
+    self._default_approach_speed = speed
 
   # -- addressing ------------------------------------------------------------
 
@@ -6855,7 +6871,7 @@ class Pipettes:
     blow_out: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
     search_speed: Optional[float] = None,
-    approach_speed: float = 125.0,
+    approach_speed: Optional[float] = None,
     blow_out_air_volumes: Optional[Sequence[float]] = None,
     immersion_depths: Optional[Sequence[float]] = None,
     minimum_allowed_z_positions_during: Optional[Sequence[float]] = None,
@@ -6921,6 +6937,7 @@ class Pipettes:
       search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
         mm/s. `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
+        `default_approach_speed` when None.
       blow_out_air_volumes: air drawn before the liquid, in uL. The class's, else 0.0, when None.
         Under an LLD mode drawn beforehand, at most 468.7 uL.
       immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
@@ -6993,6 +7010,8 @@ class Pipettes:
     n = len(containers)
     if search_speed is None:
       search_speed = self.default_lld_search_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     # As legacy travels: at the default height, not Z safety, unless told otherwise.
     default = self.default_minimum_traverse_height
     start = default if minimum_traverse_height_start is None else minimum_traverse_height_start
@@ -7656,7 +7675,7 @@ class Pipettes:
     empty: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
     search_speed: Optional[float] = None,
-    approach_speed: float = 125.0,
+    approach_speed: Optional[float] = None,
     side_touch_off_distance: float = 0.0,
     immersion_depths: Optional[Sequence[float]] = None,
     minimum_allowed_z_positions_during: Optional[Sequence[float]] = None,
@@ -7723,6 +7742,7 @@ class Pipettes:
       search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
         mm/s. `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
+        `default_approach_speed` when None.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm; 0 for none.
       immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
         `default_immersion_depth` where the driver searched, else 0.0, when None.
@@ -7806,6 +7826,8 @@ class Pipettes:
     n = len(containers)
     if search_speed is None:
       search_speed = self.default_lld_search_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     blow_out = per_container("blow_out", blow_out, n)
     blow_out_air_volumes = per_container("blow_out_air_volumes", blow_out_air_volumes, n)
     if blow_out is not None and blow_out_air_volumes is not None:
