@@ -21,6 +21,7 @@ from typing import (
   Iterable,
   List,
   Literal,
+  Mapping,
   Optional,
   Sequence,
   Tuple,
@@ -41,6 +42,7 @@ from pylabrobot.hamilton.liquid_class_resolver import (
 )
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
 from pylabrobot.hamilton.protocol.text.framing import parse_firmware_version_date
+from pylabrobot.hamilton.star.driver.deprecated_ranges import deprecated_range_in_tenths
 from pylabrobot.hamilton.star.driver.errors import (
   HamiltonNoTipError,
   NoTeachInSignalError,
@@ -74,7 +76,6 @@ from pylabrobot.resources.tip_rack import (
   TipRack,
   TipSpot,
   check_tip_racks_available,
-  tip_origin,
 )
 from pylabrobot.resources.volume_tracker import VolumeTracker, does_volume_tracking
 from pylabrobot.resources.well import Well
@@ -212,26 +213,26 @@ class PipettesConfiguration:
   # `Px DC`, the standalone air draw: its volume and its mechanical clearance steps.
   blow_out_air_draw_range_increments: Tuple[int, int] = (0, 9_999)
   mechanical_clearance_steps_range: Tuple[int, int] = (0, 999)
-  # The aspiration and dispense commands' fields: volumes in 0.1 uL, speeds in 0.1 uL/s,
-  # distances in 0.1 mm, times in 0.1 s.
-  pipetting_volume_range_increments: Tuple[int, int] = (0, 12_500)
-  pipetting_speed_range_increments: Tuple[int, int] = (4, 5_000)
-  pipetting_distance_range_increments: Tuple[int, int] = (0, 3_600)
-  swap_speed_range_increments: Tuple[int, int] = (3, 1_600)
-  transport_air_volume_range_increments: Tuple[int, int] = (0, 500)
-  blow_out_air_volume_range_increments: Tuple[int, int] = (0, 9_999)
-  pre_wetting_volume_range_increments: Tuple[int, int] = (0, 999)
-  clot_detection_height_range_increments: Tuple[int, int] = (0, 500)
-  settling_time_range_increments: Tuple[int, int] = (0, 99)
+  # The aspiration and dispense commands' fields.
+  pipetting_volume_range: Tuple[float, float] = (0.0, 1_250.0)
+  pipetting_speed_range: Tuple[float, float] = (0.4, 500.0)
+  pipetting_distance_range: Tuple[float, float] = (0.0, 360.0)
+  swap_speed_range: Tuple[float, float] = (0.3, 160.0)
+  transport_air_volume_range: Tuple[float, float] = (0.0, 50.0)
+  blow_out_air_volume_range: Tuple[float, float] = (0.0, 999.9)
+  pre_wetting_volume_range: Tuple[float, float] = (0.0, 99.9)
+  clot_detection_height_range: Tuple[float, float] = (0.0, 50.0)
+  settling_time_range: Tuple[float, float] = (0.0, 9.9)
   mix_cycles_range: Tuple[int, int] = (0, 99)
-  mix_position_range_increments: Tuple[int, int] = (0, 900)
-  second_section_ratio_range_increments: Tuple[int, int] = (0, 10_000)
+  mix_position_range: Tuple[float, float] = (0.0, 90.0)
+  # The ratio times 1000.
+  second_section_ratio_range: Tuple[float, float] = (0.0, 1_000.0)
   lld_sensitivity_range: Tuple[int, int] = (1, 4)
-  z_touch_off_position_range_increments: Tuple[int, int] = (0, 100)
-  dual_lld_height_difference_range_increments: Tuple[int, int] = (0, 99)
+  z_touch_off_position_range: Tuple[float, float] = (0.0, 10.0)
+  dual_lld_height_difference_range: Tuple[float, float] = (0.0, 9.9)
   limit_curve_index_range: Tuple[int, int] = (0, 999)
-  stop_back_volume_range_increments: Tuple[int, int] = (0, 180)
-  side_touch_off_distance_range_increments: Tuple[int, int] = (0, 45)
+  stop_back_volume_range: Tuple[float, float] = (0.0, 18.0)
+  side_touch_off_distance_range: Tuple[float, float] = (0.0, 4.5)
 
   channel_size_z: float = 140.0
   """How tall to model a channel, in mm. Not read from anywhere: how far a channel extends is not
@@ -346,6 +347,28 @@ class PipettesConfiguration:
     elif len(self.channels) != num_channels:
       raise ValueError(f"configuration has {len(self.channels)} channels, expected {num_channels}")
 
+  # -- deprecated --------------------------------------------------------------------------------
+
+  pipetting_volume_range_increments = deprecated_range_in_tenths("pipetting_volume_range")
+  pipetting_speed_range_increments = deprecated_range_in_tenths("pipetting_speed_range")
+  pipetting_distance_range_increments = deprecated_range_in_tenths("pipetting_distance_range")
+  swap_speed_range_increments = deprecated_range_in_tenths("swap_speed_range")
+  transport_air_volume_range_increments = deprecated_range_in_tenths("transport_air_volume_range")
+  blow_out_air_volume_range_increments = deprecated_range_in_tenths("blow_out_air_volume_range")
+  pre_wetting_volume_range_increments = deprecated_range_in_tenths("pre_wetting_volume_range")
+  clot_detection_height_range_increments = deprecated_range_in_tenths("clot_detection_height_range")
+  settling_time_range_increments = deprecated_range_in_tenths("settling_time_range")
+  mix_position_range_increments = deprecated_range_in_tenths("mix_position_range")
+  second_section_ratio_range_increments = deprecated_range_in_tenths("second_section_ratio_range")
+  z_touch_off_position_range_increments = deprecated_range_in_tenths("z_touch_off_position_range")
+  dual_lld_height_difference_range_increments = deprecated_range_in_tenths(
+    "dual_lld_height_difference_range"
+  )
+  stop_back_volume_range_increments = deprecated_range_in_tenths("stop_back_volume_range")
+  side_touch_off_distance_range_increments = deprecated_range_in_tenths(
+    "side_touch_off_distance_range"
+  )
+
 
 @dataclass(frozen=True)
 class TADMCurve:
@@ -413,9 +436,15 @@ class Pipettes:
   default_minimum_traverse_height: float = 245.0
   # Containers within this X distance are probed in one batch, in mm.
   default_x_grouping_tolerance: float = 0.1
-  # Immersion below the surface the driver's own search found, in mm, unless the call gives one;
-  # no lower than the floor sent. OFF and ZTOUCH find no surface and take 0.0 unless given.
+  # Immersion below a surface, found or an OFF liquid height over 0, in mm, unless the call gives
+  # one; no lower than the floor sent. 0.0 without a surface, and under ZTOUCH.
   default_immersion_depth: float = 2.0
+  # Behind `default_swap_speed`, in mm/s.
+  _default_swap_speed: float = 4.0
+  # Behind `default_lld_search_speed`, in mm/s.
+  _default_lld_search_speed: float = 10.0
+  # Behind `default_approach_speed`, in mm/s.
+  _default_approach_speed: float = 125.0
   # How far above a container's top a liquid search starts, in mm: enough to clear a brim-full
   # well; more above a trough or tube, whose fill can dome.
   search_start_clearance: float = 5.0
@@ -461,7 +490,51 @@ class Pipettes:
     # The transport air each channel's tip holds, in uL, by channel: an aspirate adds its own, and
     # the next dispense pushes it all out ahead of the liquid, then draws its own.
     self._held_transport_air: Dict[int, float] = {}
+    # The tip each channel last picked up, and the spot it came from, by channel: `return_tips`
+    # puts a tip back there, on whichever channel that same tip is now.
+    self._tip_pick_up_spots: Dict[int, Tuple[Tip, TipSpot]] = {}
     self.configuration = configuration or PipettesConfiguration()
+
+  @property
+  def default_lld_search_speed(self) -> float:
+    """In mm/s: of the search `lld_mode` runs, for the liquid or the floor, where an aspirate or
+    dispense gives no search speed; the probe methods have their own. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_lld_search_speed
+
+  @default_lld_search_speed.setter
+  def default_lld_search_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_lld_search_speed must be between {low} and {high}, is {speed}")
+    self._default_lld_search_speed = speed
+
+  @property
+  def default_approach_speed(self) -> float:
+    """In mm/s: down to the start of the search `lld_mode` runs, where an aspirate or dispense gives
+    no approach speed; the probe methods have their own. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_approach_speed
+
+  @default_approach_speed.setter
+  def default_approach_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_approach_speed must be between {low} and {high}, is {speed}")
+    self._default_approach_speed = speed
+
+  @property
+  def default_swap_speed(self) -> float:
+    """In mm/s: into and out of the liquid where neither the call nor a liquid class gives a swap
+    speed. Checked against `configuration.swap_speed_range` when assigned."""
+    return self._default_swap_speed
+
+  @default_swap_speed.setter
+  def default_swap_speed(self, speed: float) -> None:
+    low, high = self.configuration.swap_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_swap_speed must be between {low} and {high}, is {speed}")
+    self._default_swap_speed = speed
 
   # -- addressing ------------------------------------------------------------
 
@@ -4719,14 +4792,26 @@ class Pipettes:
           [hamilton_tips[index] for index in indices], minimum_traverse_height_start
         ),
       )
-      await self._pick_up_tips_in_one_move(
-        locations,
-        {channel: hamilton_tips[index] for channel, index in zip(in_batch, indices)},
-        begin_tip_pick_up_process=begin_tip_pick_up_process,
-        end_tip_pick_up_process=end_tip_pick_up_process,
-        minimum_traverse_height_start=minimum_traverse_height_start,
-        pickup_method=pickup_method,
-      )
+      batch_tips = {channel: hamilton_tips[index] for channel, index in zip(in_batch, indices)}
+      try:
+        await self._pick_up_tips_in_one_move(
+          locations,
+          batch_tips,
+          begin_tip_pick_up_process=begin_tip_pick_up_process,
+          end_tip_pick_up_process=end_tip_pick_up_process,
+          minimum_traverse_height_start=minimum_traverse_height_start,
+          pickup_method=pickup_method,
+        )
+      finally:
+        # Remembered for each channel that now carries its tip, also after a failure part way.
+        for channel, spot in zip(in_batch, spots):
+          tip = batch_tips[channel]
+          if self.get_mounted_tip(channel) is tip:
+            # One spot per tip: what another channel remembers of this tip is out of date.
+            self._tip_pick_up_spots = {
+              k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not tip
+            }
+            self._tip_pick_up_spots[channel] = (tip, spot)
 
   # -- tip drop --------------------------------------------------
 
@@ -5046,7 +5131,8 @@ class Pipettes:
   async def return_tips(self, use_channels: Optional[List[int]] = None, **kwargs) -> None:
     """Put each channel's tip back in the tip spot it was picked up from, as legacy does.
 
-    The spot is found from the tip itself: a spot names the tips it makes after itself.
+    The spot is the one the channel picked the tip up from, wherever the tip was first
+    made.
 
     Args:
       use_channels: which channels. Of these, only those carrying a tip return one. Every channel,
@@ -5054,7 +5140,8 @@ class Pipettes:
       kwargs: passed on to `drop_tips`.
 
     Raises:
-      RuntimeError: If no channel carries a tip, or a tip's spot is not on the deck.
+      RuntimeError: If no channel carries a tip, or a tip was not picked up by these channels
+        from a spot on the deck.
     """
     deck = self._driver.deck
     if deck is None:
@@ -5066,10 +5153,11 @@ class Pipettes:
       tip = self.get_mounted_tip(channel)
       if tip is None:
         continue
-      spot = tip_origin(tip, deck)
-      if spot is None:
+      spot = next((s for picked, s in self._tip_pick_up_spots.values() if picked is tip), None)
+      if spot is None or not spot.is_in_subtree_of(deck):
         raise RuntimeError(
-          f"the spot channel {channel}'s tip {tip.name} came from is not on the deck"
+          f"channel {channel}'s tip {tip.name} was not picked up by these channels from a spot on "
+          "the deck, so where to return it is not known"
         )
       spots.append(spot)
       carrying.append(channel)
@@ -5298,113 +5386,380 @@ class Pipettes:
     resp = await self._driver.send_command(module=self.channel_id(channel), command="RP")
     return int(resp.split("rp")[-1].strip())
 
-  async def auto_adjust_pressure_sensor(self, channel: int) -> None:
-    """Auto-adjust a channel's pressure sensor gain and offset. `Px AC`.
+  async def auto_adjust_pressure_sensors(self, use_channels: List[int]) -> None:
+    """Auto-adjust each channel's pressure sensor gain and offset. `Px AC`.
 
-    The channel must be open to the air, tips off; under pressure the firmware refuses with
-    error 72.
+    The channels must be open to the air, tips off; under pressure the firmware refuses with
+    error 72. Run before TADM: a sensor stuck at its floor gives flat curves.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AC")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AC") for c in use_channels)
+    )
+
+  async def auto_adjust_pressure_sensor(self, channel: int) -> None:
+    """Deprecated, removed in January 2027; use `auto_adjust_pressure_sensors`."""
+    warnings.warn(
+      "`auto_adjust_pressure_sensor` is deprecated and will be removed in January 2027: replace "
+      "`auto_adjust_pressure_sensor(channel)` with "
+      "`auto_adjust_pressure_sensors(use_channels=[channel])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.auto_adjust_pressure_sensors(use_channels=[channel])
 
   # -- total aspiration and dispense monitoring (TADM) ---------------------------------------------
 
   # Index is the `gk` wire value.
   _TADM_STORAGE_LEVELS = ("none", "errors_only", "all")
 
-  async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
-    """Switch a channel between TADM mode and pressure/capacitive LLD mode. `Px AF`.
+  def _check_tadm_storage_level(self, tadm_monitoring: bool, tadm_storage_level: str) -> None:
+    """Refuse an unknown storage level, and any but "none" without TADM monitoring."""
+    if tadm_storage_level not in self._TADM_STORAGE_LEVELS:
+      raise ValueError(f"tadm_storage_level must be one of {self._TADM_STORAGE_LEVELS}")
+    if tadm_storage_level != "none" and not tadm_monitoring:
+      raise ValueError(
+        f"tadm_storage_level={tadm_storage_level!r} stores nothing without TADM monitoring"
+      )
 
-    A curve is recorded only in TADM mode, and the FIFO is readable only while the mode stays on.
+  async def set_tadm_modes(
+    self,
+    use_channels: List[int],
+    enabled: List[bool],
+  ) -> None:
+    """Switch channels between TADM mode and pressure/capacitive LLD mode. `Px AF`.
+
+    Turn on before the tip pick-up: the aspirate's pressure reference is set there. A curve is
+    kept only in TADM mode, and the FIFO is readable only while the mode stays on.
 
     Args:
-      channel: which channel, 0-indexed from the back.
-      enabled: True for TADM mode, False for LLD mode.
+      use_channels: which channels, 0-indexed from the back.
+      enabled: True for TADM mode, False for LLD mode, per channel.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(
-      module=self.channel_id(channel), command="AF", af="1" if enabled else "0"
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    if len(enabled) != len(use_channels):
+      raise ValueError(f"enabled must be one per channel, is {enabled}")
+    await asyncio.gather(
+      *(
+        self._driver.send_command(module=self.channel_id(c), command="AF", af="1" if on else "0")
+        for c, on in zip(use_channels, enabled)
+      )
     )
 
-  async def request_tadm_mode(self, channel: int) -> bool:
-    """Whether a channel is in TADM mode. `Px QF`.
+  async def set_tadm_mode(self, channel: int, enabled: bool = True) -> None:
+    """Deprecated, removed in January 2027; use `set_tadm_modes`."""
+    warnings.warn(
+      "`set_tadm_mode` is deprecated and will be removed in January 2027: replace "
+      "`set_tadm_mode(channel, enabled)` with "
+      "`set_tadm_modes(use_channels=[channel], enabled=[enabled])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.set_tadm_modes(use_channels=[channel], enabled=[enabled])
+
+  async def request_tadm_modes(self, use_channels: List[int]) -> List[bool]:
+    """Whether each channel is in TADM mode. `Px QF`.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
     """
-    self._require_channel(channel)
-    resp = await self._driver.send_command(module=self.channel_id(channel), command="QF")
-    return "qf1" in resp
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    replies = await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="QF") for c in use_channels)
+    )
+    return ["qf1" in reply for reply in replies]
+
+  async def request_tadm_mode(self, channel: int) -> bool:
+    """Deprecated, removed in January 2027; use `request_tadm_modes`."""
+    warnings.warn(
+      "`request_tadm_mode` is deprecated and will be removed in January 2027: replace "
+      "`request_tadm_mode(channel)` with `request_tadm_modes(use_channels=[channel])[0]`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return (await self.request_tadm_modes(use_channels=[channel]))[0]
+
+  async def clear_tadm_fifos(self, use_channels: List[int]) -> None:
+    """Empty each channel's TADM curve FIFO. `Px AN`.
+
+    The FIFO gives its oldest curve first: clear it before the first stroke.
+
+    Args:
+      use_channels: which channels, 0-indexed from the back.
+    """
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AN") for c in use_channels)
+    )
 
   async def clear_tadm_fifo(self, channel: int) -> None:
-    """Empty a channel's TADM curve FIFO. `Px AN`.
+    """Deprecated, removed in January 2027; use `clear_tadm_fifos`."""
+    warnings.warn(
+      "`clear_tadm_fifo` is deprecated and will be removed in January 2027: replace "
+      "`clear_tadm_fifo(channel)` with `clear_tadm_fifos(use_channels=[channel])`.",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    await self.clear_tadm_fifos(use_channels=[channel])
+
+  async def reset_tadm_limit_curves(
+    self,
+    use_channels: Union[List[int], int, None] = None,
+    channel: Optional[int] = None,
+  ) -> None:
+    """Erase each channel's limit-curve bank and load the default curve at index 0. `Px AQ`.
+
+    TADM monitoring fails with an invalid-index error until the default is loaded.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      channel: deprecated, removed in January 2027; use `use_channels`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AN")
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    if isinstance(use_channels, int) or channel is not None:
+      one = use_channels if isinstance(use_channels, int) else cast(int, channel)
+      warnings.warn(
+        "`reset_tadm_limit_curves` with one channel is deprecated and will be removed in January "
+        f"2027: replace `reset_tadm_limit_curves({one})` with "
+        f"`reset_tadm_limit_curves(use_channels=[{one}])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [one]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="AQ") for c in use_channels)
+    )
 
-  async def reset_tadm_limit_curves(self, channel: int) -> None:
-    """Erase a channel's limit-curve bank and load the default curve at index 0. `Px AQ`.
+  async def set_tadm_limit_curves(
+    self,
+    use_channels: List[int],
+    name: str,
+    sample_indices: List[int],
+    lower_pressures: List[float],
+    upper_pressures: List[float],
+  ) -> List[int]:
+    """Write a named limit curve into each channel's bank. `Px AG`, `Px AR`, `Px QQ`.
 
-    Enforcing a limit curve fails with an invalid-index error until the default is loaded.
+    With `tadm_monitoring`, a pressure outside the band aborts the aspirate or dispense: error 82
+    below it, 83 above it. `reset_tadm_limit_curves` erases the bank.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
+      name: the curve's name in the bank: up to 36 capital letters and digits, padded with "0"
+        to 36, so "AB" and "AB00" are the same name. Writing a name already stored is untested.
+      sample_indices: the curve sample of each band point, 0 to 4999, rising; 1 to 2999 points.
+      lower_pressures: the band's lower edge at each point, in Pa, -9999 to 9999. Rounded to
+        whole Pa.
+      upper_pressures: the band's upper edge at each point, in Pa, not below the lower. Rounded
+        to whole Pa.
+
+    Returns:
+      Each channel's index of the curve, for `limit_curve_indices`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="AQ")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    if re.fullmatch(r"[A-Z0-9]{1,36}", name) is None:
+      raise ValueError(f"name must be 1 to 36 capital letters and digits, is {name!r}")
+    n = len(sample_indices)
+    if not 1 <= n <= 2999 or len(lower_pressures) != n or len(upper_pressures) != n:
+      raise ValueError("sample_indices and both pressure lists must be equally long, 1 to 2999")
+    if any(not 0 <= i <= 4999 for i in sample_indices) or any(
+      a >= b for a, b in zip(sample_indices, sample_indices[1:])
+    ):
+      raise ValueError(f"sample_indices must rise within [0, 4999], is {sample_indices}")
+    lower = [round(p) for p in lower_pressures]
+    upper = [round(p) for p in upper_pressures]
+    if any(not -9999 <= p <= 9999 for p in lower + upper):
+      raise ValueError("pressures must be within [-9999, 9999] Pa")
+    if any(low > high for low, high in zip(lower, upper)):
+      raise ValueError("each lower pressure must not be above its upper pressure")
+    curve_name = name.ljust(36, "0")
+    pairs_per_write = 18  # `gr` holds at most 250 characters
+
+    async def write(channel: int) -> int:
+      module = self.channel_id(channel)
+      await self._driver.send_command(
+        module=module, command="AG", gd=curve_name, gb=f"{n:04}", gc=f"{n:04}"
+      )
+      for edge, pressures in (("0", lower), ("1", upper)):
+        for start in range(0, n, pairs_per_write):
+          gr = " ".join(
+            f"{sample_indices[j]:04} {pressures[j]:+05}"
+            for j in range(start, min(start + pairs_per_write, n))
+          )
+          await self._driver.send_command(
+            module=module, command="AR", gd=curve_name, ga=edge, ll=f"{start:04}", gr=gr
+          )
+      resp = await self._driver.send_command(module=module, command="QQ", gd=curve_name)
+      return int(resp.split("qq")[-1].split()[2])
+
+    return list(await asyncio.gather(*(write(c) for c in use_channels)))
 
   async def start_tadm_monitoring(
     self,
-    channel: int,
+    use_channels: Union[List[int], int, None] = None,
     *,
-    enforce_limit_curve_control: bool = True,
-    storage_level: Literal["none", "errors_only", "all"] = "all",
-    limit_curve_index: int = 0,
+    tadm_monitoring: bool = True,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "all",
+    limit_curve_indices: Optional[List[int]] = None,
+    measurement_ids: Optional[List[str]] = None,
+    channel: Optional[int] = None,
+    enforce_limit_curve_control: Optional[bool] = None,
+    storage_level: Optional[Literal["none", "errors_only", "all"]] = None,
+    limit_curve_index: Optional[int] = None,
     measurement_id: Optional[str] = None,
   ) -> None:
-    """Record every aspirate and dispense on a channel until `stop_tadm_monitoring`. `Px BG`.
+    """Monitor every aspirate and dispense on each channel until `stop_tadm_monitoring`. `Px BG`.
 
-    Needs TADM mode on and a limit curve loaded. With enforcement off, nothing is recorded.
+    Needs TADM mode on and a limit curve loaded.
 
     Args:
-      channel: which channel, 0-indexed from the back.
-      enforce_limit_curve_control: abort the plunger when pressure leaves the limit curve (`gj`).
-      storage_level: which curves the FIFO keeps (`gk`).
-      limit_curve_index: the limit curve enforced against, 0 to 999 (`gi`).
-      measurement_id: 4-character label stamped on each curve (`nr`). Omitted when None.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the FIFO keeps (`gk`).
+      limit_curve_indices: the limit curve each channel is checked against, 0 to 999 (`gi`). 0,
+        the default curve, never trips. 0 when None.
+      measurement_ids: a 4-character label stamped on each channel's curves (`nr`). Omitted when
+        None.
+      channel: deprecated, removed in January 2027; use `use_channels`.
+      enforce_limit_curve_control: deprecated, removed in January 2027; use `tadm_monitoring`.
+      storage_level: deprecated, removed in January 2027; use `tadm_storage_level`.
+      limit_curve_index: deprecated, removed in January 2027; use `limit_curve_indices`.
+      measurement_id: deprecated, removed in January 2027; use `measurement_ids`.
     """
-    self._require_channel(channel)
-    if storage_level not in self._TADM_STORAGE_LEVELS:
-      raise ValueError(f"storage_level must be one of {self._TADM_STORAGE_LEVELS}")
-    if not 0 <= limit_curve_index <= 999:
-      raise ValueError(f"limit_curve_index must be in [0, 999], is {limit_curve_index}")
-    if measurement_id is not None and len(measurement_id) != 4:
-      raise ValueError(f"measurement_id must be 4 characters, is {measurement_id!r}")
-    if storage_level == "errors_only" and not enforce_limit_curve_control:
-      raise ValueError('storage_level="errors_only" keeps nothing without enforcement')
-    fields: Dict[str, Any] = {
-      "gi": f"{limit_curve_index:03}",
-      "gj": "1" if enforce_limit_curve_control else "0",
-      "gk": str(self._TADM_STORAGE_LEVELS.index(storage_level)),
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    old = {
+      "channel": channel if channel is not None else use_channels,
+      "enforce_limit_curve_control": enforce_limit_curve_control,
+      "storage_level": storage_level,
+      "limit_curve_index": limit_curve_index,
+      "measurement_id": measurement_id,
     }
-    if measurement_id is not None:
-      fields["nr"] = measurement_id
-    await self._driver.send_command(module=self.channel_id(channel), command="BG", **fields)
+    if isinstance(use_channels, int) or any(
+      v is not None for k, v in old.items() if k != "channel"
+    ):
+      one = cast(int, old["channel"])
+      warnings.warn(
+        "`start_tadm_monitoring(channel, enforce_limit_curve_control=..., storage_level=..., "
+        "limit_curve_index=..., measurement_id=...)` is deprecated and will be removed in January "
+        "2027: replace it with `start_tadm_monitoring(use_channels=[channel], "
+        "tadm_monitoring=..., tadm_storage_level=..., limit_curve_indices=[...], "
+        "measurement_ids=[...])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      if not isinstance(use_channels, list):
+        use_channels = [one]
+      if enforce_limit_curve_control is not None:
+        tadm_monitoring = enforce_limit_curve_control
+      if storage_level is not None:
+        tadm_storage_level = storage_level
+      if limit_curve_index is not None:
+        limit_curve_indices = [limit_curve_index] * len(use_channels)
+      if measurement_id is not None:
+        measurement_ids = [measurement_id] * len(use_channels)
+    elif channel is not None:
+      warnings.warn(
+        "`start_tadm_monitoring(channel=...)` is deprecated and will be removed in January 2027: "
+        "replace `channel=c` with `use_channels=[c]`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [channel]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
+    indices = limit_curve_indices if limit_curve_indices is not None else [0] * len(use_channels)
+    if len(indices) != len(use_channels):
+      raise ValueError(f"limit_curve_indices must be one per channel, is {indices}")
+    if any(not 0 <= i <= 999 for i in indices):
+      raise ValueError(f"limit_curve_indices must be in [0, 999], is {indices}")
+    if measurement_ids is not None and (
+      len(measurement_ids) != len(use_channels) or any(len(m) != 4 for m in measurement_ids)
+    ):
+      raise ValueError(
+        f"measurement_ids must be 4 characters, one per channel, is {measurement_ids}"
+      )
 
-  async def stop_tadm_monitoring(self, channel: int) -> None:
-    """End the monitoring `start_tadm_monitoring` began. `Px BH`.
+    async def start(k: int, c: int) -> None:
+      fields: Dict[str, Any] = {
+        "gi": f"{indices[k]:03}",
+        "gj": "1" if tadm_monitoring else "0",
+        "gk": str(self._TADM_STORAGE_LEVELS.index(tadm_storage_level)),
+      }
+      if measurement_ids is not None:
+        fields["nr"] = measurement_ids[k]
+      await self._driver.send_command(module=self.channel_id(c), command="BG", **fields)
+
+    await asyncio.gather(*(start(k, c) for k, c in enumerate(use_channels)))
+
+  async def stop_tadm_monitoring(
+    self,
+    use_channels: Union[List[int], int, None] = None,
+    channel: Optional[int] = None,
+  ) -> None:
+    """End the monitoring `start_tadm_monitoring` began on each channel. `Px BH`.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back. A single int is deprecated, removed
+        in January 2027.
+      channel: deprecated, removed in January 2027; use `use_channels`.
     """
-    self._require_channel(channel)
-    await self._driver.send_command(module=self.channel_id(channel), command="BH")
+    if isinstance(use_channels, list) and channel is not None:
+      raise ValueError("give use_channels or the deprecated channel, not both")
+    if isinstance(use_channels, int) or channel is not None:
+      one = use_channels if isinstance(use_channels, int) else cast(int, channel)
+      warnings.warn(
+        "`stop_tadm_monitoring` with one channel is deprecated and will be removed in January "
+        f"2027: replace `stop_tadm_monitoring({one})` with "
+        f"`stop_tadm_monitoring(use_channels=[{one}])`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      use_channels = [one]
+    if not use_channels:
+      raise ValueError("use_channels must name at least one channel")
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
+    await asyncio.gather(
+      *(self._driver.send_command(module=self.channel_id(c), command="BH") for c in use_channels)
+    )
 
   async def _advance_tadm_fifo(self, channel: int) -> bool:
     """Move the FIFO pointer to the next stored curve; whether there is one. `Px QM`."""
@@ -5432,32 +5787,51 @@ class Pipettes:
     )
     return [int(value) for value in resp.split("qn")[-1].split()]
 
-  async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
-    """Read the next recorded curve from a channel's TADM FIFO.
+  async def read_tadm_curves(
+    self, use_channels: List[int], points_per_read: int = 50
+  ) -> List[Optional[TADMCurve]]:
+    """Read the next recorded curve from each channel's TADM FIFO.
 
     Args:
-      channel: which channel, 0-indexed from the back.
+      use_channels: which channels, 0-indexed from the back.
       points_per_read: pressures per `QN` request, 1 to 50.
 
     Returns:
-      The curve, or None when the FIFO is empty.
+      Each channel's curve, or None where its FIFO is empty.
     """
-    self._require_channel(channel)
+    if len(set(use_channels)) != len(use_channels):
+      raise ValueError(f"use_channels must not repeat a channel, is {use_channels}")
+    for c in use_channels:
+      self._require_channel(c)
     if not 1 <= points_per_read <= 50:
       raise ValueError(f"points_per_read must be in [1, 50], is {points_per_read}")
-    if not await self._advance_tadm_fifo(channel):
-      return None
-    n_points, operation, had_error, measurement_id = await self._request_tadm_curve_parameters(
-      channel
+
+    async def read(channel: int) -> Optional[TADMCurve]:
+      if not await self._advance_tadm_fifo(channel):
+        return None
+      n_points, operation, had_error, measurement_id = await self._request_tadm_curve_parameters(
+        channel
+      )
+      pressures: List[int] = []
+      while len(pressures) < n_points:
+        count = min(points_per_read, n_points - len(pressures))
+        values = await self._request_tadm_curve_data(channel, len(pressures), count)
+        if not values:  # an empty reply would otherwise loop forever
+          break
+        pressures.extend(values)
+      return TADMCurve(measurement_id, operation, had_error, pressures)
+
+    return list(await asyncio.gather(*(read(c) for c in use_channels)))
+
+  async def read_tadm_curve(self, channel: int, points_per_read: int = 50) -> Optional[TADMCurve]:
+    """Deprecated, removed in January 2027; use `read_tadm_curves`."""
+    warnings.warn(
+      "`read_tadm_curve` is deprecated and will be removed in January 2027: replace "
+      "`read_tadm_curve(channel)` with `read_tadm_curves(use_channels=[channel])[0]`.",
+      DeprecationWarning,
+      stacklevel=2,
     )
-    pressures: List[int] = []
-    while len(pressures) < n_points:
-      count = min(points_per_read, n_points - len(pressures))
-      values = await self._request_tadm_curve_data(channel, len(pressures), count)
-      if not values:  # an empty reply would otherwise loop forever
-        break
-      pressures.extend(values)
-    return TADMCurve(measurement_id, operation, had_error, pressures)
+    return (await self.read_tadm_curves(use_channels=[channel], points_per_read=points_per_read))[0]
 
   # ----------------------------------------
   # Liquid handling
@@ -5525,6 +5899,7 @@ class Pipettes:
     liquid_heights: Sequence[Optional[float]],
     lld_modes: Sequence[LLDMode],
     searched: Sequence[int],
+    immersion_depths: Optional[Sequence[float]],
   ) -> Tuple[List[float], List[float], List[float], List[float], List[float]]:
     """The liquid_heights per container on the deck, in mm, before any search moves them.
 
@@ -5537,12 +5912,14 @@ class Pipettes:
         bottom.
       lld_modes: per job.
       searched: the jobs whose liquid a search finds.
+      immersion_depths: per job, in mm; None for the default.
 
     Returns:
       The cavity bottoms, the floors sent, the tops, the search starts, and the surfaces.
 
     Raises:
-      ValueError: A height given for a job whose LLD mode finds the surface.
+      ValueError: A height given for a job whose LLD mode finds the surface, or a floor given over
+        an OFF surface.
       RuntimeError: A searched container without height-volume functions.
     """
     n = len(containers)
@@ -5552,8 +5929,9 @@ class Pipettes:
       for c, z in zip(containers, dz)
     ]
     # The floor sent is the caller's when given; the heights are still measured from the cavity
-    # bottom, since the liquid stands on that.
-    sent_floors = list(given_floors) if given_floors is not None else list(floors)
+    # bottom, since the liquid stands on that. Rounded as the surfaces are, so a start at the floor
+    # is never sent under it.
+    sent_floors = [round(floor, 2) for floor in (floors if given_floors is None else given_floors)]
     tops = [c.get_location_wrt(deck, "c", "c", "t").z + z for c, z in zip(containers, dz)]
     searches = [
       round(
@@ -5578,6 +5956,17 @@ class Pipettes:
         "the surface itself; give None there"
       )
     surfaces = [round(floors[job] + (liquid_heights[job] or 0.0), 2) for job in range(n)]
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tip there.
+    for job, surface in enumerate(surfaces):
+      if given_floors is None or lld_modes[job] != self.LLDMode.OFF:
+        continue
+      depth = 0.0 if immersion_depths is None else immersion_depths[job]
+      if sent_floors[job] > max(surface, round(surface - depth, 2)):
+        raise ValueError(
+          f"the minimum height of {sent_floors[job]:.2f} mm holds the tip over the surface in "
+          f"{containers[job].name} at {surface:.2f} mm"
+        )
     # What a search finds becomes a volume by the container's own functions: refused here, before
     # anything moves, not at the batch that would need them.
     lacking = [
@@ -5595,41 +5984,74 @@ class Pipettes:
 
   def _get_immersed_starts(
     self,
+    containers: Sequence[Container],
     jobs: Sequence[int],
-    searched: Sequence[int],
+    surfaced: Sequence[int],
+    touched: Sequence[int],
     surfaces: Sequence[float],
     sent_floors: Sequence[float],
     immersion_depths: Optional[Sequence[float]],
-  ) -> Tuple[List[float], List[float]]:
-    """Where each tip of a batch starts its stroke, and the immersion depth sent for it.
+    followings: Sequence[float],
+  ) -> Tuple[List[float], List[float], List[float]]:
+    """Where each tip of a batch starts its stroke, the immersion depth sent for it, and how far it
+    follows the surface down: an immersion takes neither under the floor sent, with a warning.
 
     The firmware immerses only after a search of its own, and the driver sends its commands with
-    the firmware's LLD off: a searched tip starts its immersion depth under the surface instead,
-    no lower than the floor sent, and is sent 0.
+    the firmware's LLD off: a tip starts its immersion depth under its surface instead, and is
+    sent 0. ZTOUCH starts on the floor it found: a depth given is ignored, with a warning.
 
     Args:
+      containers: per job.
       jobs: the batch's jobs.
-      searched: the jobs whose liquid the driver found.
+      surfaced: the jobs with liquid under the surface: found, or an OFF liquid height over 0.
+      touched: the jobs whose floor ZTOUCH found.
       surfaces: per job, in mm on the deck.
       sent_floors: per job, the floor sent, in mm on the deck.
-      immersion_depths: per job, in mm; None for `default_immersion_depth` where searched,
+      immersion_depths: per job, in mm; None for `default_immersion_depth` where surfaced,
         else 0.0.
+      followings: per job of the batch, how far the tip is to follow the surface down, in mm.
 
     Returns:
-      Per job of the batch, the start height in mm on the deck and the immersion depth sent.
+      Per job of the batch, the start height in mm on the deck, the immersion depth sent, and the
+      following in mm.
     """
     starts: List[float] = []
-    sent: List[float] = []
-    for job in jobs:
+    capped: List[float] = []
+    for job, asked in zip(jobs, followings):
       given = None if immersion_depths is None else immersion_depths[job]
-      if job in searched:
-        depth = self.default_immersion_depth if given is None else given
-        starts.append(max(round(surfaces[job] - depth, 2), sent_floors[job]))
-        sent.append(0.0)
+      if job in touched:
+        if given is not None:
+          logger.warning(
+            "ZTOUCH and an immersion depth cannot be executed together: the immersion depth of "
+            "%.2f mm in %s is ignored",
+            given,
+            containers[job].name,
+          )
+        depth = 0.0
+      elif given is None:
+        depth = self.default_immersion_depth if job in surfaced else 0.0
       else:
-        starts.append(surfaces[job])
-        sent.append(0.0 if given is None else given)
-    return starts, sent
+        depth = given
+      surface, floor = surfaces[job], sent_floors[job]
+      wanted = round(surface - depth, 2)
+      start = max(wanted, floor) if job in surfaced or depth else wanted
+      following = asked
+      if depth:
+        following = max(min(asked, int((start - floor) * 10 + 1e-9) / 10), 0.0)
+      if start > wanted or following < asked - 1e-9:
+        logger.warning(
+          "the tip in %s is capped at %.2f mm: immersion depth %.2f -> %.2f mm, surface "
+          "following %.1f -> %.1f mm",
+          containers[job].name,
+          floor,
+          depth,
+          surface - start,
+          asked,
+          following,
+        )
+      starts.append(start)
+      capped.append(following)
+    return starts, [0.0] * len(starts), capped
 
   async def _move_searched_tips_to_starts(
     self,
@@ -5639,9 +6061,10 @@ class Pipettes:
     surfaces: Sequence[float],
     starts: Sequence[float],
     overhangs: Dict[int, float],
-    speed: float,
+    speeds: Sequence[float],
   ) -> None:
-    """Take each searched tip from the surface it found to where its stroke starts (`Px ZA`).
+    """Take each searched tip from the surface it found to where its stroke starts (`Px ZA`),
+    together, at the slowest of their speeds.
 
     Args:
       channels: the batch's channels, in the order of `jobs`.
@@ -5650,8 +6073,10 @@ class Pipettes:
       surfaces: per job, in mm on the deck.
       starts: per job of the batch, the tip bottom's start in mm on the deck.
       overhangs: each channel's tip overhang in mm, keyed by channel.
-      speed: in mm/s.
+      speeds: per job of the batch, in mm/s.
     """
+    moving = [i for i, job in enumerate(jobs) if job in searched and starts[i] != surfaces[job]]
+    speed = min((speeds[i] for i in moving), default=0.0)
     zs = {
       channel: round(start + overhangs[channel], 2)
       for channel, job, start in zip(channels, jobs, starts)
@@ -5925,6 +6350,83 @@ class Pipettes:
 
   # -- aspirating ---------------------------------------------------------------------------------
 
+  def _check_pipetting_settings(
+    self,
+    channels: Sequence[int],
+    settings: Mapping[str, Optional[Sequence[Any]]],
+    mixes: Sequence[Optional[Mix]],
+  ) -> None:
+    """Raise unless the firmware takes every setting of an aspirate or dispense.
+
+    Args:
+      channels: the channel of each entry.
+      settings: one value per entry, by name. None is the command's own default.
+      mixes: one per entry, None without a mix.
+
+    Raises:
+      ValueError: Settings out of range, all of them named.
+    """
+    c = self.configuration
+    z_range = (round(c.z_range[0], 1), round(c.z_range[1], 1))
+    volume, speed = c.pipetting_volume_range, c.pipetting_speed_range
+    distance = c.pipetting_distance_range
+    sensitivity, above_floor = c.lld_sensitivity_range, c.z_touch_off_position_range
+    ranges: Dict[str, Tuple[float, float]] = {
+      "locations' z": z_range,
+      "minimum_allowed_z_position_during": z_range,
+      "lld_search_heights": z_range,
+      "piston_volumes": volume,
+      "flow_rates": speed,
+      "cut_off_speeds": speed,
+      "stop_back_volumes": c.stop_back_volume_range,
+      "transport_air_volumes": c.transport_air_volume_range,
+      "blow_out_air_volumes": c.blow_out_air_volume_range,
+      "pre_wetting_volumes": c.pre_wetting_volume_range,
+      "clot_detection_heights": c.clot_detection_height_range,
+      "side_touch_off_distance": c.side_touch_off_distance_range,
+      "swap_speeds": c.swap_speed_range,
+      "settling_times": c.settling_time_range,
+      "mix_volumes": volume,
+      "mix_cycles": c.mix_cycles_range,
+      "mix_speeds": speed,
+      "mix_surface_following_distances": distance,
+      "mix_positions_from_liquid_surface": c.mix_position_range,
+      "immersion_depths": (-distance[1], distance[1]),
+      "surface_following_distances": distance,
+      "pull_out_distances_transport_air": distance,
+      "second_section_heights": distance,
+      "second_section_ratios": c.second_section_ratio_range,
+      "clld_sensitivities": sensitivity,
+      "plld_sensitivities": sensitivity,
+      "aspirate_positions_above_z_touch_off": above_floor,
+      "dispense_positions_above_z_touch_off": above_floor,
+      "detection_height_differences_for_dual_lld": c.dual_lld_height_difference_range,
+      "limit_curve_indices": c.limit_curve_index_range,
+    }
+    given = [
+      (channel, name, value)
+      for name, values in settings.items()
+      for channel, value in zip(channels, values or [])
+    ]
+    for channel, mix in zip(channels, mixes):
+      if mix is not None:
+        given += [
+          (channel, "mix_volumes", mix.volume),
+          (channel, "mix_cycles", mix.repetitions),
+          (channel, "mix_speeds", mix.flow_rate),
+          (channel, "mix_surface_following_distances", mix.surface_following_distance),
+        ]
+    errors: List[str] = []
+    for channel, name, value in given:
+      if value is None:
+        continue
+      low, high = ranges[name]
+      # The firmware takes one decimal.
+      if not low <= round(value * 10) / 10 <= high:
+        errors.append(f"channel {channel}: {name} must be between {low} and {high}, is {value}")
+    if errors:
+      raise ValueError("Invalid pipetting settings:\n" + "\n".join(errors))
+
   async def _unchecked_fw_aspirate(
     self,
     tip_pattern: List[bool],
@@ -6053,14 +6555,15 @@ class Pipettes:
     pull_out_distances_transport_air: Optional[List[float]] = None,
     transport_air_volumes: Optional[List[float]] = None,
     limit_curve_indices: Optional[List[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
     """Aspirate at each place given, the channels together, in one `C0 AS`.
 
     Positions and heights on the deck in mm, volumes in uL, speeds in mm/s or uL/s, times in s.
     Arguments in the order the aspiration runs. No model update: `aspirate` does that. Fields
-    legacy never varied (aspiration type, TADM, recording, second-section search) go as it sent
-    them.
+    legacy never varied (aspiration type, second-section search) go as it sent them.
 
     Args:
       use_channels: which channels, 0-indexed from the back, ascending. Every list below is one
@@ -6089,11 +6592,14 @@ class Pipettes:
         `minimum_allowed_z_position_during`, for the surface following. 3.2 when None.
       second_section_ratios: that section's bottom to top ratio, in tenths. 618.0 when None.
       settling_times: wait in the liquid. 0.0 when None.
-      swap_speeds: speed of leaving the liquid. 100.0 when None.
+      swap_speeds: speed of leaving the liquid. `default_swap_speed` when None.
       clot_detection_heights: how far a clot may hold the tip back. 0.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       transport_air_volumes: air drawn after the liquid. 0.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
+      limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
 
@@ -6102,6 +6608,9 @@ class Pipettes:
         unreachable position, or a tip filled past its capacity.
       RuntimeError: A channel used carries no tip.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     n = len(use_channels)
 
     def per_channel(name: str, given: Optional[Sequence[Any]], default: Any) -> List[Any]:
@@ -6109,7 +6618,7 @@ class Pipettes:
         return [default] * n
       if len(given) != n:
         raise ValueError(f"{name} must have one entry per channel, {n}, has {len(given)}")
-      return list(given)
+      return [default if value is None else value for value in given]
 
     def tenths(value: float) -> int:
       return round(value * 10)
@@ -6142,7 +6651,7 @@ class Pipettes:
     clot = per_channel("clot_detection_heights", clot_detection_heights, 0.0)
     immersion = per_channel("immersion_depths", immersion_depths, 0.0)
     following = per_channel("surface_following_distances", surface_following_distances, 0.0)
-    swap = per_channel("swap_speeds", swap_speeds, 100.0)
+    swap = per_channel("swap_speeds", swap_speeds, self.default_swap_speed)
     settling = per_channel("settling_times", settling_times, 0.0)
     clld = per_channel("clld_sensitivities", clld_sensitivities, 1)
     plld = per_channel("plld_sensitivities", plld_sensitivities, 1)
@@ -6196,115 +6705,38 @@ class Pipettes:
       self._check_reachable("z", round(end + overhang, 2))
     traverse_start, traverse_end = tenths(start), tenths(end)
 
-    c = self.configuration
     # A master command takes heights in tenths of a millimetre, not the Z drive's own increments.
-    z_range = (tenths(c.z_range[0]), tenths(c.z_range[1]))
     surfaces = [tenths(location.z) for location in places]
     floors = [tenths(z) for z in floor]
     searches = [tenths(z) for z in search]
-    fields: List[Tuple[str, List[int], Tuple[int, int]]] = [
-      ("locations' z, in 0.1 mm,", surfaces, z_range),
-      ("minimum_allowed_z_position_during, in 0.1 mm,", floors, z_range),
-      ("lld_search_heights, in 0.1 mm,", searches, z_range),
-      (
-        "piston_volumes, in 0.1 uL,",
-        [tenths(v) for v in volume],
-        c.pipetting_volume_range_increments,
-      ),
-      ("flow_rates, in 0.1 uL/s,", [tenths(v) for v in flow], c.pipetting_speed_range_increments),
-      (
-        "transport_air_volumes, in 0.1 uL,",
-        [tenths(v) for v in transport],
-        c.transport_air_volume_range_increments,
-      ),
-      (
-        "blow_out_air_volumes, in 0.1 uL,",
-        [tenths(v) for v in blow_out],
-        c.blow_out_air_volume_range_increments,
-      ),
-      (
-        "pre_wetting_volumes, in 0.1 uL,",
-        [tenths(v) for v in pre_wet],
-        c.pre_wetting_volume_range_increments,
-      ),
-      (
-        "clot_detection_heights, in 0.1 mm,",
-        [tenths(v) for v in clot],
-        c.clot_detection_height_range_increments,
-      ),
-      ("swap_speeds, in 0.1 mm/s,", [tenths(v) for v in swap], c.swap_speed_range_increments),
-      (
-        "settling_times, in 0.1 s,",
-        [tenths(v) for v in settling],
-        c.settling_time_range_increments,
-      ),
-      (
-        "mix_volumes, in 0.1 uL,",
-        [tenths(v) for v in mix_volume],
-        c.pipetting_volume_range_increments,
-      ),
-      ("mix_cycles", list(mix_count), c.mix_cycles_range),
-      (
-        "mix_speeds, in 0.1 uL/s,",
-        [tenths(v) for v in mix_speed],
-        c.pipetting_speed_range_increments,
-      ),
-      (
-        "immersion_depths, in 0.1 mm,",
-        [abs(tenths(v)) for v in immersion],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "surface_following_distances, in 0.1 mm,",
-        [tenths(v) for v in following],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "pull_out_distances_transport_air, in 0.1 mm,",
-        [tenths(v) for v in pull_out],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "second_section_heights, in 0.1 mm,",
-        [tenths(v) for v in section_height],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "second_section_ratios, in tenths,",
-        [tenths(v) for v in section_ratio],
-        c.second_section_ratio_range_increments,
-      ),
-      ("clld_sensitivities", list(clld), c.lld_sensitivity_range),
-      ("plld_sensitivities", list(plld), c.lld_sensitivity_range),
-      (
-        "aspirate_positions_above_z_touch_off, in 0.1 mm,",
-        [tenths(v) for v in above_touch_off],
-        c.z_touch_off_position_range_increments,
-      ),
-      (
-        "detection_height_differences_for_dual_lld, in 0.1 mm,",
-        [tenths(v) for v in dual_difference],
-        c.dual_lld_height_difference_range_increments,
-      ),
-      (
-        "mix_positions_from_liquid_surface, in 0.1 mm,",
-        [tenths(v) for v in mix_position],
-        c.mix_position_range_increments,
-      ),
-      (
-        "mix_surface_following_distances, in 0.1 mm,",
-        [tenths(v) for v in mix_following],
-        c.pipetting_distance_range_increments,
-      ),
-      ("limit_curve_indices", list(limit_curve), c.limit_curve_index_range),
-    ]
-    errors: List[str] = []
-    for name, values, (low, high) in fields:
-      for channel, value in zip(use_channels, values):
-        if not low <= value <= high:
-          errors.append(f"channel {channel}: {name} must be between {low} and {high}, is {value}")
-    if errors:
-      raise ValueError("Invalid aspiration parameters:\n" + "\n".join(errors))
+    self._check_pipetting_settings(
+      channels=use_channels,
+      settings={
+        "locations' z": [location.z for location in places],
+        "minimum_allowed_z_position_during": floor,
+        "lld_search_heights": search,
+        "piston_volumes": volume,
+        "flow_rates": flow,
+        "transport_air_volumes": transport,
+        "blow_out_air_volumes": blow_out,
+        "pre_wetting_volumes": pre_wet,
+        "clot_detection_heights": clot,
+        "aspirate_positions_above_z_touch_off": above_touch_off,
+        "detection_height_differences_for_dual_lld": dual_difference,
+        "swap_speeds": swap,
+        "settling_times": settling,
+        "immersion_depths": immersion,
+        "surface_following_distances": following,
+        "pull_out_distances_transport_air": pull_out,
+        "second_section_heights": section_height,
+        "second_section_ratios": section_ratio,
+        "clld_sensitivities": clld,
+        "plld_sensitivities": plld,
+        "mix_positions_from_liquid_surface": mix_position,
+        "limit_curve_indices": limit_curve,
+      },
+      mixes=mixes,
+    )
 
     try:
       await self._unchecked_fw_aspirate(
@@ -6342,8 +6774,8 @@ class Pipettes:
         mix_speed=[tenths(v) for v in mix_speed],
         mix_surface_following_distance=[tenths(v) for v in mix_following],
         limit_curve_index=list(limit_curve),
-        tadm_algorithm=False,
-        recording_mode=0,
+        tadm_algorithm=tadm_monitoring,
+        recording_mode=self._TADM_STORAGE_LEVELS.index(tadm_storage_level),
         use_2nd_section_aspiration=[False] * n,
         retract_height_over_2nd_section_to_empty_tip=[0] * n,
         dispensation_speed_during_emptying_tip=[500] * n,
@@ -6504,8 +6936,8 @@ class Pipettes:
     jet: Optional[Sequence[bool]] = None,
     blow_out: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
-    search_speed: float = 10.0,
-    approach_speed: float = 125.0,
+    search_speed: Optional[float] = None,
+    approach_speed: Optional[float] = None,
     blow_out_air_volumes: Optional[Sequence[float]] = None,
     immersion_depths: Optional[Sequence[float]] = None,
     minimum_allowed_z_positions_during: Optional[Sequence[float]] = None,
@@ -6527,26 +6959,27 @@ class Pipettes:
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
   ) -> None:
     """Draw liquid from each container with a channel's tip.
 
     Batched as `probe_liquid_heights`, one `C0 AS` per batch. Every height in the command is
-    what is given, or 0: OFF draws at `liquid_heights` above the cavity bottom, the cavity
-    bottom when None, with no immersion and no following unless given. The firmware never
-    searches: CAPACITIVE and PRESSURE search first, as `probe_liquid_heights`, from
-    `well_search_start_clearance` above a well's top or `search_start_clearance` above any
-    other's, draw `default_immersion_depth` under the surface found, set the
-    tracker to the measured volume, warning when it is 20 % off, and refuse a container without
-    liquid; their blow-out air is drawn beforehand at the traverse height, by `Px DC`, since the
-    command would draw it with the tip on the liquid; ZTOUCH touches the floor first, as
-    `probe_z_heights_using_ztouch`, draws
-    `ztouch_aspirate_height_above_bottom` above it, and refuses a container whose floor is not
-    met; DUAL is not implemented. A draw past what a container holds goes ahead and takes air,
-    with a warning, an info line under ZTOUCH, where emptying is the point. `volumes` with a
-    liquid class, which corrects the piston volume and fills what is not given, or
-    `piston_volumes` as given. The tracker books what moved per batch, before its command,
-    committed on success; it never places a tip. Keyword arguments in the order the aspiration
-    runs; per-container lists in the containers' order.
+    what is given, or 0: OFF takes `liquid_heights` above the cavity bottom as the surface
+    and draws `default_immersion_depth` under it, at the cavity bottom with no immersion when
+    None, no following unless given. The firmware never searches: CAPACITIVE and PRESSURE search
+    first, as `probe_liquid_heights`, from `well_search_start_clearance` above a well's top or
+    `search_start_clearance` above any other's, draw `default_immersion_depth` under the surface
+    found, set the tracker to the measured volume, warning when it is 20 % off, and refuse a
+    container without liquid; their blow-out air is drawn beforehand at the traverse height, by `Px
+    DC`, since the command would draw it with the tip on the liquid; ZTOUCH touches the floor first,
+    as `probe_z_heights_using_ztouch`, draws `ztouch_aspirate_height_above_bottom` above it, and
+    refuses a container whose floor is not met; DUAL is not implemented. A draw past what a
+    container holds goes ahead and takes air, with a warning, an info line under ZTOUCH, where
+    emptying is the point. `volumes` with a liquid class, which corrects the piston volume and fills
+    what is not given, or `piston_volumes` as given. The tracker books what moved per batch, before
+    its command, committed on success; it never places a tip. Keyword arguments in the order the
+    aspiration runs; per-container lists in the containers' order.
 
     Args:
       containers: any number.
@@ -6555,33 +6988,37 @@ class Pipettes:
       use_channels: which channels, 0-indexed from the back. The first len(containers) when None.
       offsets: offset of each channel in its container, in mm. Planned when None. The z
         shifts the heights.
-      liquid_heights: where each OFF draw goes, above the cavity bottom, in mm. The cavity bottom
-        when None. Refused for a container with an LLD mode, whose search finds the surface.
+      liquid_heights: the surface each OFF draw goes under, above the cavity bottom, in mm. The
+        cavity bottom when None. Refused for a container with an LLD mode, whose search finds the
+        surface.
       lld_mode: how the liquid, or under ZTOUCH the floor, is found, one for all or one per
-        container. OFF goes to the surface as given. DUAL refuses. OFF when None; CAPACITIVE under
-        `auto_surface_following`.
+        container. OFF goes under the liquid height given. DUAL refuses. OFF when None; CAPACITIVE
+        under `auto_surface_following`.
       flow_rates: in uL/s. The class's, else 100.0, when None.
       hamilton_liquid_classes: one per container. Looked up for the channel's tip, water, `jet`
         and `blow_out` when None.
       jet: whether the later dispense is a jet, for the lookup. False when None.
       blow_out: whether the later dispense blows out, for the lookup. False when None.
       piston_volumes: what each piston draws, in uL, as given. One of this and `volumes`.
-      search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
-        mm/s.
+      search_speed: of the driver's own search, liquid or floor, in mm/s.
+        `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
+        `default_approach_speed` when None.
       blow_out_air_volumes: air drawn before the liquid, in uL. The class's, else 0.0, when None.
         Under an LLD mode drawn beforehand, at most 468.7 uL.
-      immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
-        `default_immersion_depth` where the driver searched, else 0.0, when None.
+      immersion_depths: how far under the surface each tip goes, in mm; negative is over it.
+        `default_immersion_depth` when None, under a surface found or an OFF liquid height over 0;
+        else 0.0. Capped at the floor, with a warning; ignored under ZTOUCH, with a warning.
       minimum_allowed_z_positions_during: how low each tip bottom may go, in mm on the deck. The
         cavity bottom plus the offset's z when None. Below the cavity bottom is allowed: the tip
-        then presses onto the well's floor and draws with suction, as a harvest wants.
+        then presses onto the well's floor and draws with suction, as a harvest wants. Refused over
+        the surface under OFF, unless a negative immersion depth holds the tip there.
       pre_wetting_volumes: drawn and returned first, in uL. The class's over-aspirate volume, else
         0.0, when None.
       pre_mixes: a `Mix` per container, mixed before the draw, None for no mixing. Its auto
         surface following needs a surface, as the call's.
-      mix_positions_from_liquid_surface: mixing depth under the surface, in mm, per container. 0.0
-        when None.
+      mix_positions_from_liquid_surface: how far under where each tip starts it mixes, in mm, per
+        container. 0.0 when None.
       surface_following_distances: how far each tip follows the sinking surface, in mm. 0.0 when
         None.
       auto_surface_following: follow by how far each batch's draw lowers the surface found, or the
@@ -6591,13 +7028,15 @@ class Pipettes:
         None.
       second_section_ratios: that section's bottom to top ratio, in tenths. 618.0 when None.
       settling_times: wait in the liquid, in s. The class's, else 0.0, when None.
-      swap_speeds: speed of leaving the liquid, in mm/s. The class's, else 100.0, when None.
+      swap_speeds: into the liquid after a search and out of it, in mm/s. The class's, else
+        `default_swap_speed`, when None.
       clot_detection_heights: how far a clot may hold the tip back, in mm. The class's, else 0.0,
         when None.
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
       transport_air_volumes: air drawn after the liquid, in uL. The class's, else 0.0, when None.
-      limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
+        trips. 0 when None.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -6607,6 +7046,10 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured and
+        checked against `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
 
     Raises:
       ValueError: An argument out of range, lists that do not match, both or neither of `volumes`
@@ -6621,6 +7064,9 @@ class Pipettes:
       NotImplementedError: DUAL.
       TooLittleVolumeError: A tip without room for what it is to draw.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     if resource_offsets is not None:
       warnings.warn(
         "`resource_offsets` is deprecated, use `offsets`.", DeprecationWarning, stacklevel=2
@@ -6631,6 +7077,10 @@ class Pipettes:
     if deck is None:
       raise RuntimeError("containers are placed from the deck; this driver was given none")
     n = len(containers)
+    if search_speed is None:
+      search_speed = self.default_lld_search_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     # As legacy travels: at the default height, not Z safety, unless told otherwise.
     default = self.default_minimum_traverse_height
     start = default if minimum_traverse_height_start is None else minimum_traverse_height_start
@@ -6746,14 +7196,31 @@ class Pipettes:
       standing[channel] += blow_out_air[job] + drawn[job] + transport_air[job]
       filled[channel] += blow_out_air[job] + drawn[job] + transport_air[job]
 
+    following = per_container("surface_following_distances", surface_following_distances, n)
+    self._check_pipetting_settings(
+      channels=channel_of,
+      settings={
+        **per_container_settings,
+        "piston_volumes": drawn,
+        "surface_following_distances": following,
+        "blow_out_air_volumes": blow_out_air,
+      },
+      mixes=mixes,
+    )
     given_floors = per_container(
       "minimum_allowed_z_positions_during", minimum_allowed_z_positions_during, n
     )
     floors, sent_floors, tops, searches, surfaces = self._get_pipetting_heights(
-      deck, containers, offsets, given_floors, heights, modes, searched
+      deck,
+      containers,
+      offsets,
+      given_floors,
+      heights,
+      modes,
+      searched,
+      per_container_settings["immersion_depths"],
     )
     tracking = does_volume_tracking()
-    following = per_container("surface_following_distances", surface_following_distances, n)
     _, overhangs, batches = await self._prepare_batched(
       deck,
       containers,
@@ -6834,14 +7301,36 @@ class Pipettes:
       # The surfaces the tips start from are known only now, after the batch's search.
       here = [containers[job] for job in jobs]
       heights_now = [max(round(surfaces[job] - floors[job], 2), 0.0) for job in jobs]
-      starts, immersion = self._get_immersed_starts(
-        jobs, searched, surfaces, sent_floors, per_container_settings["immersion_depths"]
+      surfaced = [
+        job
+        for job in jobs
+        if job in searched or (modes[job] == self.LLDMode.OFF and (heights[job] or 0.0) > 0)
+      ]
+      starts, immersion, capped = self._get_immersed_starts(
+        containers,
+        jobs,
+        surfaced,
+        touched,
+        surfaces,
+        sent_floors,
+        per_container_settings["immersion_depths"],
+        [0.0] * len(jobs) if following is None else [following[job] for job in jobs],
       )
       per_channel_settings["immersion_depths"] = immersion
       # The firmware immerses only after a search of its own: the searched tips go in here, at the
-      # search's speed, and the command starts from where they stand.
+      # swap speed, and the command starts from where they stand.
+      swap = per_container_settings["swap_speeds"]
       await self._move_searched_tips_to_starts(
-        batch.channels, jobs, searched, surfaces, starts, overhangs, search_speed
+        batch.channels,
+        jobs,
+        searched,
+        surfaces,
+        starts,
+        overhangs,
+        [
+          self.default_swap_speed if swap is None or swap[job] is None else swap[job]
+          for job in jobs
+        ],
       )
       down = [i for i, job in enumerate(jobs) if job in searched or job in touched]
       raised_to = start if batch is batches[0] else during
@@ -6855,10 +7344,10 @@ class Pipettes:
           here,
           [-liquid[job] for job in jobs],
           heights_now,
-          [start - depth - sent_floors[job] for start, depth, job in zip(starts, immersion, jobs)],
+          [start - sent_floors[job] for start, job in zip(starts, jobs)],
         )
       else:
-        batch_following = None if following is None else [following[job] for job in jobs]
+        batch_following = None if following is None else capped
       batch_mixes = self._get_mix_followings(
         here,
         [mixes[job] for job in jobs],
@@ -6877,6 +7366,8 @@ class Pipettes:
         pre_mixes=batch_mixes,
         surface_following_distances=batch_following,
         minimum_traverse_height_end=end if last else during,
+        tadm_monitoring=tadm_monitoring,
+        tadm_storage_level=tadm_storage_level,
         **kwargs_to_start_from_current_positions,
         **per_channel_settings,
       )
@@ -7044,13 +7535,14 @@ class Pipettes:
     swap_speeds: Optional[List[float]] = None,
     pull_out_distances_transport_air: Optional[List[float]] = None,
     limit_curve_indices: Optional[List[int]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     minimum_traverse_height_end: Optional[float] = None,
   ) -> None:
     """Dispense at each place given, the channels together, in one `C0 DS`.
 
     Positions and heights on the deck in mm, volumes in uL, speeds in mm/s or uL/s, times in s.
-    Arguments in the order the dispense runs. No model update: `dispense` does that. TADM and
-    recording go as legacy sent them, off.
+    Arguments in the order the dispense runs. No model update: `dispense` does that.
 
     Args:
       use_channels: which channels, 0-indexed from the back, ascending. Every list below is one
@@ -7084,9 +7576,12 @@ class Pipettes:
       post_mixes: a `Mix` per channel, mixed after the dispense, None for no mixing.
       mix_positions_from_liquid_surface: mixing depth under the surface. 0.0 when None.
       settling_times: wait after the dispense. 0.0 when None.
-      swap_speeds: speed of leaving the liquid. 10.0 when None.
+      swap_speeds: speed of leaving the liquid. `default_swap_speed` when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none. 0 when None.
+      limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
+      tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
+        `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`).
       minimum_traverse_height_end: tip bottom height at the end. `default_minimum_traverse_height`
         when None.
 
@@ -7095,6 +7590,9 @@ class Pipettes:
         unreachable position, or a pressure or dual LLD mode.
       RuntimeError: A channel used carries no tip.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     n = len(use_channels)
 
     def per_channel(name: str, given: Optional[Sequence[Any]], default: Any) -> List[Any]:
@@ -7102,7 +7600,7 @@ class Pipettes:
         return [default] * n
       if len(given) != n:
         raise ValueError(f"{name} must have one entry per channel, {n}, has {len(given)}")
-      return list(given)
+      return [default if value is None else value for value in given]
 
     def tenths(value: float) -> int:
       return round(value * 10)
@@ -7145,7 +7643,7 @@ class Pipettes:
     blow_out_air = per_channel("blow_out_air_volumes", blow_out_air_volumes, 0.0)
     immersion = per_channel("immersion_depths", immersion_depths, 0.0)
     following = per_channel("surface_following_distances", surface_following_distances, 0.0)
-    swap = per_channel("swap_speeds", swap_speeds, 10.0)
+    swap = per_channel("swap_speeds", swap_speeds, self.default_swap_speed)
     settling = per_channel("settling_times", settling_times, 0.0)
     clld = per_channel("clld_sensitivities", clld_sensitivities, 1)
     plld = per_channel("plld_sensitivities", plld_sensitivities, 1)
@@ -7185,112 +7683,38 @@ class Pipettes:
       self._check_reachable("z", round(end + overhang, 2))
     traverse_start, traverse_end = tenths(start), tenths(end)
 
-    c = self.configuration
     # A master command takes heights in tenths of a millimetre, not the Z drive's own increments.
-    z_range = (tenths(c.z_range[0]), tenths(c.z_range[1]))
     surfaces = [tenths(location.z) for location in places]
     floors = [tenths(z) for z in floor]
     searches = [tenths(z) for z in search]
-    fields: List[Tuple[str, List[int], Tuple[int, int]]] = [
-      ("locations' z, in 0.1 mm,", surfaces, z_range),
-      ("minimum_allowed_z_position_during, in 0.1 mm,", floors, z_range),
-      ("lld_search_heights, in 0.1 mm,", searches, z_range),
-      (
-        "piston_volumes, in 0.1 uL,",
-        [tenths(v) for v in volume],
-        c.pipetting_volume_range_increments,
-      ),
-      ("flow_rates, in 0.1 uL/s,", [tenths(v) for v in flow], c.pipetting_speed_range_increments),
-      (
-        "cut_off_speeds, in 0.1 uL/s,",
-        [tenths(v) for v in cut_off],
-        c.pipetting_speed_range_increments,
-      ),
-      (
-        "stop_back_volumes, in 0.1 uL,",
-        [tenths(v) for v in stop_back],
-        c.stop_back_volume_range_increments,
-      ),
-      (
-        "transport_air_volumes, in 0.1 uL,",
-        [tenths(v) for v in transport],
-        c.transport_air_volume_range_increments,
-      ),
-      (
-        "blow_out_air_volumes, in 0.1 uL,",
-        [tenths(v) for v in blow_out_air],
-        c.blow_out_air_volume_range_increments,
-      ),
-      (
-        "side_touch_off_distance, in 0.1 mm,",
-        [tenths(side_touch_off_distance)],
-        c.side_touch_off_distance_range_increments,
-      ),
-      ("swap_speeds, in 0.1 mm/s,", [tenths(v) for v in swap], c.swap_speed_range_increments),
-      (
-        "settling_times, in 0.1 s,",
-        [tenths(v) for v in settling],
-        c.settling_time_range_increments,
-      ),
-      (
-        "mix_volumes, in 0.1 uL,",
-        [tenths(v) for v in mix_volume],
-        c.pipetting_volume_range_increments,
-      ),
-      ("mix_cycles", list(mix_count), c.mix_cycles_range),
-      (
-        "mix_speeds, in 0.1 uL/s,",
-        [tenths(v) for v in mix_speed],
-        c.pipetting_speed_range_increments,
-      ),
-      (
-        "immersion_depths, in 0.1 mm,",
-        [abs(tenths(v)) for v in immersion],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "surface_following_distances, in 0.1 mm,",
-        [tenths(v) for v in following],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "pull_out_distances_transport_air, in 0.1 mm,",
-        [tenths(v) for v in pull_out],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "second_section_heights, in 0.1 mm,",
-        [tenths(v) for v in section_height],
-        c.pipetting_distance_range_increments,
-      ),
-      (
-        "second_section_ratios, in tenths,",
-        [tenths(v) for v in section_ratio],
-        c.second_section_ratio_range_increments,
-      ),
-      ("clld_sensitivities", list(clld), c.lld_sensitivity_range),
-      ("plld_sensitivities", list(plld), c.lld_sensitivity_range),
-      (
-        "dispense_positions_above_z_touch_off, in 0.1 mm,",
-        [tenths(v) for v in above_touch_off],
-        c.z_touch_off_position_range_increments,
-      ),
-      (
-        "mix_positions_from_liquid_surface, in 0.1 mm,",
-        [tenths(v) for v in mix_position],
-        c.mix_position_range_increments,
-      ),
-      (
-        "mix_surface_following_distances, in 0.1 mm,",
-        [tenths(v) for v in mix_following],
-        c.pipetting_distance_range_increments,
-      ),
-      ("limit_curve_indices", list(limit_curve), c.limit_curve_index_range),
-    ]
-    for name, values, (low, high) in fields:
-      for value in values:
-        if not low <= value <= high:
-          raise ValueError(f"{name} must be between {low} and {high}, is {value}")
+    self._check_pipetting_settings(
+      channels=use_channels,
+      settings={
+        "locations' z": [location.z for location in places],
+        "minimum_allowed_z_position_during": floor,
+        "lld_search_heights": search,
+        "piston_volumes": volume,
+        "flow_rates": flow,
+        "cut_off_speeds": cut_off,
+        "stop_back_volumes": stop_back,
+        "transport_air_volumes": transport,
+        "blow_out_air_volumes": blow_out_air,
+        "side_touch_off_distance": [side_touch_off_distance] * n,
+        "dispense_positions_above_z_touch_off": above_touch_off,
+        "swap_speeds": swap,
+        "settling_times": settling,
+        "immersion_depths": immersion,
+        "surface_following_distances": following,
+        "pull_out_distances_transport_air": pull_out,
+        "second_section_heights": section_height,
+        "second_section_ratios": section_ratio,
+        "clld_sensitivities": clld,
+        "plld_sensitivities": plld,
+        "mix_positions_from_liquid_surface": mix_position,
+        "limit_curve_indices": limit_curve,
+      },
+      mixes=mixes,
+    )
 
     try:
       await self._unchecked_fw_dispense(
@@ -7328,8 +7752,8 @@ class Pipettes:
         mix_speed=[tenths(v) for v in mix_speed],
         mix_surface_following_distance=[tenths(v) for v in mix_following],
         limit_curve_index=list(limit_curve),
-        tadm_algorithm=False,
-        recording_mode=0,
+        tadm_algorithm=tadm_monitoring,
+        recording_mode=self._TADM_STORAGE_LEVELS.index(tadm_storage_level),
       )
     finally:
       await self._record_after_command(use_channels)
@@ -7348,8 +7772,8 @@ class Pipettes:
     jets: Optional[Sequence[bool]] = None,
     empty: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
-    search_speed: float = 10.0,
-    approach_speed: float = 125.0,
+    search_speed: Optional[float] = None,
+    approach_speed: Optional[float] = None,
     side_touch_off_distance: float = 0.0,
     immersion_depths: Optional[Sequence[float]] = None,
     minimum_allowed_z_positions_during: Optional[Sequence[float]] = None,
@@ -7372,14 +7796,17 @@ class Pipettes:
     minimum_traverse_height_end: Optional[float] = None,
     x_grouping_tolerance: Optional[float] = None,
     resource_offsets: Optional[List[Coordinate]] = None,
+    tadm_monitoring: bool = False,
+    tadm_storage_level: Literal["none", "errors_only", "all"] = "none",
     jet: Optional[Sequence[bool]] = None,
     blow_out: Optional[Sequence[bool]] = None,
   ) -> None:
     """Dispense liquid into each container from a channel's tip.
 
     Batched as `aspirate`, one `C0 DS` per batch. Every height in the command is what is given,
-    or 0: OFF dispenses at `liquid_heights` above the cavity bottom, the cavity bottom when
-    None, with no immersion and no following unless given. The firmware never searches:
+    or 0: OFF takes `liquid_heights` above the cavity bottom as the surface and dispenses
+    `default_immersion_depth` under it, at the cavity bottom with no immersion when None, no
+    following unless given. The firmware never searches:
     CAPACITIVE searches first, as `probe_liquid_heights`, dispenses
     `default_immersion_depth` under the surface found and sets the tracker to the
     measured volume, warning when it is 20 % off; ZTOUCH touches the cavity bottom first and
@@ -7399,10 +7826,11 @@ class Pipettes:
       use_channels: which channels, 0-indexed from the back. The first len(containers) when None.
       offsets: offset of each channel in its container, in mm. Planned when None. The z
         shifts the heights.
-      liquid_heights: where each OFF dispense goes, above the cavity bottom, in mm. The cavity
-        bottom when None. Refused for a container with an LLD mode, whose search finds the surface.
+      liquid_heights: the surface each OFF dispense goes under, above the cavity bottom, in mm.
+        The cavity bottom when None. Refused for a container with an LLD mode, whose search finds
+        the surface.
       lld_mode: how the liquid, or under ZTOUCH the floor, is found, one for all or one per
-        container. OFF goes to the height given. PRESSURE and DUAL refuse. OFF when None;
+        container. OFF goes under the liquid height given. PRESSURE and DUAL refuse. OFF when None;
         CAPACITIVE under `auto_surface_following`.
       flow_rates: in uL/s. The class's, else 120.0, when None.
       hamilton_liquid_classes: one per container. Looked up for the channel's tip, water, `jets`
@@ -7411,14 +7839,17 @@ class Pipettes:
       empty: whether the tip is emptied where it stands, air and all; the model then books what
         the tip holds. False when None.
       piston_volumes: what each piston pushes out, in uL, as given. One of this and `volumes`.
-      search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
-        mm/s.
+      search_speed: of the driver's own search, liquid or floor, in mm/s.
+        `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
+        `default_approach_speed` when None.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm; 0 for none.
-      immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
-        `default_immersion_depth` where the driver searched, else 0.0, when None.
+      immersion_depths: how far under the surface each tip goes, in mm; negative is over it.
+        `default_immersion_depth` when None, under a surface found or an OFF liquid height over 0;
+        else 0.0. Capped at the floor, with a warning; ignored under ZTOUCH, with a warning.
       minimum_allowed_z_positions_during: how low each tip bottom may go, in mm on the deck. The
-        cavity bottom plus the offset's z when None.
+        cavity bottom plus the offset's z when None. Refused over the surface under OFF, unless a
+        negative immersion depth holds the tip there.
       transport_air_volumes: air drawn after each dispense, in uL, pushed out ahead of the next.
         The class's, else 0.0, when None.
       cut_off_speeds: the flow each dispense ends at, in uL/s. The class's, else 5.0, when None.
@@ -7435,13 +7866,15 @@ class Pipettes:
         class, is a blow-out mode. The class's, else 0.0, when None.
       post_mixes: a `Mix` per container, mixed after the dispense, None for no mixing. Its auto
         surface following needs a surface, as the call's.
-      mix_positions_from_liquid_surface: mixing depth under the surface, in mm, per container. 0.0
-        when None.
+      mix_positions_from_liquid_surface: how far under where each tip starts it mixes, in mm, per
+        container. 0.0 when None.
       settling_times: wait after the dispense, in s. The class's, else 0.0, when None.
-      swap_speeds: speed of leaving the liquid, in mm/s. The class's, else 10.0, when None.
+      swap_speeds: into the liquid after a search and out of it, in mm/s. The class's, else
+        `default_swap_speed`, when None.
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
-      limit_curve_indices: TADM limit curve, 0 for none, per container. 0 when None.
+      limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
+        trips. 0 when None.
       minimum_traverse_height_start: raise of every low channel before the first batch, in mm.
         `default_minimum_traverse_height` when None.
       minimum_traverse_height_during: the same between batches, and each batch's end height.
@@ -7451,6 +7884,10 @@ class Pipettes:
       x_grouping_tolerance: X distance within which containers share a batch, in mm.
         `default_x_grouping_tolerance` when None.
       resource_offsets: deprecated, use `offsets`.
+      tadm_monitoring: TADM on for the whole command (`gj`): the pressure is measured and
+        checked against `limit_curve_indices`. Nothing is stored with it off.
+      tadm_storage_level: which curves the TADM FIFO keeps (`gk`), read with `read_tadm_curves`.
+        Needs `set_tadm_modes` before the tip pick-up, and `reset_tadm_limit_curves`.
       jet: deprecated, use `jets`.
       blow_out: deprecated, give `blow_out_air_volumes`.
 
@@ -7467,6 +7904,9 @@ class Pipettes:
         container's top, a container the search found without the room, or no floor met where
         they touched.
     """
+    self._check_tadm_storage_level(
+      tadm_monitoring=tadm_monitoring, tadm_storage_level=tadm_storage_level
+    )
     if resource_offsets is not None:
       warnings.warn(
         "`resource_offsets` is deprecated, use `offsets`.", DeprecationWarning, stacklevel=2
@@ -7487,6 +7927,10 @@ class Pipettes:
     if deck is None:
       raise RuntimeError("containers are placed from the deck; this driver was given none")
     n = len(containers)
+    if search_speed is None:
+      search_speed = self.default_lld_search_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     blow_out = per_container("blow_out", blow_out, n)
     blow_out_air_volumes = per_container("blow_out_air_volumes", blow_out_air_volumes, n)
     if blow_out is not None and blow_out_air_volumes is not None:
@@ -7612,14 +8056,31 @@ class Pipettes:
       )
       room[id(containers[job])] -= liquid[job]
 
+    following = per_container("surface_following_distances", surface_following_distances, n)
+    self._check_pipetting_settings(
+      channels=channel_of,
+      settings={
+        **per_container_settings,
+        "piston_volumes": pushed,
+        "surface_following_distances": following,
+        "side_touch_off_distance": [side_touch_off_distance] * n,
+      },
+      mixes=mixes,
+    )
     given_floors = per_container(
       "minimum_allowed_z_positions_during", minimum_allowed_z_positions_during, n
     )
     floors, sent_floors, tops, searches, surfaces = self._get_pipetting_heights(
-      deck, containers, offsets, given_floors, heights, modes, searched
+      deck,
+      containers,
+      offsets,
+      given_floors,
+      heights,
+      modes,
+      searched,
+      per_container_settings["immersion_depths"],
     )
     tracking = does_volume_tracking()
-    following = per_container("surface_following_distances", surface_following_distances, n)
     _, overhangs, batches = await self._prepare_batched(
       deck,
       containers,
@@ -7686,14 +8147,37 @@ class Pipettes:
       # The surfaces the tips start from are known only now, after the batch's search.
       here = [containers[job] for job in jobs]
       heights_now = [max(round(surfaces[job] - floors[job], 2), 0.0) for job in jobs]
-      starts, immersion = self._get_immersed_starts(
-        jobs, searched, surfaces, sent_floors, per_container_settings["immersion_depths"]
+      surfaced = [
+        job
+        for job in jobs
+        if job in searched or (modes[job] == self.LLDMode.OFF and (heights[job] or 0.0) > 0)
+      ]
+      # A dispense follows the surface up: no following toward the floor.
+      starts, immersion, _ = self._get_immersed_starts(
+        containers,
+        jobs,
+        surfaced,
+        touched,
+        surfaces,
+        sent_floors,
+        per_container_settings["immersion_depths"],
+        [0.0] * len(jobs),
       )
       per_channel_settings["immersion_depths"] = immersion
       # The firmware immerses only after a search of its own: the searched tips go in here, at the
-      # search's speed, and the command starts from where they stand.
+      # swap speed, and the command starts from where they stand.
+      swap = per_container_settings["swap_speeds"]
       await self._move_searched_tips_to_starts(
-        batch.channels, jobs, searched, surfaces, starts, overhangs, search_speed
+        batch.channels,
+        jobs,
+        searched,
+        surfaces,
+        starts,
+        overhangs,
+        [
+          self.default_swap_speed if swap is None or swap[job] is None else swap[job]
+          for job in jobs
+        ],
       )
       down = [i for i, job in enumerate(jobs) if job in searched or job in touched]
       raised_to = start if batch is batches[0] else during
@@ -7744,6 +8228,8 @@ class Pipettes:
         post_mixes=batch_mixes,
         surface_following_distances=batch_following,
         minimum_traverse_height_end=end if last else during,
+        tadm_monitoring=tadm_monitoring,
+        tadm_storage_level=tadm_storage_level,
         **kwargs_to_start_from_current_positions,
         **per_channel_settings,
       )

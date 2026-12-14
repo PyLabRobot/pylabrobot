@@ -25,6 +25,7 @@ import math
 import struct as _struct
 from typing import (
   TYPE_CHECKING,
+  Dict,
   List,
   Literal,
   NamedTuple,
@@ -56,7 +57,7 @@ from pylabrobot.resources.resource_state import (
   queue_volume_transfers,
   successes_from_failed_channels,
 )
-from pylabrobot.resources.tip_rack import TipSpot, check_tip_racks_available, tip_origin
+from pylabrobot.resources.tip_rack import TipSpot, check_tip_racks_available
 from pylabrobot.resources.utils import create_ordered_items_2d
 from pylabrobot.resources.volume_tracker import does_volume_tracking
 
@@ -182,6 +183,9 @@ class Head8:
     # The head's probes, each a shaft carrying the tip it has picked up.
     name = "head8" if driver is None else driver.get_component_name("head8")
     self.resource: NChannelPipette = head8_pipette(name=name)
+    # The tip each channel last picked up, and the spot it came from, by channel: `return_tips`
+    # puts a tip back there, on whichever channel that same tip is now.
+    self._tip_pick_up_spots: Dict[int, Tuple[Tip, TipSpot]] = {}
 
   @property
   def deck(self) -> Optional["Deck"]:
@@ -606,9 +610,14 @@ class Head8:
       raise
     finally:
       # A tip is a resource: once the device has it, it leaves its spot for the probe's shaft
-      for ch, taken in zip(use_channels, tips):
+      for ch, spot, taken in zip(use_channels, tip_spots, tips):
         if picked_up[ch]:
           self.shaft(ch).mount_tip(taken)
+          # One spot per tip: what another channel remembers of this tip is out of date.
+          self._tip_pick_up_spots = {
+            k: v for k, v in self._tip_pick_up_spots.items() if v[0] is not taken
+          }
+          self._tip_pick_up_spots[ch] = (taken, spot)
       # Read once the tips are on the model: Z is reported at their bottom.
       await self._record_where_it_stopped()
 
@@ -724,23 +733,29 @@ class Head8:
   async def return_tips(self, use_channels: Optional[Sequence[int]] = None, **kwargs) -> None:
     """Return all eight tips to the spots they were picked up from.
 
+    The spots are the ones the head picked the tips up from, wherever the tips were first
+    made.
+
     Args:
       use_channels: all eight channels, in order. Defaults to all eight channels.
       kwargs: passed on to `drop_tips`.
 
     Raises:
       ValueError: If `use_channels` does not select all eight channels in order.
-      RuntimeError: If there is no deck, any channel has no tip, or a tip's original spot
-        is not on the deck.
+      RuntimeError: If there is no deck, any channel has no tip, or a tip was not picked up by
+        this head from a spot on the deck.
     """
     channels = list(use_channels) if use_channels is not None else list(range(NUM_PROBES))
     self._require_all_channels(channels, "return_tips")
     deck = self._require_deck()
     spots: List[TipSpot] = []
     for ch, tip in enumerate(self._require_mounted_tips()):
-      spot = tip_origin(tip, deck)
-      if spot is None:
-        raise RuntimeError(f"the spot channel {ch}'s tip {tip.name} came from is not on the deck")
+      spot = next((s for picked, s in self._tip_pick_up_spots.values() if picked is tip), None)
+      if spot is None or not spot.is_in_subtree_of(deck):
+        raise RuntimeError(
+          f"channel {ch}'s tip {tip.name} was not picked up by this head from a spot on the deck, "
+          "so where to return it is not known"
+        )
       spots.append(spot)
     await self.drop_tips(spots, use_channels=channels, **kwargs)
 

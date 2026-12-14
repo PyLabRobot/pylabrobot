@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+import functools
 import json
 import pathlib
 import random
@@ -484,6 +485,22 @@ class TestHead96Tips(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.sent, ["C0ERxs00639xd0yh4698za2310zh2450ze2450"])
     self.assertEqual([spot.tip for spot in rack.get_all_items()], tips)
 
+  async def test_sorted_tips_return_to_the_rack_they_were_last_picked_up_from(self):
+    """Moved to another rack, tips keep the names of the spots that made them."""
+    from pylabrobot.resources.hamilton import hamilton_96_tiprack_300uL_filter
+
+    other_rack = hamilton_96_tiprack_300uL_filter(name="tip_rack_02")
+    for spot in other_rack.get_all_items():
+      spot.unassign_tip()
+    self.tip_car[2] = other_rack
+    tips = [spot.tip for spot in self.tip_rack.get_all_items()]
+    await self.head.pick_up_tips(self.tip_rack)
+    await self.head.drop_tips(other_rack)
+    await self.head.pick_up_tips(other_rack)
+    await self.head.return_tips()
+    self.assertEqual([spot.tip for spot in other_rack.get_all_items()], tips)
+    self.assertTrue(all(spot.tip is None for spot in self.tip_rack.get_all_items()))
+
   async def test_discard_tips_drops_them_in_the_96_trash(self):
     await self.head.pick_up_tips(self.tip_rack)
     self.sent.clear()
@@ -600,9 +617,69 @@ class TestProbeZUsingCLLD(unittest.IsolatedAsyncioTestCase):
     detected = await self.head.probe_z_using_clld(tip_overhang=50.0)
     self.assertEqual(
       self.sent,
-      ["H0ZLzh36100zc67200zi0400zj1lm2gt0010gl0002zv17000zl02000zr060000zw15"],
+      ["H0ZLzh36100zc67200zi0400zj1lm2gt0010gl0002zv16000zl02000zr060000zw15"],
     )
     self.assertEqual(detected, 150.0)
+
+  async def test_the_default_lld_search_speed_is_sent_unless_given(self):
+    self.head.default_lld_search_speed = 5.0
+    await self.head.probe_z_using_clld(tip_overhang=50.0)
+    await self.head.probe_z_using_clld(tip_overhang=50.0, search_speed=10.0)
+    self.assertIn("zl01000", self.sent[0])
+    self.assertIn("zl02000", self.sent[1])
+
+  async def test_default_search_and_approach_speeds_are_checked_against_the_head_s_range(self):
+    low, high = self.head.configuration.z_speed_range
+    for name in ("default_lld_search_speed", "default_approach_speed"):
+      setattr(self.head, name, high)
+      for speed in (low - 0.1, high + 0.1):
+        with self.subTest(name=name, speed=speed), self.assertRaisesRegex(ValueError, name):
+          setattr(self.head, name, speed)
+      self.assertEqual(getattr(self.head, name), high)
+
+  async def test_the_deprecated_default_mix_descent_speed_is_default_approach_speed(self):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_mix_descent_speed = 60.0
+    self.assertEqual(self.head.default_approach_speed, 60.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_approach_speed`"):
+      self.assertEqual(self.head.default_mix_descent_speed, 60.0)
+
+  async def test_the_deprecated_default_clld_search_speed_is_default_lld_search_speed(self):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_clld_search_speed = 3.0
+    self.assertEqual(self.head.default_lld_search_speed, 3.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_lld_search_speed`"):
+      self.assertEqual(self.head.default_clld_search_speed, 3.0)
+
+  async def test_default_swap_speed_is_checked_against_the_head_s_range_on_assignment(self):
+    self.head.default_swap_speed = 100.0
+    for speed in (0.2, 100.1):
+      with self.subTest(speed=speed), self.assertRaises(ValueError):
+        self.head.default_swap_speed = speed
+    self.assertEqual(self.head.default_swap_speed, 100.0)
+
+  async def test_the_deprecated_default_mix_swap_speed_is_default_swap_speed(self):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_mix_swap_speed = 3.0
+    self.assertEqual(self.head.default_swap_speed, 3.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_swap_speed`"):
+      self.assertEqual(self.head.default_mix_swap_speed, 3.0)
+
+  async def test_the_deprecated_default_mix_position_from_liquid_surface_is_default_immersion_depth(
+    self,
+  ):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_mix_position_from_liquid_surface = 3.0
+    self.assertEqual(self.head.default_immersion_depth, 3.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_immersion_depth`"):
+      self.assertEqual(self.head.default_mix_position_from_liquid_surface, 3.0)
+
+  async def test_the_deprecated_default_aspirate_immersion_depth_is_default_immersion_depth(self):
+    with self.assertWarnsRegex(DeprecationWarning, "removed in March 2027"):
+      self.head.default_aspirate_immersion_depth = 3.0
+    self.assertEqual(self.head.default_immersion_depth, 3.0)
+    with self.assertWarnsRegex(DeprecationWarning, "give `default_immersion_depth`"):
+      self.assertEqual(self.head.default_aspirate_immersion_depth, 3.0)
 
   async def test_a_2008_head_refuses_a_sensor(self):
     self.head.configuration.firmware_date = datetime.date(2008, 11, 11)
@@ -765,6 +842,39 @@ class TestMix(unittest.IsolatedAsyncioTestCase):
     self.assertTrue(order.index(moves[-1]) < len(order) - 1 and order[-1].startswith("H0PB"))
     self.assertAlmostEqual(well.tracker.get_used_volume(), well.compute_volume_from_height(5.0))
 
+  async def test_a_mix_takes_the_immersion_depth_and_the_deprecated_mix_position_as_it(self):
+    well = self.plate.get_item("A1")
+    bottom = well.get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    overhang = await self.head.request_tip_overhang()
+    c = self.head.configuration
+    order = await self._record_lld(rh=c.z_drive_mm_to_increments(bottom + 6.0 + overhang))
+    mix = Mix(volume=50.0, repetitions=1, flow_rate=100.0)
+    capacitive: Dict[str, Any] = {"lld_mode": LLDMode.CAPACITIVE}
+
+    async def get_start(**kwargs: Any) -> str:
+      """The move into the well: the last one before the first stroke in it."""
+      order.clear()
+      await self.head.mix(self.plate, mix, **kwargs)
+      stroke = max(i for i, command in enumerate(order) if command.startswith("H0PA"))
+      return next(command for command in order[:stroke][::-1] if command.startswith("H0ZA"))
+
+    def at(height: float) -> str:
+      return f"za{c.z_drive_mm_to_increments(bottom + height + overhang):05}"
+
+    speed = f"zv{c.z_drive_mm_to_increments(4.0):05}"
+    # A surface 6 mm up: the default 2 mm under it, or what is given; `default_swap_speed` in.
+    self.assertIn(at(4.0) + speed, await get_start(**capacitive))
+    self.assertIn(at(3.0), await get_start(immersion_depth=3.0, **capacitive))
+    # OFF has no surface: where the offset puts it, or the depth given under that.
+    offset = Coordinate(0, 0, 5.0)
+    self.assertIn(at(5.0) + speed, await get_start(offset=offset))
+    self.assertIn(at(4.0), await get_start(offset=offset, immersion_depth=1.0))
+    with self.assertWarnsRegex(DeprecationWarning, "give `immersion_depth`"):
+      start = await get_start(mix_position_from_liquid_surface=3.0, **capacitive)
+    self.assertIn(at(3.0), start)
+    with self.assertWarns(DeprecationWarning), self.assertRaises(ValueError):
+      await get_start(mix_position_from_liquid_surface=3.0, immersion_depth=3.0)
+
   async def test_under_clld_no_liquid_raises_and_the_head_goes_up(self):
     await self._record_lld(zl_error="H0ZLid0001er70")
     with self.assertRaises(RuntimeError):
@@ -887,10 +997,35 @@ class TestHead96InSimulation(unittest.IsolatedAsyncioTestCase):
     with self.assertRaisesRegex(ValueError, "the tool bottom reaches .* not 1000.0"):
       await self.head.move_to_xy_position(a1.x, a1.y, minimum_traverse_height_start=1000.0)
 
-  async def test_mix_rises_at_the_drive_default_not_its_descent_speed(self):
+  async def test_mix_rises_at_the_drive_default_not_its_approach_speed(self):
     with patch.object(self.head, "move_to_safe_z", AsyncMock()) as raised:
       await self.head.mix(self.plate, Mix(volume=50.0, repetitions=1, flow_rate=100.0))
     self.assertEqual(raised.await_args_list[0].kwargs, {"speed": None, "acceleration": None})
+
+  async def test_an_off_mix_goes_down_at_its_approach_speed_and_rises_at_the_drive_default(self):
+    mix = Mix(volume=50.0, repetitions=1, flow_rate=100.0)
+    self.head.default_approach_speed = 40.0
+    end = self.head._get_target(self.plate, None)[3] + 20.0
+    for given, speed in ((None, 40.0), (60.0, 60.0)):
+      with (
+        self.subTest(given=given),
+        patch.object(self.head, "move_tool_bottom_to_z_position", AsyncMock()) as moved,
+      ):
+        await self.head.mix(self.plate, mix, minimum_traverse_height_end=end, approach_speed=given)
+        self.assertEqual(moved.await_args_list[0].kwargs, {"speed": speed})
+        self.assertEqual(moved.await_args_list[-1].args, (end,))
+        self.assertEqual(moved.await_args_list[-1].kwargs, {})
+
+  async def test_the_deprecated_descent_speed_of_a_mix_is_its_approach_speed(self):
+    mix = Mix(volume=50.0, repetitions=1, flow_rate=100.0)
+    with patch.object(self.head, "move_tool_bottom_to_z_position", AsyncMock()) as moved:
+      with self.assertWarnsRegex(DeprecationWarning, "March 2027: give `approach_speed`"):
+        await self.head.mix(self.plate, mix, descent_speed=60.0)
+      self.assertEqual(moved.await_args_list[0].kwargs, {"speed": 60.0})
+      moved.reset_mock()
+      with self.assertWarns(DeprecationWarning), self.assertRaises(ValueError):
+        await self.head.mix(self.plate, mix, descent_speed=60.0, approach_speed=60.0)
+      moved.assert_not_awaited()
 
   async def test_an_unreachable_y_is_refused_before_the_head_is_raised(self):
     a1 = self.head._get_target(self.plate, None)[1]
@@ -978,6 +1113,8 @@ async def _get_legacy_wire(command: str, **kwargs: Any) -> str:
   else:
     await backend.dispense_core_96(**kwargs)
   wire = {key: value for key, value in sent.call_args.kwargs.items() if len(key) == 2}
+  # legacy drops the mask's leading zeros, which the firmware refuses; compare the padded mask
+  wire["cw"] = wire["cw"].zfill(24)
   return assemble_command(sent.call_args.kwargs["module"], command, **wire)
 
 
@@ -1088,6 +1225,12 @@ class TestHead96AspirateDispenseWire(unittest.IsolatedAsyncioTestCase):
         driver = _WireOnly()
         await Head96(cast(Any, driver))._unchecked_fw_dispense(**ours)
         self.assertEqual(driver.sent, [await _get_legacy_wire("ED", **legacy)])
+
+  def test_channel_pattern_keeps_its_leading_zeros(self):
+    # 24 tips on rows A, C, E, G of the odd columns, column 12 empty: the device refused the
+    # 22-digit mask with er01/32
+    pattern = [column % 2 == 0 and row % 2 == 0 for column in range(12) for row in range(8)]
+    self.assertEqual(Head96._get_channel_pattern_hex(pattern), "005500550055005500550055")
 
 
 class TestHead96PistonModel(unittest.IsolatedAsyncioTestCase):
@@ -1271,6 +1414,25 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
   def well_volumes(self) -> Set[float]:
     return {well.tracker.get_used_volume() for well in self.plate.get_all_items()}
 
+  async def test_aspirate_dispense_and_mix_approach_and_search_at_the_defaults(self):
+    self.head.default_lld_search_speed = 5.0
+    self.head.default_approach_speed = 40.0
+    search = unittest.mock.AsyncMock(side_effect=RuntimeError("searched"))
+    self.head._unchecked_fw_probe_z_using_clld = search  # type: ignore[method-assign]
+    increments = self.head.configuration.z_drive_mm_to_increments
+    for name, command in (
+      ("aspirate", functools.partial(self.head.aspirate, self.trough, piston_volume=0.0)),
+      ("dispense", functools.partial(self.head.dispense, self.trough, piston_volume=0.0)),
+      ("mix", functools.partial(self.head.mix, self.trough, Mix(10.0, 1, 50.0))),
+    ):
+      for given, searched, approached in ((None, 5.0, 40.0), (6.0, 6.0, 6.0)):
+        with self.subTest(command=name, given=given):
+          with self.assertRaisesRegex(RuntimeError, "searched"):
+            await command(lld_mode=LLDMode.CAPACITIVE, search_speed=given, approach_speed=given)
+          sent = search.await_args_list[-1].kwargs
+          self.assertEqual(sent["search_speed"], increments(searched))
+          self.assertEqual(sent["approach_speed"], increments(approached))
+
   async def test_off_over_a_plate_draws_at_the_cavity_bottom_and_books_each_well(self):
     await self.head.aspirate(self.plate, 50.0)
     self.assertEqual(
@@ -1321,8 +1483,9 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(self.head.piston_position, 53.4)
 
   async def test_off_into_a_trough_centres_the_array_and_books_96_times(self):
-    await self.head.aspirate(self.plate, piston_volume=40.0, liquid_height=2.0)
-    self.assertEqual(self.sent[0][1]["liquid_surface_no_lld"], 1886)
+    # The surface is 3 mm up, and the draw `default_immersion_depth`, 2 mm, under it.
+    await self.head.aspirate(self.plate, piston_volume=40.0, liquid_height=3.0)
+    self.assertEqual(self.sent[0][1]["liquid_surface_no_lld"], 1876)
     await self.head.dispense(self.trough, piston_volume=40.0, jet=True)
     command, fields = self.sent[1]
     self.assertEqual(command, "ED")
@@ -1359,16 +1522,170 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
     # The air goes in in place beforehand; the command starts where the search left the tips.
     self.assertEqual(self.driver.head96_dispensing_drive_uL, 10.0)
     self.assertEqual((fields["blow_out_air_volume"], fields["lld_mode"]), (0, 0))
-    self.assertAlmostEqual(fields["liquid_surface_no_lld"], (bottom + height) * 10, delta=1)
+    # The head went in 2 mm under it itself; the command starts there, with an immersion of 0,
+    # following the surface down by what 96 draws of 20 uL take from the trough.
+    self.assertAlmostEqual(fields["liquid_surface_no_lld"], (bottom + height - 2.0) * 10, delta=1)
     self.assertEqual(fields["minimum_traverse_height_start"], fields["liquid_surface_no_lld"])
     self.assertEqual(fields["minimum_height"], round(bottom * 10))
-    # 2 mm under it, following it down by what 96 draws of 20 uL take from the trough.
-    self.assertEqual(fields["immersion_depth"], 20)
+    self.assertEqual(fields["immersion_depth"], 0)
     drop = height - self.trough.compute_height_from_volume(100_000.0 - 96 * 20.0)
     self.assertAlmostEqual(fields["surface_following_distance"], drop * 10, delta=1)
     # Set to what the search measured, to the Z drive's resolution, then 96 draws booked.
     self.assertAlmostEqual(self.trough.tracker.get_used_volume(), 100_000.0 - 96 * 20.0, delta=50)
     self.assertEqual(self.head.piston_position, 30.0)
+
+  async def test_off_starts_under_the_liquid_height_and_a_given_depth_past_the_floor_warns(self):
+    await self.head.aspirate(self.plate, piston_volume=10.0, liquid_height=5.0)
+    await self.head.aspirate(self.plate, piston_volume=10.0, liquid_height=5.0, immersion_depth=1.0)
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.head96", "WARNING") as logs:
+      await self.head.aspirate(
+        self.plate, piston_volume=10.0, liquid_height=5.0, immersion_depth=6.0
+      )
+    self.assertIn("are capped at", logs.output[0])
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    starts = [fields["liquid_surface_no_lld"] for _, fields in self.sent]
+    self.assertEqual(starts, [round((bottom + h) * 10) for h in (3.0, 4.0, 0.0)])
+    self.assertEqual({fields["immersion_depth"] for _, fields in self.sent}, {0})
+
+  async def test_capacitive_goes_in_at_the_swap_speed_before_the_command(self):
+    self.trough.tracker.set_volume(100_000.0)
+    moves = unittest.mock.AsyncMock()
+    self.head.move_tool_bottom_to_z_position = moves  # type: ignore[method-assign]
+    await self.head.aspirate(self.trough, piston_volume=20.0, lld_mode=LLDMode.CAPACITIVE)
+    await self.head.dispense(
+      self.trough, piston_volume=20.0, lld_mode=LLDMode.CAPACITIVE, swap_speed=1.5
+    )
+    # `default_swap_speed` without a class, the one given otherwise; to where each command starts.
+    self.assertEqual([call.kwargs["speed"] for call in moves.call_args_list], [4.0, 1.5])
+    starts = [fields["liquid_surface_no_lld"] / 10 for _, fields in self.sent]
+    self.assertEqual([round(call.args[0], 1) for call in moves.call_args_list], starts)
+
+  async def test_a_given_floor_over_the_surface_found_holds_the_tips_there(self):
+    self.trough.tracker.set_volume(100_000.0)
+    bottom = self.trough.get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    floor = round(bottom + self.trough.compute_height_from_volume(100_000.0) + 1.0, 1)
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.head96", "WARNING"):
+      await self.head.aspirate(
+        self.trough,
+        piston_volume=20.0,
+        lld_mode=LLDMode.CAPACITIVE,
+        minimum_allowed_z_position_during=floor,
+      )
+    self.assertEqual(self.sent[0][1]["liquid_surface_no_lld"], round(floor * 10))
+
+  async def test_a_minimum_height_over_an_off_surface_is_refused_before_moving(self):
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    await self.head.aspirate(self.plate, piston_volume=20.0)
+    exchanged = unittest.mock.Mock()
+    self.driver._log_exchange = exchanged  # type: ignore[method-assign]
+    for command in (self.head.aspirate, self.head.dispense):
+      with self.subTest(command=command.__name__):
+        self.sent.clear()
+        exchanged.reset_mock()
+        with self.assertRaisesRegex(ValueError, "holds the tips over the surface"):
+          await command(
+            self.plate,
+            piston_volume=10.0,
+            liquid_height=1.0,
+            minimum_allowed_z_position_during=bottom + 1.5,
+          )
+        exchanged.assert_not_called()
+        self.assertEqual(self.sent, [])
+        # A negative immersion depth holds them over the surface on purpose.
+        await command(
+          self.plate,
+          piston_volume=1.0,
+          liquid_height=1.0,
+          immersion_depth=-1.0,
+          minimum_allowed_z_position_during=bottom + 1.5,
+        )
+        self.assertEqual(self.sent[-1][1]["liquid_surface_no_lld"], round((bottom + 2.0) * 10))
+
+  async def test_a_start_at_the_minimum_height_is_not_sent_under_it(self):
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    for command in (self.head.aspirate, self.head.dispense):
+      with self.subTest(command=command.__name__):
+        # Over half a tenth of a millimetre, and under it once rounded to hundredths.
+        await command(
+          self.plate, piston_volume=10.0, minimum_allowed_z_position_during=bottom + 0.004
+        )
+        fields = self.sent[-1][1]
+        self.assertEqual(fields["liquid_surface_no_lld"], round(bottom * 10))
+        self.assertEqual(fields["minimum_height"], fields["liquid_surface_no_lld"])
+
+  async def test_a_mix_of_an_immersed_head_follows_no_lower_than_the_floor(self):
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    mix = Mix(volume=100.0, repetitions=1, flow_rate=100.0, auto_surface_following=True)
+
+    def get_start_and_end() -> Tuple[int, int]:
+      """Where the mix starts, and the lowest its draw takes the tips, in tenths of a mm."""
+      fields = self.sent[-1][1]
+      start = fields["liquid_surface_no_lld"] - fields["mix_position_from_liquid_surface"]
+      return start, start - fields["mix_surface_following_distance"]
+
+    # 100 uL stand 3 mm high: one draw takes the surface to the bottom, the tips are 2 mm under it.
+    for well in self.plate.get_all_items():
+      well.tracker.set_volume(100.0)
+    await self.head.aspirate(
+      self.plate,
+      piston_volume=10.0,
+      lld_mode=LLDMode.CAPACITIVE,
+      pre_mix=mix,
+      mix_position_from_liquid_surface=0.5,
+    )
+    start, end = get_start_and_end()
+    self.assertGreater(start, end)
+    self.assertAlmostEqual(end, round((bottom) * 10), delta=1)
+    await self.head.dispense(
+      self.plate, piston_volume=10.0, lld_mode=LLDMode.CAPACITIVE, post_mix=mix
+    )
+    start, end = get_start_and_end()
+    self.assertGreater(start, end)
+    self.assertAlmostEqual(end, round((bottom) * 10), delta=1)
+
+  async def test_a_lower_minimum_height_given_is_room_for_the_immersion(self):
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    for command in (self.head.aspirate, self.head.dispense):
+      for lowest, start in ((0.0, 0.0), (-1.0, -1.0), (-3.0, -1.5)):
+        with self.subTest(command=command.__name__, lowest=lowest):
+          # 2 mm under a surface 0.5 mm up, no lower than the minimum height.
+          await command(
+            self.plate,
+            piston_volume=10.0,
+            liquid_height=0.5,
+            minimum_allowed_z_position_during=bottom + lowest,
+          )
+          self.assertEqual(self.sent[-1][1]["liquid_surface_no_lld"], round((bottom + start) * 10))
+
+  async def test_an_off_dispense_starts_the_default_immersion_under_the_liquid_height(self):
+    await self.head.aspirate(self.plate, piston_volume=10.0)
+    await self.head.dispense(self.plate, piston_volume=10.0, liquid_height=5.0)
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    fields = self.sent[-1][1]
+    self.assertEqual(fields["liquid_surface_no_lld"], round((bottom + 3.0) * 10))
+    self.assertEqual(fields["immersion_depth"], 0)
+
+  async def test_a_following_distance_past_the_floor_is_capped_with_a_warning(self):
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.head96", "WARNING"):
+      await self.head.aspirate(
+        self.plate,
+        piston_volume=10.0,
+        liquid_height=5.0,
+        surface_following_distance=4.0,
+        minimum_allowed_z_position_during=bottom,
+      )
+    self.assertEqual(self.sent[-1][1]["surface_following_distance"], 30)
+
+  async def test_a_liquid_height_under_the_bottom_is_not_immersed(self):
+    bottom = self.plate.get_item("A1").get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    await self.head.aspirate(
+      self.plate,
+      piston_volume=10.0,
+      liquid_height=-0.5,
+      minimum_allowed_z_position_during=bottom - 1.0,
+    )
+    self.assertEqual(self.sent[-1][1]["liquid_surface_no_lld"], round((bottom - 0.5) * 10))
 
   async def test_capacitive_immersion_and_following_stop_at_the_floor(self):
     self.trough.tracker.set_volume(2_000.0)
@@ -1443,7 +1760,9 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
     well = self.plate.get_item("A1")
     bottom = well.get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
     surface = bottom + well.compute_height_from_volume(170.0)
-    self.assertAlmostEqual(fields["liquid_surface_no_lld"], surface * 10, delta=1)
+    # 2 mm under the surface found.
+    self.assertAlmostEqual(fields["liquid_surface_no_lld"], (surface - 2.0) * 10, delta=1)
+    self.assertEqual(fields["immersion_depth"], 0)
     self.assertEqual(fields["minimum_traverse_height_start"], fields["liquid_surface_no_lld"])
     # Following up by what 30 uL raises the well's surface.
     rise = well.compute_height_from_volume(200.0) - well.compute_height_from_volume(170.0)
@@ -1552,6 +1871,23 @@ class TestHead96AspirateDispense(unittest.IsolatedAsyncioTestCase):
           await refused()
     self.assertEqual(self.sent, [])
     self.assertEqual(await self.head.request_z_position(), z)
+
+  async def test_what_the_firmware_does_not_take_is_refused_before_a_search(self):
+    move = AsyncMock()
+    self.head.move_to_xy_position = move  # type: ignore[method-assign]
+    mix = Mix(volume=2.0, repetitions=100, flow_rate=50.0)
+    refused: List[Tuple[Any, Dict[str, Any], str]] = [
+      (self.head.aspirate, {"immersion_depth": 100.0}, "immersion_depth"),
+      (self.head.aspirate, {"pre_mix": mix}, "mix repetitions"),
+      (self.head.dispense, {"flow_rate": 900.0}, "flow_rate"),
+      (self.head.dispense, {"post_mix": mix}, "mix repetitions"),
+    ]
+    for command, kwargs, named in refused:
+      with self.subTest(command=command.__name__, named=named):
+        with self.assertRaisesRegex(ValueError, named):
+          await command(self.plate, piston_volume=0.0, lld_mode=LLDMode.CAPACITIVE, **kwargs)
+    move.assert_not_awaited()
+    self.assertEqual(self.sent, [])
 
   async def test_a_trough_without_room_is_refused(self):
     await self.head.aspirate(self.plate, piston_volume=50.0)
