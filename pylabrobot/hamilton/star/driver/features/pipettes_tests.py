@@ -4750,6 +4750,57 @@ class TestAspirateInSimulation(_SimulatedPlateWithWater):
       )
     self.assertIn(f"zl{floor:04}", sent[-1])
 
+  async def test_a_following_distance_past_the_floor_is_capped_with_a_warning(self):
+    sent = self._record_aspirations()
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    with self.assertLogs("pylabrobot.hamilton.star.driver.features.pipettes", "WARNING"):
+      await self.pipettes.aspirate(
+        self.wells[:1],
+        piston_volumes=[10.0],
+        liquid_heights=[5.0],
+        surface_following_distances=[4.0],
+        minimum_allowed_z_positions_during=[bottom],
+      )
+    self.assertIn("fp0030", sent[-1])
+
+  async def test_a_lower_minimum_height_given_is_room_for_the_immersion(self):
+    sent = self._record_aspirations()
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    for lowest, start in ((0.0, 0.0), (-1.0, -1.0), (-3.0, -1.5)):
+      with self.subTest(lowest=lowest):
+        # 2 mm under a surface 0.5 mm up, no lower than the minimum height.
+        await self.pipettes.aspirate(
+          self.wells[:1],
+          piston_volumes=[10.0],
+          liquid_heights=[0.5],
+          minimum_allowed_z_positions_during=[bottom + lowest],
+        )
+        self.assertIn(f"zl{round((bottom + start) * 10):04}", sent[-1])
+
+  async def test_searched_tips_go_in_together_at_the_slowest_of_their_swap_speeds(self):
+    sent = self._record_aspirations("P1ZA", "P2ZA")
+    await self.pipettes.aspirate(
+      self.wells[:2],
+      piston_volumes=[10.0, 10.0],
+      lld_mode=Pipettes.LLDMode.CAPACITIVE,
+      swap_speeds=[6.0, 3.0],
+    )
+    moves = [command for command in sent if command[2:4] == "ZA"]
+    speed = self.pipettes.configuration.z_drive_mm_to_increments(3.0)
+    for command in moves[-2:]:
+      self.assertIn(f"zv{speed:05}", command)
+
+  async def test_a_liquid_height_under_the_bottom_is_not_immersed(self):
+    sent = self._record_aspirations()
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    await self.pipettes.aspirate(
+      self.wells[:1],
+      piston_volumes=[10.0],
+      liquid_heights=[-0.5],
+      minimum_allowed_z_positions_during=[bottom - 1.0],
+    )
+    self.assertIn(f"zl{round((bottom - 0.5) * 10):04}", sent[-1])
+
   async def test_a_z_touch_ignores_an_immersion_depth_with_a_warning(self):
     sent = self._record_aspirations()
     with self.assertLogs("pylabrobot.hamilton.star.driver.features.pipettes", "WARNING") as logs:
@@ -5443,6 +5494,13 @@ class TestDispenseInSimulation(_SimulatedPlateWithWater):
           await command(self.wells[1:2], **kwargs)
         # Only reads of the tips and pistons go out.
         self.assertEqual([written for written in sent if written[2] not in "RQ"], [])
+
+  async def test_off_dispenses_the_default_immersion_under_the_liquid_height(self):
+    sent = self._record("C0DS")
+    await self.pipettes.dispense(self.wells[:1], piston_volumes=[2.0], liquid_heights=[5.0])
+    bottom = self.wells[0].get_location_wrt(self.deck, "c", "c", "cavity_bottom").z
+    self.assertIn(f"zl{round((bottom + 3.0) * 10):04}", sent[-1])
+    self.assertIn("ip0000", sent[-1])
 
   async def test_a_none_among_immersion_depths_is_the_default(self):
     sent = self._record("C0AS")

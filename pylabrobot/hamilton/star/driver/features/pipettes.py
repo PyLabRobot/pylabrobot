@@ -7001,8 +7001,8 @@ class Pipettes:
         0.0, when None.
       pre_mixes: a `Mix` per container, mixed before the draw, None for no mixing. Its auto
         surface following needs a surface, as the call's.
-      mix_positions_from_liquid_surface: mixing depth under the surface, in mm, per container. 0.0
-        when None.
+      mix_positions_from_liquid_surface: how far under where each tip starts it mixes, in mm, per
+        container. 0.0 when None.
       surface_following_distances: how far each tip follows the sinking surface, in mm. 0.0 when
         None.
       auto_surface_following: follow by how far each batch's draw lowers the surface found, or the
@@ -7281,7 +7281,7 @@ class Pipettes:
       surfaced = [
         job
         for job in jobs
-        if job in searched or (modes[job] == self.LLDMode.OFF and bool(heights[job]))
+        if job in searched or (modes[job] == self.LLDMode.OFF and (heights[job] or 0.0) > 0)
       ]
       starts, immersion, capped = self._get_immersed_starts(
         containers,
@@ -7842,8 +7842,8 @@ class Pipettes:
         class, is a blow-out mode. The class's, else 0.0, when None.
       post_mixes: a `Mix` per container, mixed after the dispense, None for no mixing. Its auto
         surface following needs a surface, as the call's.
-      mix_positions_from_liquid_surface: mixing depth under the surface, in mm, per container. 0.0
-        when None.
+      mix_positions_from_liquid_surface: how far under where each tip starts it mixes, in mm, per
+        container. 0.0 when None.
       settling_times: wait after the dispense, in s. The class's, else 0.0, when None.
       swap_speeds: into the liquid after a search and out of it, in mm/s. The class's, else
         `default_swap_speed`, when None.
@@ -8119,7 +8119,7 @@ class Pipettes:
       surfaced = [
         job
         for job in jobs
-        if job in searched or (modes[job] == self.LLDMode.OFF and bool(heights[job]))
+        if job in searched or (modes[job] == self.LLDMode.OFF and (heights[job] or 0.0) > 0)
       ]
       # A dispense follows the surface up: no following toward the floor.
       starts, immersion, _ = self._get_immersed_starts(

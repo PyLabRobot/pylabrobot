@@ -1867,14 +1867,19 @@ class Head96(Head):
       )
     return start, capped
 
-  def _get_mix_following(self, mix: Mix, container: Container, height: float, share: int) -> Mix:
+  def _get_mix_following(
+    self, mix: Mix, container: Container, height: float, share: int, limit: float
+  ) -> Mix:
     """`mix` with its auto surface following as a distance: what one draw lowers a surface
-    `height` mm over the cavity bottom, `share` channels drawing from `container`."""
+    `height` mm over the cavity bottom, `share` channels drawing from `container`; at most
+    `limit` mm, how far down the tips have to go."""
     if not mix.auto_surface_following:
       return mix
     drop = -self._get_surface_change(container, height, -mix.volume * share)
     return replace(
-      mix, surface_following_distance=round(max(drop, 0.0), 1), auto_surface_following=False
+      mix,
+      surface_following_distance=round(max(min(drop, limit), 0.0), 1),
+      auto_surface_following=False,
     )
 
   def _update_volume_from_surface(
@@ -2319,7 +2324,7 @@ class Head96(Head):
       pre_wetting_volume: drawn and returned first, in uL. The class's, else 0.0, when None.
       pre_mix: mixed before the draw; None for no mixing. Its auto surface following needs a
         surface, as the call's.
-      mix_position_from_liquid_surface: mixing depth under the surface, in mm.
+      mix_position_from_liquid_surface: how far under where the tips start they mix, in mm.
       surface_following_distance: how far the tips follow the sinking surface, in mm.
       auto_surface_following: follow by how far the drawn liquid lowers the surface found, or at
         `liquid_height` under OFF; never below the floor. Refused beside a distance.
@@ -2470,7 +2475,7 @@ class Head96(Head):
         surface,
         floor,
         immersion_depth,
-        searched or bool(liquid_height),
+        searched or (liquid_height or 0.0) > 0,
         surface_following_distance,
       )
       if auto_surface_following:
@@ -2484,7 +2489,8 @@ class Head96(Head):
         )
         start = immersed
       if pre_mix is not None:
-        pre_mix = self._get_mix_following(pre_mix, anchor, height, share)
+        depth = mix_position_from_liquid_surface or 0.0
+        pre_mix = self._get_mix_following(pre_mix, anchor, height, share, immersed - depth - floor)
 
       async def send() -> None:
         await self._aspirate_in_one_move(
@@ -2912,7 +2918,7 @@ class Head96(Head):
         class, is a blow-out mode. The class's, else 0.0, when None.
       post_mix: mixed after the dispense; None for no mixing. Its auto surface following needs
         a surface, as the call's.
-      mix_position_from_liquid_surface: mixing depth under the surface, in mm.
+      mix_position_from_liquid_surface: how far under where the tips start they mix, in mm.
       settling_time: wait after the dispense, in s. The class's, else 0.0, when None.
       swap_speed: into the liquid after a search and out of it, in mm/s. The class's, else
         `default_swap_speed`, when None.
@@ -3070,7 +3076,7 @@ class Head96(Head):
           check_room(RuntimeError)
       # A dispense follows the surface up: no following toward the floor.
       immersed, _ = self._get_immersed_start(
-        anchor, surface, floor, immersion_depth, searched or bool(liquid_height)
+        anchor, surface, floor, immersion_depth, searched or (liquid_height or 0.0) > 0
       )
       if searched:
         # The firmware immerses only after a search of its own: the head goes in here, at the
@@ -3087,7 +3093,10 @@ class Head96(Head):
         surface_following_distance = round(max(min(rise, top - surface), 0.0), 1)
       if post_mix is not None:
         share = len(channels) if containers is None else 1
-        post_mix = self._get_mix_following(post_mix, anchor, height, share)
+        depth = mix_position_from_liquid_surface or 0.0
+        post_mix = self._get_mix_following(
+          post_mix, anchor, height, share, immersed - depth - floor
+        )
 
       async def send() -> None:
         await self._dispense_in_one_move(
