@@ -55,7 +55,8 @@ def hamilton_1_trough_60mL_Vb(name: str) -> Trough:
     size_z=65.5,
     material_z_thickness=1.58,
     through_base_to_container_base=1.0,
-    max_volume=60_000,  # units: µL
+    max_volume=80_000,  # units: µL, measured (last height_volume_data point)
+    nominal_volume=60_000,  # units: µL
     model=hamilton_1_trough_60mL_Vb.__name__,
     bottom_type=TroughBottomType.V,
     height_volume_data=_hamilton_1_trough_60mL_Vb_height_volume_data,
@@ -149,7 +150,8 @@ def hamilton_1_trough_200mL_Vb(name: str) -> Trough:
     size_z=95.0,
     material_z_thickness=1.5,
     through_base_to_container_base=1.2,
-    max_volume=200_000,  # units: µL
+    max_volume=300_000,  # units: µL, measured (last height_volume_data point)
+    nominal_volume=200_000,  # units: µL
     model=hamilton_1_trough_200mL_Vb.__name__,
     bottom_type=TroughBottomType.V,
     height_volume_data=_hamilton_1_trough_200mL_Vb_height_volume_data,
