@@ -2320,7 +2320,8 @@ class Head96(Head):
         `default_immersion_depth` when None, under the surface found or an OFF `liquid_height` over
         0; else 0.0. Capped at the floor, with a warning.
       minimum_allowed_z_position_during: how low the tips may go, in mm on the deck. The cavity
-        bottom when None.
+        bottom when None. Refused over the surface under OFF, unless a negative immersion depth
+        holds the tips there.
       pre_wetting_volume: drawn and returned first, in uL. The class's, else 0.0, when None.
       pre_mix: mixed before the draw; None for no mixing. Its auto surface following needs a
         surface, as the call's.
@@ -2449,6 +2450,14 @@ class Head96(Head):
     floor = (
       bottom if minimum_allowed_z_position_during is None else minimum_allowed_z_position_during
     )
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tips there.
+    if minimum_allowed_z_position_during is not None and not searched:
+      if round(floor, 2) > max(surface, round(surface - (immersion_depth or 0.0), 2)):
+        raise ValueError(
+          f"the minimum height of {floor:.2f} mm holds the tips over the surface in "
+          f"{anchor.name} at {surface:.2f} mm"
+        )
     start = minimum_traverse_height_start
     if not searched:
       await self._require_iswap_parked()
@@ -2904,7 +2913,8 @@ class Head96(Head):
         `default_immersion_depth` when None, under the surface found or an OFF `liquid_height` over
         0; else 0.0. Capped at the floor, with a warning.
       minimum_allowed_z_position_during: how low the tips may go, in mm on the deck. The cavity
-        bottom when None.
+        bottom when None. Refused over the surface under OFF, unless a negative immersion depth
+        holds the tips there.
       transport_air_volume: air pushed out before the liquid, in uL. The class's, else 0.0, when
         None.
       cut_off_speed: the flow the dispense ends at, in uL/s. The class's, else 5.0, when None.
@@ -3058,6 +3068,14 @@ class Head96(Head):
     floor = (
       bottom if minimum_allowed_z_position_during is None else minimum_allowed_z_position_during
     )
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tips there.
+    if minimum_allowed_z_position_during is not None and not searched:
+      if round(floor, 2) > max(surface, round(surface - (immersion_depth or 0.0), 2)):
+        raise ValueError(
+          f"the minimum height of {floor:.2f} mm holds the tips over the surface in "
+          f"{anchor.name} at {surface:.2f} mm"
+        )
     start = minimum_traverse_height_start
     if not searched:
       await self._require_iswap_parked()
