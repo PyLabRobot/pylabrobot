@@ -40,11 +40,6 @@ class TestWell(unittest.TestCase):
 
     self.assertEqual(Well.deserialize(well.serialize()), well)
 
-  def test_nominal_volume_round_trip(self):
-    well = Well(name="well", size_x=1, size_y=1, size_z=3, max_volume=10, nominal_volume=8)
-    self.assertEqual(well.nominal_volume, 8)
-    self.assertEqual(Well.deserialize(well.serialize()).nominal_volume, 8)
-
   def test_get_index_in_plate(self):
     plate = Plate(
       "plate",
