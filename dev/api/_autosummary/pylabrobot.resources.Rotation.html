@@ -622,6 +622,12 @@
 <tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.resources.Rotation.get_rotation_matrix.html#pylabrobot.resources.Rotation.get_rotation_matrix" title="pylabrobot.resources.Rotation.get_rotation_matrix"><code class="xref py py-obj docutils literal notranslate"><span class="pre">get_rotation_matrix</span></code></a>()</p></td>
 <td><p>Return the rotation as a 3x3 matrix.</p></td>
 </tr>
+<tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.resources.Rotation.inverse.html#pylabrobot.resources.Rotation.inverse" title="pylabrobot.resources.Rotation.inverse"><code class="xref py py-obj docutils literal notranslate"><span class="pre">inverse</span></code></a>()</p></td>
+<td><p>The rotation that undoes this one: <code class="docutils literal notranslate"><span class="pre">self</span> <span class="pre">+</span> <span class="pre">self.inverse()</span></code> is no rotation.</p></td>
+</tr>
+<tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.resources.Rotation.relative_to.html#pylabrobot.resources.Rotation.relative_to" title="pylabrobot.resources.Rotation.relative_to"><code class="xref py py-obj docutils literal notranslate"><span class="pre">relative_to</span></code></a>(frame)</p></td>
+<td><p>This rotation along the axes of <code class="code docutils literal notranslate"><span class="pre">frame</span></code>: the rotation <code class="code docutils literal notranslate"><span class="pre">r</span></code> with <code class="docutils literal notranslate"><span class="pre">frame</span> <span class="pre">+</span> <span class="pre">r</span></code> equal to it.</p></td>
+</tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.resources.Rotation.serialize.html#pylabrobot.resources.Rotation.serialize" title="pylabrobot.resources.Rotation.serialize"><code class="xref py py-obj docutils literal notranslate"><span class="pre">serialize</span></code></a>()</p></td>
 <td><p>Serialize using the public Euler-angle representation.</p></td>
 </tr>
