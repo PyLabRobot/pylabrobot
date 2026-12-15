@@ -1,0 +1,6 @@
+pylabrobot.resources.Rotation.relative\_to
+==========================================
+
+.. currentmodule:: pylabrobot.resources
+
+.. automethod:: Rotation.relative_to

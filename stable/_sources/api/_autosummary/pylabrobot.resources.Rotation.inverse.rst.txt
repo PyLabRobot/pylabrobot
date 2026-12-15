@@ -1,0 +1,6 @@
+pylabrobot.resources.Rotation.inverse
+=====================================
+
+.. currentmodule:: pylabrobot.resources
+
+.. automethod:: Rotation.inverse

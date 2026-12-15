@@ -33,6 +33,8 @@ pylabrobot.resources.Rotation
    
       ~Rotation.__init__
       ~Rotation.get_rotation_matrix
+      ~Rotation.inverse
+      ~Rotation.relative_to
       ~Rotation.serialize
    
    
