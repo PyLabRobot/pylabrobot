@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.get\_imager\_id
+=====================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.get_imager_id

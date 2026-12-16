@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.set\_exposure
+===================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.set_exposure

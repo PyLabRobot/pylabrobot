@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.get\_rack\_barcode\_reader
+================================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.get_rack_barcode_reader

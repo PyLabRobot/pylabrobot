@@ -1,0 +1,6 @@
+﻿pylabrobot.ziath.datapaq.parse\_text\_scan
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autofunction:: parse_text_scan

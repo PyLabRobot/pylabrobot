@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.SensorCalibration.pitch
+================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoproperty:: SensorCalibration.pitch

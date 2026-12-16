@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.setup
+===========================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.setup

@@ -1,0 +1,6 @@
+﻿pylabrobot.ziath.express.ZiathExpressError
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoexception:: ZiathExpressError

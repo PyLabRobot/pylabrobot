@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.clear\_last\_detailed\_exception
+======================================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.clear_last_detailed_exception

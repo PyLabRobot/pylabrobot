@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.scan\_image
+=================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.scan_image

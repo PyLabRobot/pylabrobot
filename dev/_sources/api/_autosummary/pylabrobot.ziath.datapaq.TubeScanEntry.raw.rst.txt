@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.TubeScanEntry.raw
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoattribute:: TubeScanEntry.raw

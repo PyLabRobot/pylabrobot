@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.stop
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.stop

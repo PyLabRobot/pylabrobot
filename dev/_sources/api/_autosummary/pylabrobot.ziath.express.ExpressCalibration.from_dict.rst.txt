@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ExpressCalibration.from\_dict
+======================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ExpressCalibration.from_dict

@@ -1,0 +1,6 @@
+﻿pylabrobot.ziath.datapaq.ZiathDataPaqError
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoexception:: ZiathDataPaqError

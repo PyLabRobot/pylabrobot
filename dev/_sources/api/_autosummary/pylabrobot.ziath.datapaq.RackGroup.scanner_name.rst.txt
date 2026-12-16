@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.RackGroup.scanner\_name
+================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoattribute:: RackGroup.scanner_name

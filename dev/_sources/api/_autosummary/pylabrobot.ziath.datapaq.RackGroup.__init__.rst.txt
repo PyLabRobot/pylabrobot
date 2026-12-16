@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.RackGroup.\_\_init\_\_
+===============================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: RackGroup.__init__

@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.is\_scanner\_connected\_for\_uid
+======================================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.is_scanner_connected_for_uid

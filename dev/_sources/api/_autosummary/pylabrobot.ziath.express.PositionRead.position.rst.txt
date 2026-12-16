@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.PositionRead.position
+==============================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoattribute:: PositionRead.position

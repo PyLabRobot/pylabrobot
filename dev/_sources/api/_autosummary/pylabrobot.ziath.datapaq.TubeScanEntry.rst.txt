@@ -1,0 +1,34 @@
+﻿:orphan:
+
+
+pylabrobot.ziath.datapaq.TubeScanEntry
+======================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoclass:: TubeScanEntry
+
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+      :toctree: .
+   
+      ~TubeScanEntry.position
+      ~TubeScanEntry.barcode
+      ~TubeScanEntry.status
+      ~TubeScanEntry.raw
+   
+   
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+      :toctree: .
+   
+      ~TubeScanEntry.__init__
+   
+   

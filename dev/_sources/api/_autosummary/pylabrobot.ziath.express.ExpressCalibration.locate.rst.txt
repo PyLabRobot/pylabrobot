@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ExpressCalibration.locate
+==================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ExpressCalibration.locate
