@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.\_\_init\_\_
+==================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.__init__

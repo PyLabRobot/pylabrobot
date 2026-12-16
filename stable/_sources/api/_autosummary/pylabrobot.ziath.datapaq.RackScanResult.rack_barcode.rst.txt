@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.RackScanResult.rack\_barcode
+=====================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoattribute:: RackScanResult.rack_barcode

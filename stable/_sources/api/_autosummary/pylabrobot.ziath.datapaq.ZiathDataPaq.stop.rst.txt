@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.stop
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.stop

@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ExpressCalibration.imager\_ids
+=======================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoattribute:: ExpressCalibration.imager_ids

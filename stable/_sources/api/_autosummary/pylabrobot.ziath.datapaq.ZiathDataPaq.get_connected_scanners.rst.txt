@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.get\_connected\_scanners
+==============================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.get_connected_scanners

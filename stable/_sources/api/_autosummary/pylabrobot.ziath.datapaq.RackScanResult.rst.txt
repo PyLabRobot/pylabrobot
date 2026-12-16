@@ -1,0 +1,35 @@
+﻿:orphan:
+
+
+pylabrobot.ziath.datapaq.RackScanResult
+=======================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoclass:: RackScanResult
+
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+      :toctree: .
+   
+      ~RackScanResult.date
+      ~RackScanResult.scan_id
+      ~RackScanResult.rack_barcode
+      ~RackScanResult.entries
+   
+   
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+      :toctree: .
+   
+      ~RackScanResult.__init__
+      ~RackScanResult.barcodes
+   
+   

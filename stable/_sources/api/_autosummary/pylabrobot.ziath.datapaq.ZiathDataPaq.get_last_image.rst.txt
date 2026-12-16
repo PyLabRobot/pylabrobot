@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.get\_last\_image
+======================================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.get_last_image

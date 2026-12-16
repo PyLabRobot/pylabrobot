@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.PositionRead.texture
+=============================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoattribute:: PositionRead.texture

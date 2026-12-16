@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.ZiathDataPaq.setup
+===========================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. automethod:: ZiathDataPaq.setup

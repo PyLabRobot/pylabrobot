@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.capture\_images
+=====================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.capture_images

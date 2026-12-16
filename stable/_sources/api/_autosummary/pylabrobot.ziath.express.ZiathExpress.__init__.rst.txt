@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.\_\_init\_\_
+==================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.__init__

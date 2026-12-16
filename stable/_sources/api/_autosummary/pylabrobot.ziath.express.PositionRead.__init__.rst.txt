@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.PositionRead.\_\_init\_\_
+==================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: PositionRead.__init__

@@ -1,0 +1,6 @@
+pylabrobot.ziath.datapaq.RackGroup.uid
+======================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoattribute:: RackGroup.uid

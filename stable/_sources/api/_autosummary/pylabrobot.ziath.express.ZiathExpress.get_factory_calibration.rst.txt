@@ -1,0 +1,6 @@
+pylabrobot.ziath.express.ZiathExpress.get\_factory\_calibration
+===============================================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. automethod:: ZiathExpress.get_factory_calibration

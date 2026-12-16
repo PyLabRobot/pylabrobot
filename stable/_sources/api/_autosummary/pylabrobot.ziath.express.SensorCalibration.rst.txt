@@ -1,0 +1,34 @@
+﻿:orphan:
+
+
+pylabrobot.ziath.express.SensorCalibration
+==========================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoclass:: SensorCalibration
+
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+      :toctree: .
+   
+      ~SensorCalibration.pitch
+      ~SensorCalibration.sensor
+      ~SensorCalibration.coefficients
+   
+   
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+      :toctree: .
+   
+      ~SensorCalibration.__init__
+      ~SensorCalibration.locate
+   
+   

@@ -1,0 +1,33 @@
+﻿:orphan:
+
+
+pylabrobot.ziath.datapaq.RackGroup
+==================================
+
+.. currentmodule:: pylabrobot.ziath.datapaq
+
+.. autoclass:: RackGroup
+
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+      :toctree: .
+   
+      ~RackGroup.uid
+      ~RackGroup.scanner_name
+      ~RackGroup.name
+   
+   
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+      :toctree: .
+   
+      ~RackGroup.__init__
+   
+   

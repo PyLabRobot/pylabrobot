@@ -1,0 +1,34 @@
+﻿:orphan:
+
+
+pylabrobot.ziath.express.ZiathExpress
+=====================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoclass:: ZiathExpress
+
+   
+   
+   
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+      :toctree: .
+   
+      ~ZiathExpress.__init__
+      ~ZiathExpress.calibrate
+      ~ZiathExpress.capture_images
+      ~ZiathExpress.get_factory_calibration
+      ~ZiathExpress.get_imager_id
+      ~ZiathExpress.lights_off
+      ~ZiathExpress.lights_on
+      ~ZiathExpress.scan
+      ~ZiathExpress.set_exposure
+      ~ZiathExpress.setup
+      ~ZiathExpress.stop
+   
+   

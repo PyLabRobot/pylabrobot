@@ -1,0 +1,36 @@
+﻿:orphan:
+
+
+pylabrobot.ziath.express.PositionRead
+=====================================
+
+.. currentmodule:: pylabrobot.ziath.express
+
+.. autoclass:: PositionRead
+
+   
+   
+   .. rubric:: Attributes
+
+   .. autosummary::
+      :toctree: .
+   
+      ~PositionRead.position
+      ~PositionRead.status
+      ~PositionRead.code
+      ~PositionRead.sensor
+      ~PositionRead.method
+      ~PositionRead.texture
+   
+   
+
+   
+   
+   .. rubric:: Methods
+
+   .. autosummary::
+      :toctree: .
+   
+      ~PositionRead.__init__
+   
+   
