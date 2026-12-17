@@ -26,6 +26,7 @@ class Cytation5(_CytationBase):
 
     self.microscope = CytationMicroscope(
       driver=self,
+      model="Cytation 5",
       camera_serial=camera_serial,
       imaging_config=imaging_config,
       use_cam=use_cam,
