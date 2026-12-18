@@ -32,6 +32,7 @@ generic/index
 agilent/index
 azenta/index
 big_bear/index
+biorad/index
 bmg_labtech/index
 brooks/index
 byonoy/index

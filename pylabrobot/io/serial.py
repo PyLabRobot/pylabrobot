@@ -24,11 +24,14 @@ except ImportError as e:
 logger = logging.getLogger(__name__)
 
 
-def find_serial_ports(vid_pid_pairs: Collection[tuple[int, int]]) -> list[str]:
+def find_serial_ports(
+  vid_pid_pairs: Collection[tuple[int, int]], serial_number: Optional[str] = None
+) -> list[str]:
   """Return serial ports matching any of the supplied USB VID/PID pairs.
 
   Args:
     vid_pid_pairs: USB vendor/product identifier pairs to match.
+    serial_number: When given, match only adapters with this USB serial number.
 
   Raises:
     RuntimeError: If pyserial is not installed.
@@ -44,6 +47,7 @@ def find_serial_ports(vid_pid_pairs: Collection[tuple[int, int]]) -> list[str]:
     str(port.device)
     for port in serial.tools.list_ports.comports()
     if (port.vid, port.pid) in identifiers
+    and (serial_number is None or port.serial_number == serial_number)
   ]
 
 
