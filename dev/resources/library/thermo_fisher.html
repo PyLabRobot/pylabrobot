@@ -696,7 +696,7 @@
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p>‘KingFisher 96 deep-well plate’<br>Part no.: 95040450 (non-sterile), 95040460 (sterile)<br><a class="reference external" href="https://www.thermofisher.com/order/catalog/product/95040450">manufacturer website</a><br>Polypropylene; V-bottom; 2000 uL total well volume.<br>Bottom thickness and height-volume calibration still require measurement.</p></td>
+<tr class="row-even"><td><p>‘KingFisher 96 deep-well plate’<br>Part no.: 95040450 (non-sterile), 95040460 (sterile)<br><a class="reference external" href="https://www.thermofisher.com/order/catalog/product/95040450">manufacturer website</a><br>Polypropylene; V-bottom; 2000 uL total well volume.<br>Height-volume calibration still requires measurement.</p></td>
 <td><p><img alt="KingFisher 96 deep-well plate drawing" src="../../_images/thermo_TS_kingfisher_96_wellplate_2000uL_Vb.png" /></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">thermo_TS_kingfisher_96_wellplate_2000uL_Vb</span></code></p></td>
 </tr>
@@ -742,10 +742,9 @@
 for parts 95040450 and 95040460: 127.8 x 85.5 x 44 mm overall, 9 mm well spacing,
 8.3 mm openings, and 42.3 mm cavity depth. The <a class="reference external" href="https://www.thermofisher.com/order/catalog/product/95040450/faqs">manufacturer’s FAQ</a>
 specifies 2000 uL total well volume; this is not an instrument processing-volume limit.</p>
-<p>The drawing leaves the bottom plastic thickness unspecified. Until measured, well origins
-provisionally sit at the inner bottom, 1.7 mm above the plate base, and operations requiring
-<code class="docutils literal notranslate"><span class="pre">material_z_thickness</span></code> remain unsupported. The 1.7 mm offset is not the plastic thickness:
-it also includes the clearance below the well. The rounded square
+<p>The measured vertical thickness of the plastic at the V tip is 0.7 mm
+(<code class="docutils literal notranslate"><span class="pre">material_z_thickness</span></code>). The inner tip sits 1.7 mm above the plate base (44.0 − 42.3 mm),
+so the well origin at the outer tip sits 1.0 mm above the base. The rounded square
 openings are represented by rectangular bounds. Height-volume calibration, stacking pitch,
 and lid geometry are not defined. Verify the physical fit and calibrate liquid heights before
 using this starter definition in a liquid-handling workflow.</p>
