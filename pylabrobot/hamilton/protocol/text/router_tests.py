@@ -12,10 +12,13 @@ ROUTER_LOGGER = "pylabrobot.hamilton.protocol.text.router"
 
 
 class FakeTransport:
-  """A link whose replies are queued by the test, and whose writes can be made to fail."""
+  """A link whose replies are queued by the test, and whose writes can be made to fail.
+
+  A reply that is an exception is raised by `read` instead of returned, as a failed link would.
+  """
 
   def __init__(self, fail_writes: bool = False):
-    self.replies: "queue.Queue[bytes]" = queue.Queue()
+    self.replies: "queue.Queue[Union[bytes, BaseException]]" = queue.Queue()
     self.written: List[bytes] = []
     self.fail_writes = fail_writes
 
@@ -26,9 +29,12 @@ class FakeTransport:
 
   async def read(self) -> bytes:
     try:
-      return self.replies.get(timeout=0.01)
+      reply = self.replies.get(timeout=0.01)
     except queue.Empty:
       raise TimeoutError from None
+    if isinstance(reply, BaseException):
+      raise reply
+    return reply
 
 
 class LoopBoundTransport:
@@ -103,6 +109,56 @@ class TestReplyRouter(unittest.IsolatedAsyncioTestCase):
     finally:
       r.stop()
 
+  async def test_a_reply_without_an_id_reaches_the_command_it_answers(self):
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      first = asyncio.ensure_future(r.send("C0RT", id_=None))
+      second = asyncio.ensure_future(r.send("C0RW", id_=None))
+      await asyncio.sleep(0.05)
+      transport.replies.put(b"C0RWer00/00rw000")
+      self.assertEqual(await asyncio.wait_for(second, 2), "C0RWer00/00rw000")
+      self.assertFalse(first.done())
+
+      transport.replies.put(b"C0RTer00/00rt0")
+      self.assertEqual(await asyncio.wait_for(first, 2), "C0RTer00/00rt0")
+      self.assertEqual(r._waiting_tasks, [])
+    finally:
+      r.stop()
+
+  async def test_tagged_reply_skips_an_untagged_command_with_the_same_code(self):
+    """Only a command with the matching id can consume a tagged reply."""
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      untagged = asyncio.create_task(r.send("C0RT", id_=None))
+      tagged = asyncio.create_task(r.send("C0RTid0010", id_=10))
+      await asyncio.sleep(0)
+      transport.replies.put(b"C0RTid0010er00/00rt1")
+      self.assertEqual(await asyncio.wait_for(tagged, 2), "C0RTid0010er00/00rt1")
+      self.assertFalse(untagged.done())
+      transport.replies.put(b"C0RTer00/00rt0")
+      self.assertEqual(await asyncio.wait_for(untagged, 2), "C0RTer00/00rt0")
+    finally:
+      r.stop()
+
+  async def test_an_invalid_line_does_not_kill_the_threaded_reader(self):
+    """A well-formed reply can still reach its caller after a decoding error."""
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      transport.replies.put(b"\xff")
+      transport.replies.put(b"C0RTid0010er00/00rt1")
+      with self.assertLogs(ROUTER_LOGGER, level="WARNING") as logs:
+        result = await asyncio.wait_for(r.send("C0RTid0010", id_=10), 2)
+      self.assertIn("Could not decode", logs.output[0])
+      self.assertEqual(result, "C0RTid0010er00/00rt1")
+    finally:
+      r.stop()
+
   async def test_an_error_reply_raises_on_its_command(self):
     transport = FakeTransport()
     r = router(transport)
@@ -133,6 +189,27 @@ class TestReplyRouter(unittest.IsolatedAsyncioTestCase):
       with self.assertRaises(ConnectionError):
         await r.send("C0QWid0005", id_=5)
       self.assertEqual(r._waiting_tasks, [])
+    finally:
+      r.stop()
+
+  async def test_a_failed_read_fails_the_waiting_commands_and_the_reading_goes_on(self):
+    transport = FakeTransport()
+    r = router(transport)
+    r.start()
+    try:
+      first = asyncio.ensure_future(r.send("C0QWid0010", id_=10))
+      second = asyncio.ensure_future(r.send("C0RTid0011", id_=11))
+      await asyncio.sleep(0.05)
+      transport.replies.put(ConnectionError("the device was disconnected"))
+      for sent in (first, second):
+        with self.assertRaisesRegex(ConnectionError, "the device was disconnected"):
+          await asyncio.wait_for(sent, 2)
+      self.assertEqual(r._waiting_tasks, [])
+
+      after = asyncio.ensure_future(r.send("C0QWid0012", id_=12))
+      await asyncio.sleep(0.05)
+      transport.replies.put(b"C0QWid0012er00/00qw1")
+      self.assertEqual(await asyncio.wait_for(after, 2), "C0QWid0012er00/00qw1")
     finally:
       r.stop()
 
