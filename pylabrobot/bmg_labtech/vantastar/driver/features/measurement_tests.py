@@ -4,12 +4,14 @@ PyLabRobot plate, and the order of measured wells."""
 import unittest
 from typing import Any, Dict, List
 
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  encode_reading_mode,
+  get_measured_wells,
+  get_plate_geometry,
+)
 from pylabrobot.bmg_labtech.vantastar.driver.features.measurement import (
   MeasurementSettings,
   ShakeSettings,
-  _get_measured_wells,
-  encode_reading_mode,
-  get_plate_geometry,
 )
 from pylabrobot.resources import cor_96_wellplate_2mL_Vb, cor_96_wellplate_360uL_Fb
 
@@ -37,7 +39,7 @@ class PlateTests(unittest.TestCase):
     """Measured wells come in the reader's data order, row by row, as 0-based (row, column)."""
     plate = cor_96_wellplate_360uL_Fb(name="plate")
     wells = plate.get_items(["B2", "A3", "A1"])
-    self.assertEqual(_get_measured_wells(plate, wells), [(0, 0), (0, 2), (1, 1)])
+    self.assertEqual(get_measured_wells(plate, wells), [(0, 0), (0, 2), (1, 1)])
 
 
 class SettingsTests(unittest.TestCase):

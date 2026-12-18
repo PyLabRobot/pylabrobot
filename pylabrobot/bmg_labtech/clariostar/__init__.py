@@ -28,3 +28,4 @@ from .driver import (
   ShakeSettings,
   TemperatureController,
 )
+from .firmware2 import CLARIOstarFirmware2Device, CLARIOstarPlusFirmware2

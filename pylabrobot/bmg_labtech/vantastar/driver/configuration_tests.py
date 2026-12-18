@@ -4,6 +4,7 @@ and the recording saved from it."""
 import os
 import unittest
 
+from pylabrobot.bmg_labtech.protocol.responses import split_reply
 from pylabrobot.bmg_labtech.vantastar.driver.configuration import (
   SERIAL_NUMBER_PLACEHOLDER,
   VANTAstarConfiguration,
@@ -14,7 +15,6 @@ from pylabrobot.bmg_labtech.vantastar.driver.configuration import (
   parse_hardware_info,
   read_configuration,
 )
-from pylabrobot.bmg_labtech.vantastar.driver.responses import split_reply
 
 RECORDING_VANTASTAR = os.path.join(
   os.path.dirname(__file__), "recordings", "vantastar_1_12_temperature_controller.json"

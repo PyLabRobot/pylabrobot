@@ -28,6 +28,34 @@ from pylabrobot.bmg_labtech.protocol.framing import (
   usb_packet_type,
   usb_wrap_payload,
 )
+from pylabrobot.bmg_labtech.protocol.measurement import (
+  STANDARD_96,
+  Corner,
+  MonochromatorSettings,
+  PlateGeometry,
+  ReadingDirection,
+  WellScan,
+  encode_focal_height,
+  encode_hundredth_mm,
+  encode_monochromator,
+  encode_plate_geometry,
+  encode_reading_mode,
+  encode_tenth_nm,
+  encode_well_mask,
+  encode_well_scan,
+)
+from pylabrobot.bmg_labtech.protocol.responses import (
+  TIME_DATA_ID,
+  GainFocus,
+  MwBlockStatus,
+  ZProfileData,
+  parse_gain_data,
+  parse_mw_block_data,
+  parse_run_time,
+  parse_well_list,
+  parse_z_profile,
+  split_reply,
+)
 from pylabrobot.io.usb import USB
 
 from .configuration import (
@@ -50,42 +78,11 @@ from .features.absorbance import Absorbance
 from .features.drawer import Drawer
 from .features.fluorescence import Fluorescence
 from .features.luminescence import Luminescence
-from .features.measurement import (
-  DEFAULT_APERTURE_DISTANCE,
-  STANDARD_96,
-  Corner,
-  MonochromatorSettings,
-  PlateGeometry,
-  ReadingDirection,
-  WellScan,
-  _focal_height_bytes,
-  _hundredth_mm,
-  _tenth_nm,
-  encode_monochromator,
-  encode_plate_geometry,
-  encode_reading_mode,
-  encode_well_mask,
-  encode_well_scan,
-)
+from .features.measurement import DEFAULT_APERTURE_DISTANCE
 from .features.shaker import Shaker
 from .features.temperature_controller import TemperatureController
 from .framing import DEVICE_ID, HOST_ACKNOWLEDGEMENT, get_packet_value, is_acceptance
-from .responses import (
-  CONFIRMATION_ID,
-  TIME_DATA_ID,
-  GainFocus,
-  MeasurementData,
-  MwBlockStatus,
-  ZProfileData,
-  parse_confirmation,
-  parse_gain_data,
-  parse_measurement_data,
-  parse_mw_block_data,
-  parse_run_time,
-  parse_well_list,
-  parse_z_profile,
-  split_reply,
-)
+from .responses import CONFIRMATION_ID, MeasurementData, parse_confirmation, parse_measurement_data
 
 logger = logging.getLogger(__name__)
 
@@ -777,7 +774,7 @@ class VANTAstarDriver:
     """
     optics = (
       bytes([len(wavelengths)])
-      + b"".join(_tenth_nm(w) for w in wavelengths)
+      + b"".join(encode_tenth_nm(w) for w in wavelengths)
       + (100).to_bytes(2, "big")  # wavelength resolution, 10.0 nm
       + self._encode_absorbance_references()
     )
@@ -830,9 +827,9 @@ class VANTAstarDriver:
     """
     optics = (
       b"\x00"
-      + _tenth_nm(start_wavelength)
-      + _tenth_nm(end_wavelength)
-      + _tenth_nm(step_size)
+      + encode_tenth_nm(start_wavelength)
+      + encode_tenth_nm(end_wavelength)
+      + encode_tenth_nm(step_size)
       + self._encode_absorbance_references()
     )
     return (
@@ -886,7 +883,7 @@ class VANTAstarDriver:
     if len(gains) != len(monochromators):
       raise ValueError(f"{len(monochromators)} chromatics but {len(gains)} gains")
     optics = (
-      _focal_height_bytes(focal_height)
+      encode_focal_height(focal_height)
       + b"\x00"  # chromatic configuration
       + len(monochromators).to_bytes(2, "big")
       + (0).to_bytes(2, "big")
@@ -956,7 +953,7 @@ class VANTAstarDriver:
     if not 2 <= points <= 0xFFFF:
       raise ValueError(f"a scan has 2-65535 points, got {points}")
     optics = (
-      _focal_height_bytes(focal_height)
+      encode_focal_height(focal_height)
       + bytes([_FLUORESCENCE_SCAN])
       + points.to_bytes(2, "big")
       + (0).to_bytes(2, "big")
@@ -1014,7 +1011,7 @@ class VANTAstarDriver:
     if gains is not None and len(gains) != len(monochromators):
       raise ValueError(f"{len(monochromators)} chromatics but {len(gains)} gains")
     optics = (
-      _hundredth_mm(aperture_distance)
+      encode_hundredth_mm(aperture_distance)
       + b"\x00"  # chromatic configuration
       + len(monochromators).to_bytes(2, "big")
       + (0).to_bytes(2, "big")
@@ -1273,7 +1270,7 @@ class VANTAstarDriver:
       + bytes([_USE_FOCUS_ADJUST if adjust_focus else 0x00])  # fluorescence
       + bytes([flags])
       + bytes([_FOCAL_CURVE_FLAGS])
-      + _focal_height_bytes(focal_height)
+      + encode_focal_height(focal_height)
       + (_FOCUS_SCAN_START if adjust_focus else _FOCUS_SCAN_START_UNUSED).to_bytes(2, "big")
       + round(focal_height_step * 100).to_bytes(2, "big")
       + _FOCUS_SCAN_STOP.to_bytes(2, "big")

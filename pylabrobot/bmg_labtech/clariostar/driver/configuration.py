@@ -11,7 +11,8 @@ logger = logging.getLogger(__name__)
 INIT_REPLY_TYPE = 0x13
 
 # The 1.x firmware whose replies are read, as (lowest, highest) firmware number x 1000. Older
-# firmware is untested; 2.x (the line with native USB) lays its replies out differently.
+# firmware is untested; 2.x (the line with native USB) lays its replies out differently, and
+# `pylabrobot.bmg_labtech.clariostar.firmware2` reads them (`FIRMWARE_2_RANGE`).
 FIRMWARE_1_RANGE = (1300, 1999)
 
 _BARCODE_READER_TYPES = {0: "SE 923", 1: "CSE 600", 2: "SE 955", 3: "SE 965"}

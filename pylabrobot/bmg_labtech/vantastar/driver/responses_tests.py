@@ -7,18 +7,20 @@ import os
 import unittest
 from typing import Any, Dict
 
-from pylabrobot.bmg_labtech.vantastar.driver.responses import (
-  compute_optical_densities,
-  compute_spectrum_optical_densities,
+from pylabrobot.bmg_labtech.protocol.responses import (
   is_measurement_page,
-  parse_confirmation,
   parse_gain_data,
-  parse_measurement_data,
   parse_mw_block_data,
   parse_run_time,
   parse_well_list,
   parse_z_profile,
   split_reply,
+)
+from pylabrobot.bmg_labtech.vantastar.driver.responses import (
+  compute_optical_densities,
+  compute_spectrum_optical_densities,
+  parse_confirmation,
+  parse_measurement_data,
 )
 
 
