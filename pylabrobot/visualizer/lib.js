@@ -4632,8 +4632,6 @@ window.addEventListener("load", function () {
 
   // Fuzzy search on resources
   function fuzzyMatch(query, text) {
-    query = query.toLowerCase();
-    text = text.toLowerCase();
     var qi = 0;
     for (var ti = 0; ti < text.length && qi < query.length; ti++) {
       if (text[ti] === query[qi]) qi++;
@@ -4642,13 +4640,12 @@ window.addEventListener("load", function () {
   }
 
   function fuzzyScore(query, text) {
-    query = query.toLowerCase();
-    text = text.toLowerCase();
+    if (!text) return 0;
     // Prioritize: exact match > starts with > contains > fuzzy
     if (text === query) return 4;
     if (text.startsWith(query)) return 3;
     if (text.indexOf(query) !== -1) return 2;
-    return 1;
+    return fuzzyMatch(query, text) ? 1 : 0;
   }
 
   // Collect all resources with a sort key matching the Workcell Tree display order.
@@ -4757,22 +4754,27 @@ window.addEventListener("load", function () {
 
     for (var ri = 0; ri < allResources.length; ri++) {
       var resource = allResources[ri];
-      var name = resource.name;
       if (!resource) continue;
       if (!showWells && resource instanceof Container) continue;
       if (!showTips && resource instanceof TipSpot) continue;
       if (!showSites && isResourceHolder(resource)) continue;
       var allMatch = true;
       var totalScore = 0;
+      var name = resource.name.toLowerCase();
+      var type = (resource.resourceType || "").toLowerCase();
+      var model = (resource.model || "").toLowerCase();
       for (var i = 0; i < terms.length; i++) {
-        if (fuzzyMatch(terms[i], name)) {
-          totalScore += fuzzyScore(terms[i], name);
-        } else if (fuzzyMatch(terms[i], resource.resourceType || "")) {
-          totalScore += fuzzyScore(terms[i], resource.resourceType || "");
-        } else {
+        // Count each term once, using its strongest match across fields.
+        var score = Math.max(
+          fuzzyScore(terms[i], name),
+          fuzzyScore(terms[i], type),
+          fuzzyScore(terms[i], model)
+        );
+        if (!score) {
           allMatch = false;
           break;
         }
+        totalScore += score;
       }
       if (allMatch) matches.push({ resource: resource, score: totalScore, order: ri });
     }
@@ -4795,7 +4797,7 @@ window.addEventListener("load", function () {
       var nameSpan = document.createElement("span");
       nameSpan.className = "tree-node-name";
       nameSpan.textContent = res.name;
-      nameSpan.title = res.name + " (" + (res.resourceType || "") + ")";
+      nameSpan.title = res.name + " (" + (res.resourceType || "") + ")" + (res.model ? " — " + res.model : "");
 
       var typeSpan = document.createElement("span");
       typeSpan.className = "tree-node-type";
