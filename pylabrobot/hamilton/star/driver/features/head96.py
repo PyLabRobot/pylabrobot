@@ -12,6 +12,7 @@ from typing import (
   Dict,
   List,
   Literal,
+  Mapping,
   Optional,
   Sequence,
   Tuple,
@@ -27,6 +28,7 @@ from pylabrobot.hamilton.liquid_class_resolver import (
   from_class,
 )
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
+from pylabrobot.hamilton.star.driver.deprecated_ranges import deprecated_range_in_tenths
 from pylabrobot.hamilton.star.driver.errors import STARFirmwareError
 from pylabrobot.hamilton.star.driver.features.head import Head, HeadConfiguration
 from pylabrobot.hamilton.star.driver.lld_mode import LLDMode
@@ -112,20 +114,20 @@ class Head96Configuration(HeadConfiguration):
   # mount tips against it.
   dispensing_drive_position_before_rack_pickup: float = 218.19
 
-  # The master's aspirate and dispense fields for this head: volumes in 0.1 uL, speeds in
-  # 0.1 uL/s or 0.1 mm/s, distances in 0.1 mm, times in 0.1 s.
-  pipetting_volume_range_increments: Tuple[int, int] = (0, 11_500)
-  pipetting_speed_range_increments: Tuple[int, int] = (3, 5_000)
-  pipetting_distance_range_increments: Tuple[int, int] = (0, 3_425)
-  immersion_depth_range_increments: Tuple[int, int] = (0, 3_600)
-  surface_following_distance_range_increments: Tuple[int, int] = (0, 990)
-  swap_speed_range_increments: Tuple[int, int] = (3, 1_000)
-  transport_air_volume_range_increments: Tuple[int, int] = (0, 500)
-  stop_back_volume_range_increments: Tuple[int, int] = (0, 999)
-  side_touch_off_distance_range_increments: Tuple[int, int] = (0, 45)
-  settling_time_range_increments: Tuple[int, int] = (0, 99)
+  # The master's aspirate and dispense fields for this head.
+  pipetting_volume_range: Tuple[float, float] = (0.0, 1_150.0)
+  pipetting_speed_range: Tuple[float, float] = (0.3, 500.0)
+  pipetting_distance_range: Tuple[float, float] = (0.0, 342.5)
+  immersion_depth_range: Tuple[float, float] = (0.0, 99.0)
+  surface_following_distance_range: Tuple[float, float] = (0.0, 99.0)
+  swap_speed_range: Tuple[float, float] = (0.3, 100.0)
+  transport_air_volume_range: Tuple[float, float] = (0.0, 50.0)
+  stop_back_volume_range: Tuple[float, float] = (0.0, 99.9)
+  side_touch_off_distance_range: Tuple[float, float] = (0.0, 4.5)
+  settling_time_range: Tuple[float, float] = (0.0, 9.9)
   mix_cycles_range: Tuple[int, int] = (0, 99)
-  second_section_ratio_range_increments: Tuple[int, int] = (0, 10_000)
+  # The ratio times 1000.
+  second_section_ratio_range: Tuple[float, float] = (0.0, 1_000.0)
   lld_sensitivity_range: Tuple[int, int] = (1, 4)
   limit_curve_index_range: Tuple[int, int] = (0, 999)
 
@@ -249,6 +251,24 @@ class Head96Configuration(HeadConfiguration):
     increments = 300000 if self.firmware_year >= 2010 else 100000
     return self.squeezer_drive_increments_to_mm(increments)
 
+  # -- deprecated --------------------------------------------------------------------------------
+
+  pipetting_volume_range_increments = deprecated_range_in_tenths("pipetting_volume_range")
+  pipetting_speed_range_increments = deprecated_range_in_tenths("pipetting_speed_range")
+  pipetting_distance_range_increments = deprecated_range_in_tenths("pipetting_distance_range")
+  immersion_depth_range_increments = deprecated_range_in_tenths("immersion_depth_range")
+  surface_following_distance_range_increments = deprecated_range_in_tenths(
+    "surface_following_distance_range"
+  )
+  swap_speed_range_increments = deprecated_range_in_tenths("swap_speed_range")
+  transport_air_volume_range_increments = deprecated_range_in_tenths("transport_air_volume_range")
+  stop_back_volume_range_increments = deprecated_range_in_tenths("stop_back_volume_range")
+  side_touch_off_distance_range_increments = deprecated_range_in_tenths(
+    "side_touch_off_distance_range"
+  )
+  settling_time_range_increments = deprecated_range_in_tenths("settling_time_range")
+  second_section_ratio_range_increments = deprecated_range_in_tenths("second_section_ratio_range")
+
 
 class Head96(Head):
   """The 96-head.
@@ -259,8 +279,10 @@ class Head96(Head):
 
   configuration: Head96Configuration
 
-  # cLLD search speed, in mm/s.
-  default_clld_search_speed: float = 10.0
+  # Behind `default_lld_search_speed`, in mm/s.
+  _default_lld_search_speed: float = 10.0
+  # Behind `default_approach_speed`, in mm/s.
+  _default_approach_speed: float = 80.0
   # cLLD search acceleration, in mm/s2.
   default_clld_acceleration: float = 300.0
   # cLLD edge steepness, 0 to 1023.
@@ -269,18 +291,15 @@ class Head96(Head):
   default_clld_detection_drop: int = 2
   # How far the head moves after detection, in mm; positive up.
   default_clld_post_detection_distance: float = 2.0
-  # Mix: down to just above the well, in mm/s.
-  default_mix_descent_speed: float = 80.0
-  # Mix: into and out of the well, in mm/s.
-  default_mix_swap_speed: float = 5.0
   # Mix: air drawn above the well and expelled there after, in uL.
   default_mix_blow_out_air_volume: float = 5.0
   # Mix: how far above the well top the swap into it starts, in mm.
   mix_swap_start_clearance: float = 5.0
-  # Mix under cLLD: how far below the surface found the tips mix, in mm.
-  default_mix_position_from_liquid_surface: float = 2.0
-  # Aspirate under cLLD: how far below the surface found the tips draw, in mm.
-  default_aspirate_immersion_depth: float = 2.0
+  # Behind `default_swap_speed`, in mm/s.
+  _default_swap_speed: float = 4.0
+  # Aspirate, dispense and mix: how far under a surface the tips go, found or an OFF liquid height
+  # over 0, in mm, unless the call gives it; no lower than the floor.
+  default_immersion_depth: float = 2.0
   # Where `default_dispensing_drive_speed` and `default_dispensing_drive_acceleration` start.
   _default_dispensing_drive_speed: Optional[float] = 250.0
   _default_dispensing_drive_acceleration: Optional[float] = 17000.0
@@ -297,6 +316,150 @@ class Head96(Head):
     # The tip each channel last picked up, and the spot it came from, by channel name:
     # `return_tips` puts a tip back there, on whichever channel that same tip is now.
     self._tip_pick_up_spots: Dict[str, Tuple[Tip, TipSpot]] = {}
+
+  @property
+  def default_lld_search_speed(self) -> float:
+    """In mm/s: of the cLLD search, where the call gives no search speed. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_lld_search_speed
+
+  @default_lld_search_speed.setter
+  def default_lld_search_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_lld_search_speed must be between {low} and {high}, is {speed}")
+    self._default_lld_search_speed = speed
+
+  @property
+  def default_approach_speed(self) -> float:
+    """In mm/s: down to a cLLD search's start, or to just above the well of an OFF mix. Checked
+    against `configuration.z_speed_range` when assigned."""
+    return self._default_approach_speed
+
+  @default_approach_speed.setter
+  def default_approach_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_approach_speed must be between {low} and {high}, is {speed}")
+    self._default_approach_speed = speed
+
+  @property
+  def default_swap_speed(self) -> float:
+    """In mm/s: into and out of the liquid where neither the call nor a liquid class gives a swap
+    speed. Checked against `configuration.swap_speed_range` when assigned."""
+    return self._default_swap_speed
+
+  @default_swap_speed.setter
+  def default_swap_speed(self, speed: float) -> None:
+    low, high = self.configuration.swap_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_swap_speed must be between {low} and {high}, is {speed}")
+    self._default_swap_speed = speed
+
+  @property
+  def default_aspirate_immersion_depth(self) -> float:
+    """Deprecated, removed in March 2027; give `default_immersion_depth`."""
+    warnings.warn(
+      "`default_aspirate_immersion_depth` is deprecated and will be removed in March 2027: "
+      "give `default_immersion_depth`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_immersion_depth
+
+  @default_aspirate_immersion_depth.setter
+  def default_aspirate_immersion_depth(self, value: float) -> None:
+    warnings.warn(
+      "`default_aspirate_immersion_depth` is deprecated and will be removed in March 2027: "
+      "give `default_immersion_depth`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_immersion_depth = value
+
+  @property
+  def default_mix_position_from_liquid_surface(self) -> float:
+    """Deprecated, removed in March 2027; give `default_immersion_depth`."""
+    warnings.warn(
+      "`default_mix_position_from_liquid_surface` is deprecated and will be removed in March 2027: "
+      "give `default_immersion_depth`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_immersion_depth
+
+  @default_mix_position_from_liquid_surface.setter
+  def default_mix_position_from_liquid_surface(self, value: float) -> None:
+    warnings.warn(
+      "`default_mix_position_from_liquid_surface` is deprecated and will be removed in March 2027: "
+      "give `default_immersion_depth`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_immersion_depth = value
+
+  @property
+  def default_mix_swap_speed(self) -> float:
+    """Deprecated, removed in March 2027; give `default_swap_speed`."""
+    warnings.warn(
+      "`default_mix_swap_speed` is deprecated and will be removed in March 2027: give "
+      "`default_swap_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_swap_speed
+
+  @default_mix_swap_speed.setter
+  def default_mix_swap_speed(self, value: float) -> None:
+    warnings.warn(
+      "`default_mix_swap_speed` is deprecated and will be removed in March 2027: give "
+      "`default_swap_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_swap_speed = value
+
+  @property
+  def default_clld_search_speed(self) -> float:
+    """Deprecated, removed in March 2027; give `default_lld_search_speed`."""
+    warnings.warn(
+      "`default_clld_search_speed` is deprecated and will be removed in March 2027: give "
+      "`default_lld_search_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_lld_search_speed
+
+  @default_clld_search_speed.setter
+  def default_clld_search_speed(self, value: float) -> None:
+    warnings.warn(
+      "`default_clld_search_speed` is deprecated and will be removed in March 2027: give "
+      "`default_lld_search_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_lld_search_speed = value
+
+  @property
+  def default_mix_descent_speed(self) -> float:
+    """Deprecated, removed in March 2027; give `default_approach_speed`."""
+    warnings.warn(
+      "`default_mix_descent_speed` is deprecated and will be removed in March 2027: give "
+      "`default_approach_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    return self.default_approach_speed
+
+  @default_mix_descent_speed.setter
+  def default_mix_descent_speed(self, value: float) -> None:
+    warnings.warn(
+      "`default_mix_descent_speed` is deprecated and will be removed in March 2027: give "
+      "`default_approach_speed`",
+      DeprecationWarning,
+      stacklevel=2,
+    )
+    self.default_approach_speed = value
 
   # -- session / discovery -------------------------------------------------------------------------
 
@@ -932,8 +1095,8 @@ class Head96(Head):
     Args:
       end_position: stop disc height it goes no lower than, in mm.
       start_position: stop disc height the search starts from, in mm.
-      approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      approach_speed: to the search start, in mm/s. `default_approach_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       acceleration: in mm/s2. `default_clld_acceleration` when None.
       current_limit: `z_drive_current_limit_default` when None.
       lld_sensor: which cLLD sensors trigger.
@@ -959,9 +1122,9 @@ class Head96(Head):
     if post_detection_trajectory not in (0, 1):
       raise ValueError(f"post_detection_trajectory must be 0 or 1, is {post_detection_trajectory}")
     if approach_speed is None:
-      approach_speed = c.z_drive_speed_default
+      approach_speed = self.default_approach_speed
     if search_speed is None:
-      search_speed = self.default_clld_search_speed
+      search_speed = self.default_lld_search_speed
     if acceleration is None:
       acceleration = self.default_clld_acceleration
     if current_limit is None:
@@ -1033,8 +1196,8 @@ class Head96(Head):
       search_start_position: tip bottom height to search from, in mm. The highest when None.
       search_end_position: lowest tip bottom height, in mm. The lowest when None.
       tip_overhang: tips below the stop disc, in mm. Measured when None.
-      approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      approach_speed: to the search start, in mm/s. `default_approach_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       acceleration: in mm/s2. `default_clld_acceleration` when None.
       current_limit: `z_drive_current_limit_default` when None.
       lld_sensor: which cLLD sensors trigger.
@@ -1105,8 +1268,8 @@ class Head96(Head):
       bottom: the cavity bottom, in deck mm.
       top: the container's top, in deck mm.
       lld_sensor: which cLLD sensors trigger.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
-      approach_speed: to the search start, in mm/s. `z_drive_speed_default` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
+      approach_speed: to the search start, in mm/s. `default_approach_speed` when None.
 
     Returns:
       The surface's height, tip bottom on the deck in mm; None when nothing was found.
@@ -1150,7 +1313,7 @@ class Head96(Head):
       resource: a plate (well A1, or its one well), a container, or wells (the first).
       offset: added to where head channel A1 goes, in mm; its z is not used.
       lld_sensor: which cLLD sensors trigger.
-      search_speed: in mm/s. `default_clld_search_speed` when None.
+      search_speed: in mm/s. `default_lld_search_speed` when None.
       n_replicates: how many searches; the heights are averaged.
       minimum_traverse_height_start: tip bottom raised to before the move, in mm. Safe Z when None.
       minimum_traverse_height_end: where the tips are left, in mm. Safe Z when None.
@@ -1534,23 +1697,79 @@ class Head96(Head):
       )
     return volume, round(hlc.compute_corrected_volume(volume), 2), hlc
 
-  def _check_pipetting_fields(
+  def _check_pipetting_settings(
+    self, settings: Mapping[str, Optional[float]], mix: Optional[Mix]
+  ) -> None:
+    """Raise unless the firmware takes every setting of an aspirate or dispense.
+
+    Args:
+      settings: by name. None is the command's own default.
+      mix: the pre- or post-mix, or None.
+
+    Raises:
+      ValueError: Settings out of range, all of them named.
+    """
+    c = self.configuration
+    volume, speed = c.pipetting_volume_range, c.pipetting_speed_range
+    distance = c.pipetting_distance_range
+    following = c.surface_following_distance_range
+    deepest = c.immersion_depth_range[1]
+    ranges: Dict[str, Tuple[float, float]] = {
+      "piston_volume": volume,
+      "flow_rate": speed,
+      "cut_off_speed": speed,
+      "stop_back_volume": c.stop_back_volume_range,
+      "transport_air_volume": c.transport_air_volume_range,
+      "blow_out_air_volume": volume,
+      "pre_wetting_volume": volume,
+      "side_touch_off_distance": c.side_touch_off_distance_range,
+      "swap_speed": c.swap_speed_range,
+      "settling_time": c.settling_time_range,
+      "mix volume": volume,
+      "mix repetitions": c.mix_cycles_range,
+      "mix flow rate": speed,
+      "mix surface following": following,
+      "mix_position_from_liquid_surface": following,
+      "immersion_depth": (-deepest, deepest),
+      "surface_following_distance": following,
+      "pull_out_distance_transport_air": distance,
+      "second_section_height": distance,
+      "second_section_ratio": c.second_section_ratio_range,
+      "clld_sensitivity": c.lld_sensitivity_range,
+      "limit_curve_index": c.limit_curve_index_range,
+    }
+    given = dict(settings)
+    if mix is not None:
+      given["mix volume"] = mix.volume
+      given["mix repetitions"] = mix.repetitions
+      given["mix flow rate"] = mix.flow_rate
+      given["mix surface following"] = mix.surface_following_distance
+    errors: List[str] = []
+    for name, value in given.items():
+      if value is None:
+        continue
+      low, high = ranges[name]
+      # The firmware takes one decimal.
+      if not low <= round(value * 10) / 10 <= high:
+        errors.append(f"{name} must be between {low} and {high}, is {value}")
+    if errors:
+      raise ValueError("Invalid 96-head parameters:\n" + "\n".join(errors))
+
+  def _check_pipetting_positions(
     self,
     overhang: float,
     location: Coordinate,
     heights: Dict[str, float],
-    fields: List[Tuple[str, int, Tuple[int, int]]],
   ) -> None:
-    """Raise unless a head aspirate or dispense may be sent as planned.
+    """Raise unless the tips reach every height of a head aspirate or dispense.
 
     Args:
       overhang: the tips' overhang below the stop disc, in mm.
       location: where head channel A1 goes, in deck mm.
       heights: tip bottom heights by name, in deck mm.
-      fields: name, value in firmware units, and its (lowest, highest).
 
     Raises:
-      ValueError: A position out of reach, or a field out of its range.
+      ValueError: A position out of reach.
     """
     c = self.configuration
     self._check_reachable("x", location.x)
@@ -1563,9 +1782,6 @@ class Head96(Head):
     for name, z in heights.items():
       if not low <= z <= high:
         errors.append(f"{name} must be between {low} and {high} mm, is {z}")
-    for name, value, (lowest, highest) in fields:
-      if not lowest <= value <= highest:
-        errors.append(f"{name} must be between {lowest} and {highest}, is {value}")
     if errors:
       raise ValueError("Invalid 96-head parameters:\n" + "\n".join(errors))
 
@@ -1604,14 +1820,66 @@ class Head96(Head):
     held = container.compute_volume_from_height(height)
     return round(container.compute_height_from_volume(max(held + volume, 0.0)) - height, 1)
 
-  def _get_mix_following(self, mix: Mix, container: Container, height: float, share: int) -> Mix:
+  def _get_immersed_start(
+    self,
+    container: Container,
+    surface: float,
+    floor: float,
+    immersion_depth: Optional[float],
+    surfaced: bool,
+    following: float = 0.0,
+  ) -> Tuple[float, float]:
+    """Where the tips start, `immersion_depth` under the surface, and how far they follow it down:
+    an immersion takes neither under the floor, with a warning.
+
+    The firmware immerses only after a search of its own, and its LLD is always off: the driver
+    sends the start height and an immersion depth of 0.
+
+    Args:
+      container: for the message.
+      surface: in mm on the deck.
+      floor: the lowest the tips may go, in mm on the deck.
+      immersion_depth: in mm. When None, `default_immersion_depth` where there is liquid under the
+        surface, else 0.0.
+      surfaced: whether there is: a surface found, or an OFF liquid height over 0.
+      following: how far the tips are to follow the surface down, in mm.
+
+    Returns:
+      The start height in mm on the deck, and the following in mm.
+    """
+    if immersion_depth is None:
+      immersion_depth = self.default_immersion_depth if surfaced else 0.0
+    wanted = round(surface - immersion_depth, 2)
+    start = max(wanted, floor) if surfaced or immersion_depth else wanted
+    capped = following
+    if immersion_depth:
+      capped = max(min(following, int((start - floor) * 10 + 1e-9) / 10), 0.0)
+    if start > wanted or capped < following - 1e-9:
+      logger.warning(
+        "the tips in %s are capped at %.2f mm: immersion depth %.2f -> %.2f mm, surface "
+        "following %.1f -> %.1f mm",
+        container.name,
+        floor,
+        immersion_depth,
+        surface - start,
+        following,
+        capped,
+      )
+    return start, capped
+
+  def _get_mix_following(
+    self, mix: Mix, container: Container, height: float, share: int, limit: float
+  ) -> Mix:
     """`mix` with its auto surface following as a distance: what one draw lowers a surface
-    `height` mm over the cavity bottom, `share` channels drawing from `container`."""
+    `height` mm over the cavity bottom, `share` channels drawing from `container`; at most
+    `limit` mm, how far down the tips have to go."""
     if not mix.auto_surface_following:
       return mix
     drop = -self._get_surface_change(container, height, -mix.volume * share)
     return replace(
-      mix, surface_following_distance=round(max(drop, 0.0), 1), auto_surface_following=False
+      mix,
+      surface_following_distance=round(max(min(drop, limit), 0.0), 1),
+      auto_surface_following=False,
     )
 
   def _update_volume_from_surface(
@@ -1887,7 +2155,7 @@ class Head96(Head):
       second_section_height: height of the narrower lower section. 3.2 when None.
       second_section_ratio: that section's bottom to top ratio, in tenths. 618.0 when None.
       settling_time: wait in the liquid. 0.0 when None.
-      swap_speed: speed of leaving the liquid. 100.0 when None.
+      swap_speed: speed of leaving the liquid. `default_swap_speed` when None.
       pull_out_distance_transport_air: rise before drawing transport air. 10.0 when None.
       transport_air_volume: air drawn after the liquid. 0.0 when None.
       limit_curve_index: TADM limit curve, 0 for none. 0 when None.
@@ -1915,7 +2183,6 @@ class Head96(Head):
     def tenths(value: float) -> int:
       return round(value * 10)
 
-    c = self.configuration
     wire: Dict[str, Any] = dict(
       aspiration_type=0,
       x_position=tenths(location.x),
@@ -1940,7 +2207,7 @@ class Head96(Head):
       pre_wetting_volume=tenths(pre_wetting_volume or 0.0),
       lld_mode=lld_mode.value,
       clld_sensitivity=clld_sensitivity,
-      swap_speed=tenths(100.0 if swap_speed is None else swap_speed),
+      swap_speed=tenths(self.default_swap_speed if swap_speed is None else swap_speed),
       settling_time=tenths(settling_time or 0.0),
       mix_volume=tenths(mix_volume),
       mix_cycles=mix_cycles,
@@ -1952,13 +2219,27 @@ class Head96(Head):
       tadm_algorithm=False,
       recording_mode=0,
     )
-    volume, speed, distance = (
-      c.pipetting_volume_range_increments,
-      c.pipetting_speed_range_increments,
-      c.pipetting_distance_range_increments,
+    self._check_pipetting_settings(
+      settings={
+        "piston_volume": piston_volume,
+        "flow_rate": flow_rate,
+        "pre_wetting_volume": pre_wetting_volume,
+        "transport_air_volume": transport_air_volume,
+        "blow_out_air_volume": blow_out_air_volume,
+        "swap_speed": swap_speed,
+        "settling_time": settling_time,
+        "mix_position_from_liquid_surface": mix_position_from_liquid_surface,
+        "immersion_depth": immersion_depth,
+        "surface_following_distance": surface_following_distance,
+        "pull_out_distance_transport_air": pull_out_distance_transport_air,
+        "second_section_height": second_section_height,
+        "second_section_ratio": second_section_ratio,
+        "clld_sensitivity": clld_sensitivity,
+        "limit_curve_index": limit_curve_index,
+      },
+      mix=pre_mix,
     )
-    following = c.surface_following_distance_range_increments
-    self._check_pipetting_fields(
+    self._check_pipetting_positions(
       await self.request_tip_overhang(),
       location,
       {
@@ -1968,47 +2249,6 @@ class Head96(Head):
         "minimum_traverse_height_start": start,
         "minimum_traverse_height_end": end,
       },
-      [
-        (
-          "pull_out_distance_transport_air, in 0.1 mm,",
-          wire["pull_out_distance_transport_air"],
-          distance,
-        ),
-        ("second_section_height, in 0.1 mm,", wire["second_section_height"], distance),
-        (
-          "second_section_ratio, in tenths,",
-          wire["second_section_ratio"],
-          c.second_section_ratio_range_increments,
-        ),
-        (
-          "immersion_depth, in 0.1 mm,",
-          wire["immersion_depth"],
-          c.immersion_depth_range_increments,
-        ),
-        ("surface_following_distance, in 0.1 mm,", wire["surface_following_distance"], following),
-        ("piston_volume, in 0.1 uL,", wire["aspiration_volume"], volume),
-        ("flow_rate, in 0.1 uL/s,", wire["aspiration_speed"], speed),
-        (
-          "transport_air_volume, in 0.1 uL,",
-          wire["transport_air_volume"],
-          c.transport_air_volume_range_increments,
-        ),
-        ("blow_out_air_volume, in 0.1 uL,", wire["blow_out_air_volume"], volume),
-        ("pre_wetting_volume, in 0.1 uL,", wire["pre_wetting_volume"], volume),
-        ("clld_sensitivity", clld_sensitivity, c.lld_sensitivity_range),
-        ("swap_speed, in 0.1 mm/s,", wire["swap_speed"], c.swap_speed_range_increments),
-        ("settling_time, in 0.1 s,", wire["settling_time"], c.settling_time_range_increments),
-        ("mix volume, in 0.1 uL,", wire["mix_volume"], volume),
-        ("mix repetitions", mix_cycles, c.mix_cycles_range),
-        (
-          "mix_position_from_liquid_surface, in 0.1 mm,",
-          wire["mix_position_from_liquid_surface"],
-          following,
-        ),
-        ("mix surface following, in 0.1 mm,", wire["mix_surface_following_distance"], following),
-        ("mix flow rate, in 0.1 uL/s,", wire["mix_speed"], speed),
-        ("limit_curve_index", wire["limit_curve_index"], c.limit_curve_index_range),
-      ],
     )
     try:
       await self._unchecked_fw_aspirate(**wire)
@@ -2029,7 +2269,7 @@ class Head96(Head):
     blow_out: bool = False,
     piston_volume: Optional[float] = None,
     lld_sensor: Literal["A1 or B2", "G11 or H12", "any", "all"] = "any",
-    search_speed: float = 10.0,
+    search_speed: Optional[float] = None,
     approach_speed: Optional[float] = None,
     blow_out_air_volume: Optional[float] = None,
     immersion_depth: Optional[float] = None,
@@ -2051,20 +2291,20 @@ class Head96(Head):
   ) -> None:
     """Draw liquid with the whole head, in one `C0 EA`.
 
-    Placed as `mix`. The firmware never searches: OFF draws at `liquid_height` above the cavity
-    bottom, the cavity bottom when None; CAPACITIVE draws the blow-out air at the traverse height,
-    finds the surface by cLLD, sets the tracker to the volume found, draws under the surface and
-    follows it down, and refuses a container without liquid. The floor is the cavity bottom unless
-    given. Over a plate of 96 wells each well is booked to the channel over it; a single container
-    gives to all 96.
-    Booked before the command, committed on success; the head goes to safe Z on a failure.
+    Placed as `mix`. The firmware never searches: OFF draws under a surface at `liquid_height` above
+    the cavity bottom, at the cavity bottom when None; CAPACITIVE draws the blow-out air at the
+    traverse height, finds the surface by cLLD, sets the tracker to the volume found, draws under
+    the surface and follows it down, and refuses a container without liquid. The floor is the
+    cavity bottom unless given. Over a plate of 96 wells each well is booked to the channel over it;
+    a single container gives to all 96. Booked before the command, committed on success; the head
+    goes to safe Z on a failure.
 
     Args:
       resource: a plate of 96 wells or of one, its 96 wells, or a container.
       volume: liquid per channel, corrected by a liquid class. One of this and `piston_volume`.
       offset: added to where head channel A1 goes, in mm. Its z is ignored under CAPACITIVE.
-      liquid_height: where an OFF draw goes above the cavity bottom, in mm. Refused under
-        CAPACITIVE.
+      liquid_height: the surface an OFF draw goes under, above the cavity bottom, in mm. Refused
+        under CAPACITIVE.
       lld_mode: OFF, or CAPACITIVE to find the surface first; the head has no other. OFF when
         None; CAPACITIVE under `auto_surface_following`.
       flow_rate: in uL/s. The class's, else 100.0, when None.
@@ -2073,24 +2313,27 @@ class Head96(Head):
       blow_out: whether the later dispense blows out, for the lookup.
       piston_volume: what the piston draws per channel, in uL, as given.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
-      search_speed: of the driver's own search, in mm/s.
-      approach_speed: down to that search's start, in mm/s. `z_drive_speed_default` when None.
+      search_speed: of the driver's own search, in mm/s. `default_lld_search_speed` when None.
+      approach_speed: down to that search's start, in mm/s. `default_approach_speed` when None.
       blow_out_air_volume: air drawn before the liquid, in uL. The class's, else 0.0, when None.
-      immersion_depth: how far into the liquid, in mm; negative is out of it. Under CAPACITIVE,
-        `default_aspirate_immersion_depth` when None, and never below the floor.
+      immersion_depth: how far under the surface the tips go, in mm; negative is over it.
+        `default_immersion_depth` when None, under the surface found or an OFF `liquid_height` over
+        0; else 0.0. Capped at the floor, with a warning.
       minimum_allowed_z_position_during: how low the tips may go, in mm on the deck. The cavity
-        bottom when None.
+        bottom when None. Refused over the surface under OFF, unless a negative immersion depth
+        holds the tips there.
       pre_wetting_volume: drawn and returned first, in uL. The class's, else 0.0, when None.
       pre_mix: mixed before the draw; None for no mixing. Its auto surface following needs a
         surface, as the call's.
-      mix_position_from_liquid_surface: mixing depth under the surface, in mm.
+      mix_position_from_liquid_surface: how far under where the tips start they mix, in mm.
       surface_following_distance: how far the tips follow the sinking surface, in mm.
       auto_surface_following: follow by how far the drawn liquid lowers the surface found, or at
         `liquid_height` under OFF; never below the floor. Refused beside a distance.
       second_section_height: height of the container's narrower lower section, in mm.
       second_section_ratio: that section's bottom to top ratio, in tenths.
       settling_time: wait in the liquid, in s. The class's, else 0.0, when None.
-      swap_speed: speed of leaving the liquid, in mm/s. The class's, else 100.0, when None.
+      swap_speed: into the liquid after a search and out of it, in mm/s. The class's, else
+        `default_swap_speed`, when None.
       pull_out_distance_transport_air: rise before drawing transport air, in mm.
       transport_air_volume: air drawn after the liquid, in uL. The class's, else 0.0, when None.
       limit_curve_index: TADM limit curve, 0 for none.
@@ -2174,6 +2417,26 @@ class Head96(Head):
           f"{t.maximal_volume:.1f} uL"
         )
 
+    self._check_pipetting_settings(
+      settings={
+        "piston_volume": drawn,
+        "flow_rate": flow_rate,
+        "pre_wetting_volume": pre_wetting_volume,
+        "transport_air_volume": transport_air,
+        "blow_out_air_volume": blow_out_air,
+        "swap_speed": swap_speed,
+        "settling_time": settling_time,
+        "mix_position_from_liquid_surface": mix_position_from_liquid_surface,
+        "immersion_depth": immersion_depth,
+        "surface_following_distance": surface_following_distance,
+        "pull_out_distance_transport_air": pull_out_distance_transport_air,
+        "second_section_height": second_section_height,
+        "second_section_ratio": second_section_ratio,
+        "limit_curve_index": limit_curve_index,
+      },
+      mix=pre_mix,
+    )
+
     channels = [channel for channel, t in enumerate(tips) if t is not None]
     pairs = [
       (
@@ -2184,6 +2447,19 @@ class Head96(Head):
     ]
     tracking = does_volume_tracking()
     surface = round(a1.z + (liquid_height or 0.0), 2)
+    # Rounded as the surface is, so a start at the floor is never sent under it.
+    floor = bottom
+    if minimum_allowed_z_position_during is not None:
+      floor = minimum_allowed_z_position_during
+    floor = round(floor, 2)
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tips there.
+    if minimum_allowed_z_position_during is not None and not searched:
+      if floor > max(surface, round(surface - (immersion_depth or 0.0), 2)):
+        raise ValueError(
+          f"the minimum height of {floor:.2f} mm holds the tips over the surface in "
+          f"{anchor.name} at {surface:.2f} mm"
+        )
     start = minimum_traverse_height_start
     if not searched:
       await self._require_iswap_parked()
@@ -2202,37 +2478,41 @@ class Head96(Head):
         surface = start = found
         if tracking:
           self._update_volume_from_surface(anchor, surface, bottom)
-        floor = (
-          bottom if minimum_allowed_z_position_during is None else minimum_allowed_z_position_during
-        )
-        if immersion_depth is None:
-          immersion_depth = min(self.default_aspirate_immersion_depth, max(surface - floor, 0.0))
       # A container under all 96 gives what every channel draws; a well gives one's.
       share = len(pairs) if containers is None else 1
       height = max(round(surface - bottom, 2), 0.0)
+      immersed, surface_following_distance = self._get_immersed_start(
+        anchor,
+        surface,
+        floor,
+        immersion_depth,
+        searched or (liquid_height or 0.0) > 0,
+        surface_following_distance,
+      )
       if auto_surface_following:
-        floor = (
-          bottom if minimum_allowed_z_position_during is None else minimum_allowed_z_position_during
-        )
         drop = -self._get_surface_change(anchor, height, -liquid * share)
-        surface_following_distance = round(
-          max(min(drop, surface - (immersion_depth or 0.0) - floor), 0.0), 1
+        surface_following_distance = round(max(min(drop, immersed - floor), 0.0), 1)
+      if searched:
+        # The firmware immerses only after a search of its own: the head goes in here, at the
+        # swap speed, and the command starts where it stands.
+        await self.move_tool_bottom_to_z_position(
+          immersed, speed=self.default_swap_speed if swap_speed is None else swap_speed
         )
+        start = immersed
       if pre_mix is not None:
-        pre_mix = self._get_mix_following(pre_mix, anchor, height, share)
+        depth = mix_position_from_liquid_surface or 0.0
+        pre_mix = self._get_mix_following(pre_mix, anchor, height, share, immersed - depth - floor)
 
       async def send() -> None:
         await self._aspirate_in_one_move(
-          Coordinate(a1.x, a1.y, surface),
+          Coordinate(a1.x, a1.y, immersed),
           round(top + self.search_start_clearance, 2),
-          bottom
-          if minimum_allowed_z_position_during is None
-          else minimum_allowed_z_position_during,
+          floor,
           drawn,
           channel_pattern=[t is not None for t in tips],
           minimum_traverse_height_start=start,
           blow_out_air_volume=air_in_command,
-          immersion_depth=immersion_depth,
+          immersion_depth=0.0,
           pre_wetting_volume=pre_wetting_volume,
           pre_mix=pre_mix,
           mix_position_from_liquid_surface=mix_position_from_liquid_surface,
@@ -2465,7 +2745,7 @@ class Head96(Head):
       post_mix: mixed after the dispense; None for no mixing.
       mix_position_from_liquid_surface: mixing depth under the surface. 0.0 when None.
       settling_time: wait after the dispense. 0.0 when None.
-      swap_speed: speed of leaving the liquid. 10.0 when None.
+      swap_speed: speed of leaving the liquid. `default_swap_speed` when None.
       pull_out_distance_transport_air: rise before drawing transport air. 10.0 when None.
       limit_curve_index: TADM limit curve, 0 for none. 0 when None.
       minimum_traverse_height_end: `configuration.traversal_z_position` when None.
@@ -2492,7 +2772,6 @@ class Head96(Head):
     def tenths(value: float) -> int:
       return round(value * 10)
 
-    c = self.configuration
     wire: Dict[str, Any] = dict(
       dispensing_mode=self._get_dispensing_mode(jet, blow_out, empty),
       x_position=tenths(location.x),
@@ -2519,7 +2798,7 @@ class Head96(Head):
       lld_mode=lld_mode.value,
       clld_sensitivity=clld_sensitivity,
       side_touch_off_distance=tenths(side_touch_off_distance),
-      swap_speed=tenths(10.0 if swap_speed is None else swap_speed),
+      swap_speed=tenths(self.default_swap_speed if swap_speed is None else swap_speed),
       settling_time=tenths(settling_time or 0.0),
       mix_volume=tenths(mix_volume),
       mix_cycles=mix_cycles,
@@ -2531,13 +2810,29 @@ class Head96(Head):
       tadm_algorithm=False,
       recording_mode=0,
     )
-    volume, speed, distance = (
-      c.pipetting_volume_range_increments,
-      c.pipetting_speed_range_increments,
-      c.pipetting_distance_range_increments,
+    self._check_pipetting_settings(
+      settings={
+        "piston_volume": piston_volume,
+        "flow_rate": flow_rate,
+        "cut_off_speed": cut_off_speed,
+        "stop_back_volume": stop_back_volume,
+        "side_touch_off_distance": side_touch_off_distance,
+        "transport_air_volume": transport_air_volume,
+        "blow_out_air_volume": blow_out_air_volume,
+        "swap_speed": swap_speed,
+        "settling_time": settling_time,
+        "mix_position_from_liquid_surface": mix_position_from_liquid_surface,
+        "immersion_depth": immersion_depth,
+        "surface_following_distance": surface_following_distance,
+        "pull_out_distance_transport_air": pull_out_distance_transport_air,
+        "second_section_height": second_section_height,
+        "second_section_ratio": second_section_ratio,
+        "clld_sensitivity": clld_sensitivity,
+        "limit_curve_index": limit_curve_index,
+      },
+      mix=post_mix,
     )
-    following = c.surface_following_distance_range_increments
-    self._check_pipetting_fields(
+    self._check_pipetting_positions(
       await self.request_tip_overhang(),
       location,
       {
@@ -2547,57 +2842,6 @@ class Head96(Head):
         "minimum_traverse_height_start": start,
         "minimum_traverse_height_end": end,
       },
-      [
-        ("second_section_height, in 0.1 mm,", wire["second_section_height"], distance),
-        (
-          "second_section_ratio, in tenths,",
-          wire["second_section_ratio"],
-          c.second_section_ratio_range_increments,
-        ),
-        (
-          "pull_out_distance_transport_air, in 0.1 mm,",
-          wire["pull_out_distance_transport_air"],
-          distance,
-        ),
-        (
-          "immersion_depth, in 0.1 mm,",
-          wire["immersion_depth"],
-          c.immersion_depth_range_increments,
-        ),
-        ("surface_following_distance, in 0.1 mm,", wire["surface_following_distance"], following),
-        ("piston_volume, in 0.1 uL,", wire["dispense_volume"], volume),
-        ("flow_rate, in 0.1 uL/s,", wire["dispense_speed"], speed),
-        ("cut_off_speed, in 0.1 uL/s,", wire["cut_off_speed"], speed),
-        (
-          "stop_back_volume, in 0.1 uL,",
-          wire["stop_back_volume"],
-          c.stop_back_volume_range_increments,
-        ),
-        (
-          "transport_air_volume, in 0.1 uL,",
-          wire["transport_air_volume"],
-          c.transport_air_volume_range_increments,
-        ),
-        ("blow_out_air_volume, in 0.1 uL,", wire["blow_out_air_volume"], volume),
-        ("clld_sensitivity", clld_sensitivity, c.lld_sensitivity_range),
-        (
-          "side_touch_off_distance, in 0.1 mm,",
-          wire["side_touch_off_distance"],
-          c.side_touch_off_distance_range_increments,
-        ),
-        ("swap_speed, in 0.1 mm/s,", wire["swap_speed"], c.swap_speed_range_increments),
-        ("settling_time, in 0.1 s,", wire["settling_time"], c.settling_time_range_increments),
-        ("mix volume, in 0.1 uL,", wire["mix_volume"], volume),
-        ("mix repetitions", mix_cycles, c.mix_cycles_range),
-        (
-          "mix_position_from_liquid_surface, in 0.1 mm,",
-          wire["mix_position_from_liquid_surface"],
-          following,
-        ),
-        ("mix surface following, in 0.1 mm,", wire["mix_surface_following_distance"], following),
-        ("mix flow rate, in 0.1 uL/s,", wire["mix_speed"], speed),
-        ("limit_curve_index", wire["limit_curve_index"], c.limit_curve_index_range),
-      ],
     )
     try:
       await self._unchecked_fw_dispense(**wire)
@@ -2618,7 +2862,7 @@ class Head96(Head):
     empty: bool = False,
     piston_volume: Optional[float] = None,
     lld_sensor: Literal["A1 or B2", "G11 or H12", "any", "all"] = "any",
-    search_speed: float = 10.0,
+    search_speed: Optional[float] = None,
     approach_speed: Optional[float] = None,
     side_touch_off_distance: float = 0.0,
     immersion_depth: Optional[float] = None,
@@ -2643,19 +2887,19 @@ class Head96(Head):
   ) -> None:
     """Dispense liquid with the whole head, in one `C0 ED`.
 
-    Placed as `mix`. The firmware never searches: OFF dispenses at `liquid_height` above the
-    cavity bottom, the cavity bottom when None; CAPACITIVE finds the surface by cLLD, sets the
-    tracker to the volume found and dispenses at the surface, following it up. The floor is the
-    cavity bottom unless given. `jet`, `blow_out_air_volume` and `empty` pick the firmware's mode:
-    a blow-out mode when the air, given or from a given class, is over 0. Booked as `aspirate`;
-    the head goes to safe Z on a failure.
+    Placed as `mix`. The firmware never searches: OFF dispenses under a surface at `liquid_height`
+    above the cavity bottom, at the cavity bottom when None; CAPACITIVE finds the surface by cLLD,
+    sets the tracker to the volume found, dispenses under the surface and follows it up.
+    The floor is the cavity bottom unless given. `jet`, `blow_out_air_volume` and `empty` pick the
+    firmware's mode: a blow-out mode when the air, given or from a given class, is over 0. Booked as
+    `aspirate`; the head goes to safe Z on a failure.
 
     Args:
       resource: a plate of 96 wells or of one, its 96 wells, or a container.
       volume: liquid per channel, corrected by a liquid class. One of this and `piston_volume`.
       offset: added to where head channel A1 goes, in mm. Its z is ignored under CAPACITIVE.
-      liquid_height: where an OFF dispense goes above the cavity bottom, in mm. Refused under
-        CAPACITIVE.
+      liquid_height: the surface an OFF dispense goes under, above the cavity bottom, in mm.
+        Refused under CAPACITIVE.
       lld_mode: OFF, or CAPACITIVE to find the surface first; the head has no other. OFF when
         None; CAPACITIVE under `auto_surface_following`.
       flow_rate: in uL/s. The class's, else 120.0, when None.
@@ -2664,12 +2908,15 @@ class Head96(Head):
       empty: the tips are emptied where they stand; the model books what they hold.
       piston_volume: what the piston pushes out per channel, in uL, as given.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
-      search_speed: of the driver's own search, in mm/s.
-      approach_speed: down to that search's start, in mm/s. `z_drive_speed_default` when None.
+      search_speed: of the driver's own search, in mm/s. `default_lld_search_speed` when None.
+      approach_speed: down to that search's start, in mm/s. `default_approach_speed` when None.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm.
-      immersion_depth: how far into the liquid, in mm; negative is out of it.
+      immersion_depth: how far under the surface the tips go, in mm; negative is over it.
+        `default_immersion_depth` when None, under the surface found or an OFF `liquid_height` over
+        0; else 0.0. Capped at the floor, with a warning.
       minimum_allowed_z_position_during: how low the tips may go, in mm on the deck. The cavity
-        bottom when None.
+        bottom when None. Refused over the surface under OFF, unless a negative immersion depth
+        holds the tips there.
       transport_air_volume: air pushed out before the liquid, in uL. The class's, else 0.0, when
         None.
       cut_off_speed: the flow the dispense ends at, in uL/s. The class's, else 5.0, when None.
@@ -2683,9 +2930,10 @@ class Head96(Head):
         class, is a blow-out mode. The class's, else 0.0, when None.
       post_mix: mixed after the dispense; None for no mixing. Its auto surface following needs
         a surface, as the call's.
-      mix_position_from_liquid_surface: mixing depth under the surface, in mm.
+      mix_position_from_liquid_surface: how far under where the tips start they mix, in mm.
       settling_time: wait after the dispense, in s. The class's, else 0.0, when None.
-      swap_speed: speed of leaving the liquid, in mm/s. The class's, else 10.0, when None.
+      swap_speed: into the liquid after a search and out of it, in mm/s. The class's, else
+        `default_swap_speed`, when None.
       pull_out_distance_transport_air: rise before drawing transport air, in mm.
       limit_curve_index: TADM limit curve, 0 for none.
       minimum_traverse_height_start: tip bottom height to travel at, in mm.
@@ -2792,12 +3040,46 @@ class Head96(Head):
         "push out"
       )
     check_room(ValueError)
+    self._check_pipetting_settings(
+      settings={
+        "piston_volume": pushed,
+        "flow_rate": flow_rate,
+        "cut_off_speed": cut_off_speed,
+        "stop_back_volume": stop_back,
+        "side_touch_off_distance": side_touch_off_distance,
+        "transport_air_volume": transport_air,
+        "blow_out_air_volume": blow_out_air,
+        "swap_speed": swap_speed,
+        "settling_time": settling_time,
+        "mix_position_from_liquid_surface": mix_position_from_liquid_surface,
+        "immersion_depth": immersion_depth,
+        "surface_following_distance": surface_following_distance,
+        "pull_out_distance_transport_air": pull_out_distance_transport_air,
+        "second_section_height": second_section_height,
+        "second_section_ratio": second_section_ratio,
+        "limit_curve_index": limit_curve_index,
+      },
+      mix=post_mix,
+    )
     if searched:
       await self._require_tips_feeding(lld_sensor)
 
     pairs = [(t.tracker, container.tracker) for t, container in zip(tipped, givers)]
     tracking = does_volume_tracking()
     surface = round(a1.z + (liquid_height or 0.0), 2)
+    # Rounded as the surface is, so a start at the floor is never sent under it.
+    floor = bottom
+    if minimum_allowed_z_position_during is not None:
+      floor = minimum_allowed_z_position_during
+    floor = round(floor, 2)
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tips there.
+    if minimum_allowed_z_position_during is not None and not searched:
+      if floor > max(surface, round(surface - (immersion_depth or 0.0), 2)):
+        raise ValueError(
+          f"the minimum height of {floor:.2f} mm holds the tips over the surface in "
+          f"{anchor.name} at {surface:.2f} mm"
+        )
     start = minimum_traverse_height_start
     if not searched:
       await self._require_iswap_parked()
@@ -2814,6 +3096,17 @@ class Head96(Head):
           self._update_volume_from_surface(anchor, surface, bottom)
           # The search may have found more liquid than the model had.
           check_room(RuntimeError)
+      # A dispense follows the surface up: no following toward the floor.
+      immersed, _ = self._get_immersed_start(
+        anchor, surface, floor, immersion_depth, searched or (liquid_height or 0.0) > 0
+      )
+      if searched:
+        # The firmware immerses only after a search of its own: the head goes in here, at the
+        # swap speed, and the command starts where it stands.
+        await self.move_tool_bottom_to_z_position(
+          immersed, speed=self.default_swap_speed if swap_speed is None else swap_speed
+        )
+        start = immersed
       height = max(round(surface - bottom, 2), 0.0)
       if auto_surface_following:
         # A container under all 96 takes what every channel dispenses; a well takes one's.
@@ -2822,15 +3115,16 @@ class Head96(Head):
         surface_following_distance = round(max(min(rise, top - surface), 0.0), 1)
       if post_mix is not None:
         share = len(channels) if containers is None else 1
-        post_mix = self._get_mix_following(post_mix, anchor, height, share)
+        depth = mix_position_from_liquid_surface or 0.0
+        post_mix = self._get_mix_following(
+          post_mix, anchor, height, share, immersed - depth - floor
+        )
 
       async def send() -> None:
         await self._dispense_in_one_move(
-          Coordinate(a1.x, a1.y, surface),
+          Coordinate(a1.x, a1.y, immersed),
           round(top + self.search_start_clearance, 2),
-          bottom
-          if minimum_allowed_z_position_during is None
-          else minimum_allowed_z_position_during,
+          floor,
           pushed,
           jet=jet,
           blow_out=blow_out,
@@ -2838,7 +3132,7 @@ class Head96(Head):
           channel_pattern=[t is not None for t in tips],
           minimum_traverse_height_start=start,
           side_touch_off_distance=side_touch_off_distance,
-          immersion_depth=immersion_depth,
+          immersion_depth=0.0,
           transport_air_volume=transport_air,
           flow_rate=flow_rate,
           cut_off_speed=cut_off_speed,
@@ -2885,10 +3179,12 @@ class Head96(Head):
     mix: Mix,
     offset: Optional[Coordinate] = None,
     *,
+    immersion_depth: Optional[float] = None,
     minimum_traverse_height_start: Optional[float] = None,
     lld_mode: Optional[LLDMode] = None,
     lld_sensor: Literal["A1 or B2", "G11 or H12", "any", "all"] = "any",
     search_speed: Optional[float] = None,
+    approach_speed: Optional[float] = None,
     descent_speed: Optional[float] = None,
     blow_out_air_volume: Optional[float] = None,
     mix_position_from_liquid_surface: Optional[float] = None,
@@ -2905,31 +3201,57 @@ class Head96(Head):
     stroke goes below the cavity bottom. OFF mixes at `offset` z above the cavity bottom, with
     the blowout air drawn and expelled over the well. CAPACITIVE draws the air at the traverse
     height, finds the surface by cLLD, sets the tracker to the volume found, mixes
-    `mix_position_from_liquid_surface` below it and expels the air once risen.
+    `immersion_depth` under it and expels the air once risen.
 
     Args:
       resource: a plate (well A1, or its one well), a container, or wells (the first).
       mix: volume, repetitions, flow rate and surface following distance.
       offset: added to where head channel A1 goes, in mm. Its z is ignored under CAPACITIVE.
+      immersion_depth: how far under the surface found the strokes start, in mm, or under where an
+        OFF mix goes; negative is over it. `default_immersion_depth` under CAPACITIVE, 0.0 under
+        OFF, when None. Capped at the cavity bottom, with a warning.
       minimum_traverse_height_start: tip bottom raised to before the move, in mm. Safe Z when None.
       lld_mode: OFF, or CAPACITIVE to find the surface first; the head has no other. OFF when
         None; CAPACITIVE under `mix.auto_surface_following`, which OFF refuses.
       lld_sensor: which cLLD sensors trigger, under CAPACITIVE.
-      search_speed: in mm/s, under CAPACITIVE. `default_clld_search_speed` when None.
-      descent_speed: to just above the well, in mm/s. `default_mix_descent_speed` when None.
+      search_speed: in mm/s, under CAPACITIVE. `default_lld_search_speed` when None.
+      approach_speed: down to just above the well, in mm/s: where the search starts under
+        CAPACITIVE, the swap under OFF. `default_approach_speed` when None.
+      descent_speed: deprecated, removed in March 2027; give `approach_speed`, which it is taken as.
       blow_out_air_volume: air drawn before mixing and expelled after, in uL; 0 skips it.
         `default_mix_blow_out_air_volume` when None.
-      mix_position_from_liquid_surface: how far below the surface found the tips mix, in mm, under
-        CAPACITIVE. `default_mix_position_from_liquid_surface` when None.
-      swap_speed: into and out of the well, in mm/s. `default_mix_swap_speed` when None.
+      mix_position_from_liquid_surface: deprecated, removed in March 2027; give `immersion_depth`,
+        which it is taken as, under OFF too.
+      swap_speed: into and out of the well, in mm/s. `default_swap_speed` when None.
       settling_time: wait after the last stroke, in s.
       minimum_traverse_height_end: tip bottom height after mixing, in mm. Safe Z when None.
 
     Raises:
-      ValueError: If an argument is out of range.
+      ValueError: If an argument is out of range, or a deprecated name is given beside its new one.
       RuntimeError: If the head carries no tips, the iSWAP is not parked, the driver was given no
         deck, or a CAPACITIVE search found no liquid.
     """
+    if mix_position_from_liquid_surface is not None:
+      warnings.warn(
+        "`mix_position_from_liquid_surface` is deprecated and will be removed in March 2027: give "
+        "`immersion_depth`; it is taken as the immersion depth, under OFF too.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      if immersion_depth is not None:
+        raise ValueError(
+          "give immersion_depth only, not also the deprecated mix_position_from_liquid_surface"
+        )
+      immersion_depth = mix_position_from_liquid_surface
+    if descent_speed is not None:
+      warnings.warn(
+        "`descent_speed` is deprecated and will be removed in March 2027: give `approach_speed`.",
+        DeprecationWarning,
+        stacklevel=2,
+      )
+      if approach_speed is not None:
+        raise ValueError("give approach_speed only, not also the deprecated descent_speed")
+      approach_speed = descent_speed
     if lld_mode is None:
       lld_mode = LLDMode.CAPACITIVE if mix.auto_surface_following else LLDMode.OFF
     if lld_mode not in (LLDMode.OFF, LLDMode.CAPACITIVE):
@@ -2938,19 +3260,12 @@ class Head96(Head):
       raise ValueError("mix's auto_surface_following under lld_mode OFF has no surface to follow")
     if settling_time < 0:
       raise ValueError(f"settling_time must be at least 0, is {settling_time}")
-    if descent_speed is None:
-      descent_speed = self.default_mix_descent_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     if blow_out_air_volume is None:
       blow_out_air_volume = self.default_mix_blow_out_air_volume
-    if mix_position_from_liquid_surface is None:
-      mix_position_from_liquid_surface = self.default_mix_position_from_liquid_surface
-    if mix_position_from_liquid_surface < 0:
-      raise ValueError(
-        "mix_position_from_liquid_surface must be at least 0, "
-        f"is {mix_position_from_liquid_surface}"
-      )
     if swap_speed is None:
-      swap_speed = self.default_mix_swap_speed
+      swap_speed = self.default_swap_speed
     anchor, a1, bottom, z_top = self._get_target(resource, offset)
     if mix.auto_surface_following and not anchor.supports_compute_height_volume_functions():
       raise RuntimeError(
@@ -2990,14 +3305,17 @@ class Head96(Head):
       if minimum_traverse_height_end is None:
         await self.move_to_safe_z()
       else:
-        await self.move_tool_bottom_to_z_position(minimum_traverse_height_end, speed=descent_speed)
+        await self.move_tool_bottom_to_z_position(minimum_traverse_height_end)
 
     if lld_mode == LLDMode.OFF:
+      # Each draw follows down from the following's height over where the mix goes.
       following = mix.surface_following_distance
-      start = a1.z + following
+      start, following = self._get_immersed_start(
+        anchor, round(a1.z + following, 2), min(bottom, a1.z), immersion_depth, False, following
+      )
       swap_start = z_top + self.mix_swap_start_clearance
       try:
-        await self.move_tool_bottom_to_z_position(swap_start, speed=descent_speed)
+        await self.move_tool_bottom_to_z_position(swap_start, speed=approach_speed)
         if blow_out_air_volume:
           await self._aspirate_in_place(blow_out_air_volume, mix.flow_rate, minimum_height=bottom)
         await self.move_tool_bottom_to_z_position(start, speed=swap_speed)
@@ -3015,14 +3333,16 @@ class Head96(Head):
     try:
       if blow_out_air_volume:
         await self._aspirate_in_place(blow_out_air_volume, mix.flow_rate, minimum_height=bottom)
-      found = await self._search_surface(bottom, z_top, lld_sensor, search_speed)
+      found = await self._search_surface(bottom, z_top, lld_sensor, search_speed, approach_speed)
       if found is None:
         raise RuntimeError(f"no liquid found in {anchor.name} down to its cavity bottom")
       surface = found
       if anchor.supports_compute_height_volume_functions():
         anchor.tracker.set_volume(anchor.compute_volume_from_height(max(surface - bottom, 0.0)))
-      start = max(round(surface - mix_position_from_liquid_surface, 2), bottom)
-      following = round(min(get_following(surface - bottom), start - bottom), 1)
+      start, following = self._get_immersed_start(
+        anchor, surface, bottom, immersion_depth, True, get_following(surface - bottom)
+      )
+      following = round(min(following, start - bottom), 1)
       await self.move_tool_bottom_to_z_position(start, speed=swap_speed)
       await strokes()
     except BaseException:
