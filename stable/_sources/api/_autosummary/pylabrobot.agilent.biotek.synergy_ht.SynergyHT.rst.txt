@@ -18,6 +18,7 @@ pylabrobot.agilent.biotek.synergy\_ht.SynergyHT
       ~SynergyHT.serial_number
       ~SynergyHT.temperature_range
       ~SynergyHT.version
+      ~SynergyHT.io
    
    
 
