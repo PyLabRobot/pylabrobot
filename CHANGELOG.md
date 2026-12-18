@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `PlateHolder`: a lid can be assigned to a plate that sits in a `ResourceStack` on the holder; this raised `AssertionError` in `_update_resource_stack_location`, which is also called for assignments to the stack's descendants.
+- Tecan LiHa DiTis can be built again: the 27 LiHa DiTi definitions have their diameter (7.9 mm, 16.0 mm for 5000 ul) from Tecan's data sheet instead of raising `NotImplementedError`. `TecanTip` documents that `size_z` is Tecan's DiTi offset, not the tip's length, and no longer warns when it is negative.
 - `EVOBackend`: a y offset on a LiHa operation moves the channel the same way on the deck as it would move the resource. It used to move it the opposite way, so offsets that spread channels over one resource (such as `discard_tips` over a trash) placed them mirrored.
 - Tecan decks load back from JSON: Tecan carriers, wash stations, plates and tip racks serialize their rail offsets, RoMa positions and z heights, Tecan plates and tip racks accept `ordering`, `TecanTrash` accepts the container arguments `Trash` serializes, and a loaded `TecanDeck` no longer adds a second wash station. The Tecan trash definitions (`TecanTrash`, `Trash_Container`, `Trash_Waste`) are exported from `pylabrobot.resources`.
 - `pylabrobot.io.USB.ctrl_transfer` writes data in host-to-device control transfers (`data_or_wLength` takes the bytes); recording such a transfer raised `TypeError: 'int' object is not iterable`.
