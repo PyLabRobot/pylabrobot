@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import math
-from typing import Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from pylabrobot.events import event_operation, is_event_bus_active, resource_reference
 from pylabrobot.io.serial import Serial
@@ -269,7 +269,7 @@ class BioShake(PlateHolder):
           return
       raise TimeoutError("Reset did not complete in time")
 
-  def _event_data(self, **values: object) -> dict[str, object]:
+  def _event_data(self, **values: object) -> dict[str, Any]:
     """Snapshot the shaker and its directly loaded plate, if present."""
     if not is_event_bus_active():
       return {}

@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock, call, patch
 
 from pylabrobot.events import EventBus, PLREvent, use_event_bus
 from pylabrobot.io.serial import Serial
-from pylabrobot.qinstruments.bioshake import BioShake5000Elm, BioShakeQ1
+from pylabrobot.qinstruments.bioshake import HAS_SERIAL, BioShake5000Elm, BioShakeQ1
 from pylabrobot.resources.corning.plates import cor_96_wellplate_360uL_Fb
 
 
+@unittest.skipUnless(HAS_SERIAL, "pyserial is not installed")
 class TestBioShakeReset(unittest.TestCase):
   def test_reset_completes_when_q1_initialization_succeeds(self) -> None:
     bioshake = BioShakeQ1(name="test_q1", port="test-port")
@@ -25,6 +26,7 @@ class TestBioShakeReset(unittest.TestCase):
     self.assertEqual(transport.readline.await_count, 3)
 
 
+@unittest.skipUnless(HAS_SERIAL, "pyserial is not installed")
 class TestBioShake5000Elm(unittest.IsolatedAsyncioTestCase):
   def setUp(self) -> None:
     self.bioshake = BioShake5000Elm(name="test_bioshake", port="test-port")
