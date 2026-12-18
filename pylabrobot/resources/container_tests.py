@@ -1,11 +1,18 @@
 import json
 import unittest
+from typing import Any, Dict
 
 from pylabrobot.lib.liquid_handling.errors import ChannelsDoNotFitError
 from pylabrobot.serializer import serialize
 
 from .container import Container
 from .coordinate import Coordinate
+from .petri_dish import PetriDish
+from .tecan.trash import TecanTrash
+from .trash import Trash
+from .trough import Trough
+from .tube import Tube
+from .well import Well
 
 
 class TestContainer(unittest.TestCase):
@@ -37,6 +44,7 @@ class TestContainer(unittest.TestCase):
         "type": "Container",
         "material_z_thickness": 1,
         "max_volume": 1000,
+        "nominal_volume": 1000,
         "compute_volume_from_height": serialize(compute_volume_from_height),
         "compute_height_from_volume": serialize(compute_height_from_volume),
         "height_volume_data": None,
@@ -219,6 +227,34 @@ class TestContainer(unittest.TestCase):
     c.tracker.commit()
     self.assertGreaterEqual(len(received), 2)  # at least set_volume and remove_liquid fired
     self.assertEqual(c.tracker.get_used_volume(), 400)
+
+  def test_nominal_volume_survives_saving_for_every_container(self):
+    """Each container type passes `nominal_volume` on, and keeps it through serialization."""
+    box: Dict[str, Any] = {"size_x": 10, "size_y": 10, "size_z": 10}
+    for container_type, size in (
+      (Container, box),
+      (Well, box),
+      (Tube, box),
+      (Trough, box),
+      (PetriDish, {"diameter": 10, "height": 10}),
+      (Trash, box),
+      (TecanTrash, box),
+    ):
+      with self.subTest(container_type=container_type.__name__):
+        container = container_type(name="c", max_volume=1000, nominal_volume=800, **size)
+        loaded = container_type.deserialize(container.serialize())
+        self.assertEqual((loaded.nominal_volume, loaded.max_volume), (800, 1000))
+
+  def test_nominal_volume_defaults_to_max_volume(self):
+    """An unspecified nominal_volume falls back to max_volume (the physical capacity)."""
+    c = Container(name="c", size_x=10, size_y=10, size_z=10, max_volume=1000)
+    self.assertEqual(c.nominal_volume, 1000)
+
+  def test_deserialize_legacy_without_nominal_volume(self):
+    """A payload predating nominal_volume deserializes, falling back to max_volume."""
+    legacy = Container(name="c", size_x=10, size_y=10, size_z=10, max_volume=1000).serialize()
+    del legacy["nominal_volume"]
+    self.assertEqual(Container.deserialize(legacy).nominal_volume, 1000)
 
 
 class TestNoGoZoneCollision(unittest.TestCase):

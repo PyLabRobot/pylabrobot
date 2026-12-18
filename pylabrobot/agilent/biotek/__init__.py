@@ -1,3 +1,4 @@
+from ._reader import BioTekError, BioTekHandshakeError
 from .cytation import Cytation1, Cytation5, CytationImagingConfig
 from .el406 import EL406
 from .results import AbsorbanceResult, FluorescenceResult, LuminescenceResult

@@ -6,12 +6,75 @@ from .backend import FanBackend
 
 
 class HamiltonHepaFanBackend(FanBackend):
-  """Backend for Hepa fan attachment on Hamilton Liquid Handler"""
+  """Backend for Hepa fan attachment on Hamilton Liquid Handler
+
+  Every frame, sent or received, ends in a checksum byte that makes the XOR of all its bytes 0xFF.
+  The fan acknowledges each write with four bytes: 0x11, the command's second and third bytes, and
+  the checksum.
+  """
 
   def __init__(self, device_id=None):
     self.io = FTDI(
       human_readable_device_name="Hamilton HEPA Fan", device_id=device_id, vid=0x0856, pid=0xAC11
     )
+
+  async def _query(self, command: bytes, prefix: bytes, size: int, timeout: float) -> bytes:
+    """Write a frame and return the fan's reply to it.
+
+    Bytes that arrived before the frame is written, such as a late reply to an exchange that timed
+    out, are discarded first. The frame is written once and never retried.
+
+    Args:
+      command: The frame to write.
+      prefix: The bytes the reply starts with.
+      size: The length of the reply in bytes, including its checksum.
+      timeout: Seconds to wait for the complete reply.
+
+    Returns:
+      The reply.
+
+    Raises:
+      TimeoutError: If the complete reply does not arrive within `timeout` seconds.
+      OSError: If the frame is not written completely, or the reply does not start with `prefix`
+        or has a wrong checksum.
+    """
+    reply = bytearray()
+
+    async def exchange() -> None:
+      await self.io.read(64)
+      written = await self.io.write(command)
+      if written != len(command):
+        raise OSError(f"Incomplete HEPA fan write: sent {written} of {len(command)} bytes")
+      while len(reply) < size:
+        reply.extend(await self.io.read(size - len(reply)))
+        if len(reply) < size:
+          await asyncio.sleep(0.01)
+
+    try:
+      await asyncio.wait_for(exchange(), timeout=timeout)
+    except asyncio.TimeoutError as error:
+      raise TimeoutError(
+        f"No complete HEPA fan reply to {command.hex()} within {timeout} s; received {reply.hex()}"
+      ) from error
+    checksum = 0
+    for byte in reply:
+      checksum ^= byte
+    if not reply.startswith(prefix) or checksum != 0xFF:
+      raise OSError(f"Invalid HEPA fan reply to {command.hex()}: {reply.hex()}")
+    return bytes(reply)
+
+  async def send(self, command: bytes, timeout: float = 5.0):
+    """Write a command frame and wait for the fan's acknowledgment.
+
+    Args:
+      command: The frame to write.
+      timeout: Seconds to wait for the acknowledgment.
+
+    Raises:
+      TimeoutError: If the fan does not acknowledge the command within `timeout` seconds.
+      OSError: If the frame is not written completely or the acknowledgment is invalid.
+    """
+    await self._query(command, prefix=b"\x11" + command[1:3], size=4, timeout=timeout)
 
   async def setup(self):
     await self.io.setup()
@@ -145,10 +208,32 @@ class HamiltonHepaFanBackend(FanBackend):
   async def stop(self):
     await self.io.stop()
 
-  async def send(self, command: bytes):
-    await self.io.write(command)
-    await asyncio.sleep(0.1)
-    await self.io.read(64)
+  async def get_fan_speed(self, timeout: float = 5.0) -> int:
+    """Read the fan's measured speed (HxFan `GetFanSpeed`).
+
+    The fan reports its speed as one byte in units of 3400 / 250 rpm, the scaling Hamilton's HxFan
+    library uses.
+
+    Args:
+      timeout: Seconds to wait for the reply.
+
+    Returns:
+      The speed in rpm.
+    """
+    reply = await self._query(bytes.fromhex("152101ca"), bytes.fromhex("312101"), 5, timeout)
+    return reply[3] * 3400 // 250
+
+  async def get_motor_status(self, timeout: float = 5.0) -> int:
+    """Read the fan motor's error bitmask (HxFan `GetMotorStatus`).
+
+    Args:
+      timeout: Seconds to wait for the reply.
+
+    Returns:
+      The bitmask; 0 means the motor reports no error.
+    """
+    reply = await self._query(bytes.fromhex("35010100ca"), bytes.fromhex("510101"), 6, timeout)
+    return reply[3]
 
 
 # Deprecated alias with warning # TODO: remove mid May 2025 (giving people 1 month to update)
