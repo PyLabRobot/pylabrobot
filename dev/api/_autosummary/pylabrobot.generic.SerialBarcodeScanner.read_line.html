@@ -597,8 +597,11 @@
 underlying <code class="xref py py-class docutils literal notranslate"><span class="pre">pylabrobot.io.Serial</span></code> timeout is used.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>The decoded line without the trailing line terminator. Returns an empty
-string if the timeout elapses before any byte is read.</p>
+<dd class="field-even"><p>The decoded line without the trailing line terminator. A terminator with
+nothing before it, such as the LF of a CR LF, is skipped but counts toward
+<code class="docutils literal notranslate"><span class="pre">max_line_length</span></code>. If the timeout elapses or <code class="docutils literal notranslate"><span class="pre">max_line_length</span></code> bytes
+are read before a terminator ends the line, returns the part of the line
+read so far, which is an empty string if no byte of a line was read.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)">str</a></p>

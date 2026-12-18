@@ -825,7 +825,7 @@
                   
   <section class="tex2jax_ignore mathjax_ignore" id="line-oriented-serial-barcode-scanners">
 <h1>Line-oriented serial barcode scanners<a class="headerlink" href="#line-oriented-serial-barcode-scanners" title="Link to this heading">#</a></h1>
-<p><code class="docutils literal notranslate"><span class="pre">SerialBarcodeScanner</span></code> supports barcode scanners that send one decoded barcode followed by a line terminator over RS-232 or a USB virtual COM port. One tested example is the <a class="reference external" href="https://www.amazon.com/dp/B00LE5VV1C">WONE NICE wireless scanner</a>, configured for USB virtual COM.</p>
+<p><code class="docutils literal notranslate"><span class="pre">SerialBarcodeScanner</span></code> supports barcode scanners that send one decoded barcode followed by a line terminator over RS-232 or a USB virtual COM port. Tested examples are the <a class="reference external" href="https://www.amazon.com/dp/B00LE5VV1C">WONE NICE wireless scanner</a>, configured for USB virtual COM, and the <a class="reference internal" href="#zebra-ds2208">Zebra DS2208</a>.</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
 <tr class="row-odd"><th class="head"><p>Property</p></th>
@@ -847,11 +847,21 @@
 </div>
 <section id="how-it-talks">
 <h2>How it talks<a class="headerlink" href="#how-it-talks" title="Link to this heading">#</a></h2>
-<p>The scanner sends the decoded barcode as a line of text. The driver waits for a carriage return or newline, removes that terminator, and returns a <code class="docutils literal notranslate"><span class="pre">Barcode</span></code>. Scanners that require software triggering can be configured with their documented raw trigger commands.</p>
+<p>The scanner sends the decoded barcode as a line of text. The driver waits for a carriage return or newline, removes that terminator, and returns a <code class="docutils literal notranslate"><span class="pre">Barcode</span></code>. A terminator with nothing before it, such as the newline after a carriage return, is skipped. Scanners that require software triggering can be configured with their documented raw trigger commands.</p>
 </section>
 <section id="physical-setup">
 <h2>Physical setup<a class="headerlink" href="#physical-setup" title="Link to this heading">#</a></h2>
-<p>Connect the scanner through RS-232 or its USB virtual COM interface. Configure it to append a carriage return or newline to every scan, and note its port and serial settings.</p>
+<p>Connect the scanner through RS-232 or its USB virtual COM interface. Configure it to append a carriage return, a newline, or both to every scan, and note its port and serial settings.</p>
+<section id="zebra-ds2208">
+<h3>Zebra DS2208<a class="headerlink" href="#zebra-ds2208" title="Link to this heading">#</a></h3>
+<p>Tested on a Zebra DS2208 with firmware PAADES00-002-R04, on macOS (<a class="reference external" href="https://github.com/PyLabRobot/pylabrobot/issues/1757">hardware test report</a>):</p>
+<ul class="simple">
+<li><p>Set to USB CDC Host with the setup codes in Zebra’s <a class="reference external" href="https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/product/ds2208-prg-en.pdf">DS2208 Product Reference Guide</a>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">SerialBarcodeScanner(vid=0x05E0,</span> <span class="pre">pid=0x1701)</span></code> connects to it without a port name.</p></li>
+<li><p>It read Code 128 and Code 39 with CR or CR LF (Add Enter Key) as the suffix, and Data Matrix and a 200-character QR Code with CR.</p></li>
+<li><p>Not tested: <code class="docutils literal notranslate"><span class="pre">trigger_command</span></code> and <code class="docutils literal notranslate"><span class="pre">untrigger_command</span></code>, SSI over USB CDC and the other USB device types, RS-232, Windows, Linux, and other firmware.</p></li>
+</ul>
+</section>
 </section>
 <section id="connect">
 <h2>Connect<a class="headerlink" href="#connect" title="Link to this heading">#</a></h2>
@@ -940,7 +950,10 @@
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-it-talks">How it talks</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#physical-setup">Physical setup</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#physical-setup">Physical setup</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#zebra-ds2208">Zebra DS2208</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#connect">Connect</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#scan-a-barcode">Scan a barcode</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#disconnect">Disconnect</a></li>

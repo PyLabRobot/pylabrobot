@@ -614,10 +614,10 @@
 <td><p></p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.supports_heating.html#pylabrobot.agilent.biotek.cytation.Cytation5.supports_heating" title="pylabrobot.agilent.biotek.cytation.Cytation5.supports_heating"><code class="xref py py-obj docutils literal notranslate"><span class="pre">supports_heating</span></code></a></p></td>
-<td><p></p></td>
+<td><p>The Cytation 5 has an incubation heater.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.temperature_range.html#pylabrobot.agilent.biotek.cytation.Cytation5.temperature_range" title="pylabrobot.agilent.biotek.cytation.Cytation5.temperature_range"><code class="xref py py-obj docutils literal notranslate"><span class="pre">temperature_range</span></code></a></p></td>
-<td><p></p></td>
+<td><p>Heating reaches 65 °C; the lowest regulated temperature depends on ambient.</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.version.html#pylabrobot.agilent.biotek.cytation.Cytation5.version" title="pylabrobot.agilent.biotek.cytation.Cytation5.version"><code class="xref py py-obj docutils literal notranslate"><span class="pre">version</span></code></a></p></td>
 <td><p>Firmware version reported during setup.</p></td>
@@ -655,8 +655,8 @@
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.read_absorbance.html#pylabrobot.agilent.biotek.cytation.Cytation5.read_absorbance" title="pylabrobot.agilent.biotek.cytation.Cytation5.read_absorbance"><code class="xref py py-obj docutils literal notranslate"><span class="pre">read_absorbance</span></code></a>(plate, wells, wavelength)</p></td>
 <td><p>Read endpoint absorbance using the reader's negotiated RDOP22 layout.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.read_fluorescence.html#pylabrobot.agilent.biotek.cytation.Cytation5.read_fluorescence" title="pylabrobot.agilent.biotek.cytation.Cytation5.read_fluorescence"><code class="xref py py-obj docutils literal notranslate"><span class="pre">read_fluorescence</span></code></a>(plate, wells, ...)</p></td>
-<td><p></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.read_fluorescence.html#pylabrobot.agilent.biotek.cytation.Cytation5.read_fluorescence" title="pylabrobot.agilent.biotek.cytation.Cytation5.read_fluorescence"><code class="xref py py-obj docutils literal notranslate"><span class="pre">read_fluorescence</span></code></a>(plate, wells, ...[, gain, ...])</p></td>
+<td><p>Read endpoint fluorescence through the monochromator optical path.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.read_luminescence.html#pylabrobot.agilent.biotek.cytation.Cytation5.read_luminescence" title="pylabrobot.agilent.biotek.cytation.Cytation5.read_luminescence"><code class="xref py py-obj docutils literal notranslate"><span class="pre">read_luminescence</span></code></a>(plate, wells, focal_height)</p></td>
 <td><p>Read luminescence.</p></td>
@@ -679,8 +679,8 @@
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.set_slow_mode.html#pylabrobot.agilent.biotek.cytation.Cytation5.set_slow_mode" title="pylabrobot.agilent.biotek.cytation.Cytation5.set_slow_mode"><code class="xref py py-obj docutils literal notranslate"><span class="pre">set_slow_mode</span></code></a>(slow)</p></td>
 <td><p>Select carrier speed when supported; ordinary movement needs no extension.</p></td>
 </tr>
-<tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.set_temperature.html#pylabrobot.agilent.biotek.cytation.Cytation5.set_temperature" title="pylabrobot.agilent.biotek.cytation.Cytation5.set_temperature"><code class="xref py py-obj docutils literal notranslate"><span class="pre">set_temperature</span></code></a>(temperature)</p></td>
-<td><p></p></td>
+<tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.set_temperature.html#pylabrobot.agilent.biotek.cytation.Cytation5.set_temperature" title="pylabrobot.agilent.biotek.cytation.Cytation5.set_temperature"><code class="xref py py-obj docutils literal notranslate"><span class="pre">set_temperature</span></code></a>(temperature[, gradient])</p></td>
+<td><p>Set incubation in °C, with an optional top/bottom temperature gradient.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.setup.html#pylabrobot.agilent.biotek.cytation.Cytation5.setup" title="pylabrobot.agilent.biotek.cytation.Cytation5.setup"><code class="xref py py-obj docutils literal notranslate"><span class="pre">setup</span></code></a>()</p></td>
 <td><p>Connect and initialize the reader.</p></td>
@@ -692,7 +692,7 @@
 <td><p>Disconnect without disabling incubation or aborting a plate measurement.</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.stop_heating_or_cooling.html#pylabrobot.agilent.biotek.cytation.Cytation5.stop_heating_or_cooling" title="pylabrobot.agilent.biotek.cytation.Cytation5.stop_heating_or_cooling"><code class="xref py py-obj docutils literal notranslate"><span class="pre">stop_heating_or_cooling</span></code></a>()</p></td>
-<td><p></p></td>
+<td><p>Disable incubation using this firmware's temperature field lengths.</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference internal" href="pylabrobot.agilent.biotek.cytation.Cytation5.stop_shaking.html#pylabrobot.agilent.biotek.cytation.Cytation5.stop_shaking" title="pylabrobot.agilent.biotek.cytation.Cytation5.stop_shaking"><code class="xref py py-obj docutils literal notranslate"><span class="pre">stop_shaking</span></code></a>()</p></td>
 <td><p>Abort shaking and release the background task under the shared connection lock.</p></td>
