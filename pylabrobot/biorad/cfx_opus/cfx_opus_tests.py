@@ -649,38 +649,65 @@ class TestFiles(CFXOpusTestCase):
 class TestTouchscreenLock(CFXOpusTestCase):
   """Locking the touchscreen, and keeping a lock alive until it is undone."""
 
+  async def test_unconfirmed_touchscreen_is_left_alone(self) -> None:
+    try:
+      with self.assertRaises(ValueError):
+        await self.opus.lock_touchscreen()
+    finally:
+      await self.opus.stop()
+    self.assertEqual(self.fake.commands, [])
+
+  async def test_refused_lock_does_not_unlock_on_stop(self) -> None:
+    self.fake.refused[0, 0x02] = 0x2C
+    with self.assertRaises(CFXOpusRefusedError):
+      await self.opus.lock_touchscreen(confirmed_unlocked=True)
+    del self.fake.refused[0, 0x02]
+    await self.opus.stop()
+    self.assertNotIn("FRONTENDLOCKED OFF", self.fake.commands)
+
   async def test_a_lock_whose_reply_is_lost_is_kept_alive_and_can_be_undone(self) -> None:
-    self.fake.dropped = ["FRONTENDLOCKED", "FRONTENDLOCKED"]
+    self.fake.dropped = ["FRONTENDLOCKED"]
     with self.assertRaises(CFXOpusLinkError):
-      await self.opus.lock_touchscreen()
+      await self.opus.lock_touchscreen(confirmed_unlocked=True)
     self.assertIsNotNone(self.opus._keep_alive)
     await self.opus.unlock_touchscreen()
     self.assertIn("FRONTENDLOCKED OFF", self.fake.commands)
     self.assertIsNone(self.opus._keep_alive)
 
-  async def test_a_lock_that_failed_is_asked_again_until_confirmed(self) -> None:
-    self.fake.dropped = ["FRONTENDLOCKED", "FRONTENDLOCKED"]
+  async def test_refused_retry_preserves_cleanup_after_lost_reply(self) -> None:
+    self.fake.dropped = ["FRONTENDLOCKED"]
     with self.assertRaises(CFXOpusLinkError):
+      await self.opus.lock_touchscreen(confirmed_unlocked=True)
+    self.fake.refused[0, 0x02] = 0x2C
+    with self.assertRaises(CFXOpusRefusedError):
       await self.opus.lock_touchscreen()
+    del self.fake.refused[0, 0x02]
+    await self.opus.stop()
+    self.assertIn("FRONTENDLOCKED OFF", self.fake.commands)
+
+  async def test_a_lock_that_failed_is_asked_again_until_confirmed(self) -> None:
+    self.fake.dropped = ["FRONTENDLOCKED"]
+    with self.assertRaises(CFXOpusLinkError):
+      await self.opus.lock_touchscreen(confirmed_unlocked=True)
     keep_alive = self.opus._keep_alive
     await self.opus.lock_touchscreen()
     await self.opus.lock_touchscreen()
-    # Twice lost, then confirmed; the confirmed lock is not asked for again.
-    self.assertEqual(self.fake.commands.count("FRONTENDLOCKED ON"), 3)
+    # Once lost, then confirmed; the confirmed lock is not asked for again.
+    self.assertEqual(self.fake.commands.count("FRONTENDLOCKED ON"), 2)
     self.assertIs(self.opus._keep_alive, keep_alive)
     await self.opus.stop()
 
   async def test_a_refused_lock_is_asked_again(self) -> None:
     self.fake.refused[0, 0x02] = 0x2C
     with self.assertRaises(CFXOpusRefusedError):
-      await self.opus.lock_touchscreen()
+      await self.opus.lock_touchscreen(confirmed_unlocked=True)
     del self.fake.refused[0, 0x02]
-    await self.opus.lock_touchscreen()
+    await self.opus.lock_touchscreen(confirmed_unlocked=True)
     self.assertEqual(self.fake.commands, ["FRONTENDLOCKED ON"])
     await self.opus.stop()
 
   async def test_a_failed_unlock_keeps_the_lock_alive_to_retry(self) -> None:
-    await self.opus.lock_touchscreen()
+    await self.opus.lock_touchscreen(confirmed_unlocked=True)
     self.fake.dropped = ["FRONTENDLOCKED", "FRONTENDLOCKED"]
     with self.assertRaises(CFXOpusLinkError):
       await self.opus.unlock_touchscreen()
@@ -690,8 +717,8 @@ class TestTouchscreenLock(CFXOpusTestCase):
     self.assertEqual(self.fake.commands.count("FRONTENDLOCKED OFF"), 3)
 
   async def test_lock_and_stop(self) -> None:
-    await self.opus.lock_touchscreen()
-    await self.opus.lock_touchscreen()
+    await self.opus.lock_touchscreen(confirmed_unlocked=True)
+    await self.opus.lock_touchscreen(confirmed_unlocked=True)
     await self.opus.stop()
     self.assertEqual(
       [c for c in self.fake.commands if c.startswith("FRONTENDLOCKED")],

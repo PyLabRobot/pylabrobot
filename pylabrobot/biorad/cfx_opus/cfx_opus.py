@@ -16,6 +16,7 @@ from .link import (
   SCANNER,
   CFXOpusError,
   CFXOpusLinkError,
+  CFXOpusRefusedError,
   build_application_request,
   build_request,
   check_reply,
@@ -739,20 +740,33 @@ class CFXOpus:
       except Exception:
         logger.exception("[CFX Opus %s] keep-alive poll failed", self._port)
 
-  async def lock_touchscreen(self) -> None:
+  async def lock_touchscreen(self, *, confirmed_unlocked: bool = False) -> None:
     """Lock the touchscreen for remote control, unless the instrument has confirmed the lock.
 
+    Args:
+      confirmed_unlocked: On the first call, confirm that the screen does not show
+        "Under Remote Control" and no other controller is using it. The driver cannot
+        read the initial lock state. Retries reuse the original confirmation.
+
     The instrument unlocks itself, and cancels a running protocol, after 120 s without a command,
-    so a status poll runs every 30 s until `unlock_touchscreen`. If this raises, the lock may or
+    so a status poll runs every 30 s until `unlock_touchscreen`. If the reply is lost, the lock may or
     may not be in effect: the poll keeps running, and calling again asks for the lock again.
     """
     if self._locked:
       return
-    # Polled from before the lock is asked, so a lock whose reply is lost is still kept alive, and
-    # `unlock_touchscreen` undoes it.
-    if self._keep_alive is None:
+    first_attempt = self._keep_alive is None
+    if first_attempt:
+      if not confirmed_unlocked:
+        raise ValueError("Check that the touchscreen is unlocked and pass confirmed_unlocked=True")
       self._keep_alive = asyncio.create_task(self._keep_lock_alive())
-    await self._command("FRONTENDLOCKED ON")
+    try:
+      # A refused retry cannot rule out a successful first request whose reply was lost.
+      await self._command("FRONTENDLOCKED ON", repeatable=False)
+    except CFXOpusRefusedError:
+      if first_attempt and self._keep_alive is not None:
+        self._keep_alive.cancel()
+        self._keep_alive = None
+      raise
     self._locked = True
     logger.info("[CFX Opus %s] touchscreen locked", self._port)
 
