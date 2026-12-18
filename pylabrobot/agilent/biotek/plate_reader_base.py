@@ -411,7 +411,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
     if not (min_fh <= focal_height <= max_fh):
       raise ValueError(f"{self.__class__.__name__}: focal height must be within {min_fh}-{max_fh}")
 
-    if not math.isfinite(integration_time) or not 0.2 <= integration_time <= 60:
+    if not 0.2 <= integration_time <= 60:
       raise ValueError("Integration time must be between 0.2 and 60 seconds")
     if not math.isclose(integration_time * 5, round(integration_time * 5), abs_tol=1e-8):
       raise ValueError("Integration time must be a multiple of 0.2 seconds")

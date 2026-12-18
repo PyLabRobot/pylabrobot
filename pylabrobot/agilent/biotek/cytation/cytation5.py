@@ -78,14 +78,11 @@ class Cytation5(_CytationBase):
     validate_fluorescence_settings(
       gain, dynamic_range, read_from, excitation_bandwidth, emission_bandwidth, flashes, lamp_energy
     )
-    timing = (delay, integration_time)
-    if any(not math.isfinite(value) for value in timing):
-      raise ValueError("Fluorescence timing must be finite")
     if not 0 <= delay <= 0.002 or not 0.00002 <= integration_time <= 0.002:
       raise ValueError("Delay must be 0–0.002 s and integration time 0.00002–0.002 s")
     if any(
       not math.isclose(value * 1_000_000, round(value * 1_000_000), abs_tol=1e-8)
-      for value in timing
+      for value in (delay, integration_time)
     ):
       raise ValueError("Fluorescence timing requires whole microsecond steps")
     async with self._operation():
