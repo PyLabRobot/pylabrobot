@@ -3,6 +3,7 @@ import logging
 import math
 from typing import Literal, Optional, Union
 
+from pylabrobot.events import event_operation, is_event_bus_active, resource_reference
 from pylabrobot.io.serial import Serial
 from pylabrobot.resources import Coordinate
 from pylabrobot.resources.carrier import PlateHolder
@@ -202,6 +203,14 @@ class BioShake(PlateHolder):
         raise TimeoutError(f"BioShake did not report home after {command}")
       await asyncio.sleep(0.2)
 
+  async def _home(self) -> None:
+    """Move to home if needed and verify the position."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    async with self._motion_lock:
+      if await self.request_shake_state() != "home":
+        await self._move_to_home("shakeGoHome", timeout=8)
+
   async def _resolve_ramp_time(self, seconds: Optional[Union[int, float]], label: str) -> int:
     """Validate a ramp time against the limits reported by this instrument."""
     minimum, maximum = await self.request_shake_ramp_limits()
@@ -228,7 +237,7 @@ class BioShake(PlateHolder):
       if not skip_home and self.supports_shaking:
         await self.reset()
         await asyncio.sleep(4)
-        await self.home()
+        await self._home()
     except BaseException:
       try:
         await self.io.stop()
@@ -260,26 +269,22 @@ class BioShake(PlateHolder):
           return
       raise TimeoutError("Reset did not complete in time")
 
+  def _event_data(self, **values: object) -> dict[str, object]:
+    """Snapshot the shaker and its directly loaded plate, if present."""
+    if not is_event_bus_active():
+      return {}
+    data = {"device": resource_reference(self), **values}
+    if self.resource is not None:
+      data["resources"] = [resource_reference(self.resource)]
+    return data
+
   async def home(self):
     """Move the shaker to home and verify that it has arrived."""
-    if not self.supports_shaking:
-      raise RuntimeError("This BioShake device does not support shaking.")
-    async with self._motion_lock:
-      if await self.request_shake_state() != "home":
-        await self._move_to_home("shakeGoHome", timeout=8)
+    with event_operation("shaker.home", **self._event_data()):
+      await self._home()
 
-  async def shake(self, speed: float, duration: float):
-    """Shake at a speed in rpm for a duration in seconds, then stop at home."""
-    if not math.isfinite(duration) or duration < 0:
-      raise ValueError("Shake duration must be finite and non-negative.")
-    await self.start_shaking(speed=speed)
-    try:
-      await asyncio.sleep(duration)
-    finally:
-      await self.stop_shaking()
-
-  async def start_shaking(self, speed: float, acceleration: Optional[Union[int, float]] = None):
-    """Start shaking at a speed in rpm using the minimum ramp time if omitted."""
+  async def _start_shaking(self, speed: float, acceleration: Optional[Union[int, float]]) -> None:
+    """Configure the shaking speed and ramp, then start the motor."""
     if not self.supports_shaking:
       raise RuntimeError("This BioShake device does not support shaking.")
     if isinstance(speed, float):
@@ -305,8 +310,8 @@ class BioShake(PlateHolder):
       await self._expect_ok("shakeOn", timeout=ramp + 3)
       logger.info("[BioShake %s] started shaking: speed=%d, accel=%d", self.port, speed, ramp)
 
-  async def stop_shaking(self, deceleration: Optional[Union[int, float]] = None):
-    """Stop shaking and wait for home using the minimum ramp time if omitted."""
+  async def _stop_shaking(self, deceleration: Optional[Union[int, float]]) -> None:
+    """Stop the motor and verify home."""
     async with self._motion_lock:
       if await self.request_shake_state() == "home":
         return
@@ -314,6 +319,27 @@ class BioShake(PlateHolder):
       await self._expect_ok(f"setShakeAcceleration{ramp}")
       await self._move_to_home("shakeOff", timeout=ramp + 8)
       logger.info("[BioShake %s] stopped shaking at home", self.port)
+
+  async def shake(self, speed: float, duration: float):
+    """Shake at a speed in rpm for a duration in seconds, then stop at home."""
+    with event_operation("shaker.shake", **self._event_data(speed_rpm=speed, duration=duration)):
+      if not math.isfinite(duration) or duration < 0:
+        raise ValueError("Shake duration must be finite and non-negative.")
+      await self._start_shaking(speed, acceleration=None)
+      try:
+        await asyncio.sleep(duration)
+      finally:
+        await self._stop_shaking(deceleration=None)
+
+  async def start_shaking(self, speed: float, acceleration: Optional[Union[int, float]] = None):
+    """Start shaking at a speed in rpm using the minimum ramp time if omitted."""
+    with event_operation("shaker.shake", **self._event_data(speed_rpm=speed)):
+      await self._start_shaking(speed, acceleration)
+
+  async def stop_shaking(self, deceleration: Optional[Union[int, float]] = None):
+    """Stop shaking and wait for home using the minimum ramp time if omitted."""
+    with event_operation("shaker.stop_shaking", **self._event_data()):
+      await self._stop_shaking(deceleration)
 
   async def _set_elm_state(self, target: Literal["locked", "unlocked"], command: str) -> None:
     """Move the ELM while homed and confirm its reported position."""
@@ -332,11 +358,13 @@ class BioShake(PlateHolder):
 
   async def lock_plate(self):
     """Close the edge lock and confirm the locked position."""
-    await self._set_elm_state("locked", "setElmLockPos")
+    with event_operation("shaker.lock_plate", **self._event_data()):
+      await self._set_elm_state("locked", "setElmLockPos")
 
   async def unlock_plate(self):
     """Open the edge lock at home and confirm the unlocked position."""
-    await self._set_elm_state("unlocked", "setElmUnlockPos")
+    with event_operation("shaker.unlock_plate", **self._event_data()):
+      await self._set_elm_state("unlocked", "setElmUnlockPos")
 
   async def set_temperature(self, temperature: float):
     if not self.supports_temperature_control:
