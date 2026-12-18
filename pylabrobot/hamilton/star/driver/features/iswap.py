@@ -3057,8 +3057,11 @@ class iSWAP:
     - Z must be at or above its stop, because parking retracts at the traverse height.
     - The elbow must be on its stop.
     - The wrist must be on its stop.
-    - The jaws must be at their home position. The gripper's table has no parking stop, and
-      parking closes the jaws to home.
+    - The jaws must be commanded to their home position, and their encoder must agree with that
+      command to within `gripper_counter_drift_increments`. The gripper's table has no parking
+      stop, and parking closes the jaws to home. Their encoder can come to rest further from home
+      than `tolerance_increments` after the jaws close, so the commanded position is what is held
+      to the tolerance.
     - X is not checked. No table stores an X stop, and parking doesn't move the carriage.
 
     Args:
@@ -3073,6 +3076,7 @@ class iSWAP:
     """
     c = self.configuration
     joints = await self.request_joint_state()
+    jaw_commanded, jaw_encoder = await self.gripper_request_counters()
 
     if (
       c.elbow_predefined_y_positions_increments is None
@@ -3118,11 +3122,8 @@ class iSWAP:
           c.wrist_increments_to_deg,
           joints[iSWAPAxis.WRIST],
         ),
-        at_stop(
-          c.gripper_drive_predefined_increments.home,
-          c.gripper_increments_to_mm,
-          joints[iSWAPAxis.GRIPPER],
-        ),
+        abs(jaw_commanded - c.gripper_drive_predefined_increments.home) <= tolerance_increments,
+        abs(jaw_encoder - jaw_commanded) <= c.gripper_counter_drift_increments,
       ]
     )
 
@@ -3155,12 +3156,36 @@ class iSWAP:
     it starts. Sending no height leaves that to the master, which does not raise the arm: an arm
     left out over the deck is driven down into whatever is under it.
 
+    The jaws are driven home first when they are not commanded there: the master's park can leave
+    them where they are when it already considers the arm parked, as it does after a jaw move of
+    its own. That close would close the jaws on a held plate, so a held plate is refused, and so is
+    a jaw drive that has lost steps.
+
     Every axis moves, so every axis is read back afterwards, whether or not the park answered.
 
     Args:
       traverse_height: how high to lift to before travelling, in mm.
         `default_minimum_traverse_height` when None.
+
+    Raises:
+      RuntimeError: If the arm holds a plate, if the gripper's position table was not read, or if
+        the jaw drive's two counters disagree by more than `gripper_counter_drift_increments`.
+        Nothing has moved.
     """
+    if await self.request_plate_gripped():
+      raise RuntimeError("the iSWAP holds a plate; place it before parking")
+    c = self.configuration
+    if c.gripper_drive_predefined_increments is None:
+      raise RuntimeError("the iSWAP position tables were not read; have you called `star.setup()`?")
+    commanded, encoder = await self.gripper_request_counters()
+    if abs(commanded - encoder) > c.gripper_counter_drift_increments:
+      raise RuntimeError(
+        f"the iSWAP jaw drive's counters disagree (commanded {commanded}, encoder {encoder}), so "
+        "it has lost steps; free the jaws and call `initialize_gripper_drive` before parking"
+      )
+    home = c.gripper_drive_predefined_increments.home
+    if commanded != home:
+      await self.gripper_move_to_jaw_position(c.gripper_increments_to_mm(home))
     try:
       return await self._unchecked_fw_park(traverse_height)
     finally:
