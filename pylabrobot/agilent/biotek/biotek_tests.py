@@ -34,19 +34,10 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
 
   async def asyncSetUp(self):
     self.backend = BioTekPlateReaderDriver()
-    self.backend.io = unittest.mock.MagicMock()
-    self.backend.io.setup = unittest.mock.AsyncMock()
-    self.backend.io.stop = unittest.mock.AsyncMock()
-    self.backend.io.read = unittest.mock.AsyncMock()
-    self.backend.io.write = unittest.mock.AsyncMock(side_effect=len)
-    self.backend.io.usb_reset = unittest.mock.AsyncMock()
-    self.backend.io.usb_purge_rx_buffer = unittest.mock.AsyncMock()
-    self.backend.io.usb_purge_tx_buffer = unittest.mock.AsyncMock()
-    self.backend.io.set_latency_timer = unittest.mock.AsyncMock()
-    self.backend.io.set_baudrate = unittest.mock.AsyncMock()
-    self.backend.io.set_line_property = unittest.mock.AsyncMock()
-    self.backend.io.set_flowctrl = unittest.mock.AsyncMock()
-    self.backend.io.set_rts = unittest.mock.AsyncMock()
+    self.io = unittest.mock.create_autospec(FTDI, instance=True)
+    self.io.device_id = "test"
+    self.io.write.side_effect = len
+    self.backend.io = self.io
     self.plate = CellVis_24_wellplate_3600uL_Fb(name="plate")
 
     # Freeze the clock so the timestamp in the results is predictable.
@@ -59,41 +50,41 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
     self.addCleanup(self._time_patcher.stop)
 
   async def test_setup(self):
-    self.backend.io.read.side_effect = _byte_iter("\x061650200  Version 1.04   0000\x03")
+    self.io.read.side_effect = _byte_iter("\x061650200  Version 1.04   0000\x03")
     await self.backend.setup()
     assert self.backend.version == "1.04"
-    assert self.backend.io.setup.called
-    self.backend.io.usb_reset.assert_called_once()
-    self.backend.io.set_latency_timer.assert_called_with(16)
-    self.backend.io.set_baudrate.assert_called_with(9600)
-    # self.backend.io.set_line_property.assert_called_with(8, 2, 0)  #?
-    self.backend.io.set_flowctrl.assert_called_with(0x100)
-    self.backend.io.set_rts.assert_called_with(1)
+    assert self.io.setup.called
+    self.io.usb_reset.assert_called_once()
+    self.io.set_latency_timer.assert_called_with(16)
+    self.io.set_baudrate.assert_called_with(9600)
+    # self.io.set_line_property.assert_called_with(8, 2, 0)  #?
+    self.io.set_flowctrl.assert_called_with(0x100)
+    self.io.set_rts.assert_called_with(1)
 
     await self.backend.stop()
-    assert self.backend.io.stop.called
+    assert self.io.stop.called
 
   async def test_request_serial_number(self):
-    self.backend.io.read.side_effect = _byte_iter("\x0600000000        0000\x03")
+    self.io.read.side_effect = _byte_iter("\x0600000000        0000\x03")
     assert await self.backend.request_serial_number() == "00000000"
 
   async def test_parameter_write_must_be_complete(self):
     """A partial parameter write must fail before waiting for a reply."""
-    self.backend.io.write.side_effect = [1, 2]
-    self.backend.io.read.side_effect = [b"\x06"]
+    self.io.write.side_effect = [1, 2]
+    self.io.read.side_effect = [b"\x06"]
     with self.assertRaisesRegex(IOError, "Incomplete BioTek command write"):
       await self.backend.send_command("g", "00000")
-    self.backend.io.read.assert_awaited_once()
+    self.io.read.assert_awaited_once()
 
   async def test_delimited_read_preserves_following_response(self):
     """The shared ASCII reader must stop before the next response."""
-    self.backend.io.read.side_effect = _byte_iter("first\x03second\x03")
+    self.io.read.side_effect = _byte_iter("first\x03second\x03")
     self.assertEqual(await self.backend._read_until(b"\x03"), b"first\x03")
     self.assertEqual(await self.backend._read_until(b"\x03"), b"second\x03")
 
   async def test_fixed_length_reply_can_contain_etx(self):
     """The shared fixed-length exchange must preserve a delimiter in the data."""
-    self.backend.io.read.side_effect = _byte_iter("\x06a\x03b0000\x03")
+    self.io.read.side_effect = _byte_iter("\x06a\x03b0000\x03")
     response = await self.backend._exchange(b"z", b"1000\x03", data_length=3)
     self.assertEqual(response, b"a\x03b")
 
@@ -104,21 +95,21 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
       """Wait until the response deadline cancels this simulated transport read."""
       await asyncio.Future()
 
-    self.backend.io.read.side_effect = stalled_read
+    self.io.read.side_effect = stalled_read
     with self.assertRaises(TimeoutError):
       await self.backend._read_until(b"\x03", timeout=0.01)
 
   async def test_open(self):
-    self.backend.io.read.side_effect = _byte_iter(
+    self.io.read.side_effect = _byte_iter(
       "\x06100000000000000000000\x03"  # Carrier-speed capability
       "\x06000000\x03"  # Carrier-speed reply
       "\x060000\x03"  # Tray reply
     )
     await self.backend.open()
-    self.backend.io.write.assert_called_with(b"J")
+    self.io.write.assert_called_with(b"J")
 
   async def test_close(self):
-    self.backend.io.read.side_effect = _byte_iter(
+    self.io.read.side_effect = _byte_iter(
       "\x06100000000000000000000\x03"  # Carrier-speed capability
       "\x06000000\x03"  # Carrier-speed reply
       "\x06100000000000000000000\x03"  # RDOP22 capability
@@ -127,14 +118,14 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
     )
     plate = CellVis_24_wellplate_3600uL_Fb(name="plate")
     await self.backend.close(plate=plate)
-    self.backend.io.write.assert_called_with(b"A")
+    self.io.write.assert_called_with(b"A")
 
   async def test_request_current_temperature(self):
-    self.backend.io.read.side_effect = _byte_iter("\x062360000\x03")
+    self.io.read.side_effect = _byte_iter("\x062360000\x03")
     assert await self.backend.request_current_temperature() == 23.6
 
   async def test_read_absorbance(self):
-    self.backend.io.read.side_effect = _byte_iter(
+    self.io.read.side_effect = _byte_iter(
       "\x06100000000000000000000\x03"  # RDOP22 supported
       "\x06000000000000000000000\x03"  # No extra read field
       "\x06100000000000000000000\x03"  # Extended optics
@@ -171,9 +162,9 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
       plate=plate, wells=plate.get_all_items(), wavelength=580
     )
 
-    self.backend.io.write.assert_any_call(b"D")
-    self.backend.io.write.assert_any_call(b"004701010108120001200100001100100000106000080580113")
-    self.backend.io.write.assert_any_call(b"O")
+    self.io.write.assert_any_call(b"D")
+    self.io.write.assert_any_call(b"004701010108120001200100001100100000106000080580113")
+    self.io.write.assert_any_call(b"O")
 
     expected_data = [
       [
@@ -257,7 +248,7 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(resp[0].timestamp, self.now)
 
   async def test_read_luminescence_partial(self):
-    self.backend.io.read.side_effect = _byte_iter(
+    self.io.read.side_effect = _byte_iter(
       "\x06100000000000000000000\x03"  # RDOP22 supported
       # plate
       "\x06"
@@ -292,17 +283,17 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
       integration_time=0.4,
     )
 
-    self.backend.io.write.assert_any_call(b"D")
-    self.backend.io.write.assert_any_call(
-      b"008401010107010001200100001100100000123000020200200-001000-00300000000000000000001351086"
+    self.io.write.assert_any_call(b"D")
+    self.io.write.assert_any_call(
+      b"008401010107010001200100001100100000123000200200200-001000-00300000000000000000001351086"
     )
-    self.backend.io.write.assert_any_call(
-      b"008401020207030001200100001100100000123000020200200-001000-00300000000000000000001351090"
+    self.io.write.assert_any_call(
+      b"008401020207030001200100001100100000123000200200200-001000-00300000000000000000001351090"
     )
-    self.backend.io.write.assert_any_call(
-      b"008401040406040001200100001100100000123000020200200-001000-00300000000000000000001351094"
+    self.io.write.assert_any_call(
+      b"008401040406040001200100001100100000123000200200200-001000-00300000000000000000001351094"
     )
-    self.backend.io.write.assert_any_call(b"O")
+    self.io.write.assert_any_call(b"O")
 
     expected_data = [
       [3.0, None, None, None, None, None, None, None, None, None, None, None],
@@ -320,7 +311,7 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(resp[0].timestamp, self.now)
 
   async def test_read_fluorescence(self):
-    self.backend.io.read.side_effect = _byte_iter(
+    self.io.read.side_effect = _byte_iter(
       "\x06100000000000000000000\x03"  # RDOP22 supported
       "\x06"
       + "0000\x03"
@@ -360,14 +351,13 @@ class TestCytation5Backend(unittest.IsolatedAsyncioTestCase):
       focal_height=7.5,
     )
 
-    self.backend.io.write.assert_any_call(b"t")
-    self.backend.io.write.assert_any_call(b"621720\x03")
-    self.backend.io.write.assert_any_call(b"D")
-    self.backend.io.write.assert_any_call(
+    self.io.write.assert_any_call(b"t")
+    self.io.write.assert_any_call(b"621720\x03")
+    self.io.write.assert_any_call(b"D")
+    self.io.write.assert_any_call(
       b"0084010101081200012001000011001000001350001002002000485000052800000000000000000021001119"
-      b"\x03"
     )
-    self.backend.io.write.assert_any_call(b"O")
+    self.io.write.assert_any_call(b"O")
 
     expected_data = [
       [427.0, 746.0, 598.0, 742.0, 1516.0, 704.0, 676.0, 734.0, 1126.0, 790.0, 531.0, 531.0],
@@ -705,8 +695,57 @@ class TestSharedBioTekReader(unittest.IsolatedAsyncioTestCase):
 
   async def test_background_shaking_can_be_stopped_with_the_shared_lock(self):
     reader = self.make_reader(BioTekPlateReaderDriver)
-    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 2)
+    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 2 + "\x100000\x03")
     await asyncio.wait_for(reader.shake(reader.ShakeType.ORBITAL, 3), 1)
     await asyncio.wait_for(reader.stop(), 1)
     self.assertEqual(reader.io.write.call_args.args[0], b"x")
+    reader.io.stop.assert_awaited_once()
+
+  async def test_shaking_startup_failure_reaches_caller(self):
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x062102\x03")
+    with self.assertRaises(RuntimeError):
+      await asyncio.wait_for(reader.shake(reader.ShakeType.ORBITAL, 3), 1)
+    self.assertFalse(reader._shaking)
+    self.assertIsNone(reader._shaking_task)
+
+  async def test_invalid_shaking_speed_does_not_start_hardware(self):
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    for frequency in (0, 7, True, 2.5):
+      with self.assertRaises(ValueError):
+        await reader.shake(reader.ShakeType.ORBITAL, frequency)
+    reader.io.write.assert_not_called()
+
+  async def test_renewal_starts_another_cycle_and_stop_drains_abort(self) -> None:
+    """Advance one period without sleeping and check the next command gets its own reply."""
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 4 + "\x100000\x03\x062370000\x03")
+    renewed = asyncio.Event()
+    pauses = []
+
+    async def advance(delay: float) -> None:
+      pauses.append(delay)
+      if len(pauses) > 1:
+        renewed.set()
+        await asyncio.Event().wait()
+
+    with unittest.mock.patch("asyncio.sleep", side_effect=advance):
+      await reader.shake(reader.ShakeType.ORBITAL, 3)
+      await asyncio.wait_for(renewed.wait(), 1)
+      await asyncio.wait_for(reader.stop_shaking(), 1)
+    self.assertEqual(pauses, [960, 960])
+    self.assertEqual(reader.io.write.await_args_list.count(unittest.mock.call(b"O")), 2)
+    self.assertIsNone(reader._shaking_task)
+    self.assertEqual(await reader.get_temperature(), 23.7)
+
+  async def test_failed_abort_releases_renewal_task(self) -> None:
+    reader = self.make_reader(BioTekPlateReaderDriver)
+    reader.io.read.side_effect = _byte_iter("\x060000\x03" * 3)
+    await reader.shake(reader.ShakeType.ORBITAL, 3)
+    task = reader._shaking_task
+    with self.assertRaisesRegex(ValueError, "expected DLE"):
+      await asyncio.wait_for(reader.stop_shaking(), 1)
+    self.assertTrue(task.done())
+    self.assertIsNone(reader._shaking_task)
+    self.assertFalse(reader._shaking)
     reader.io.stop.assert_awaited_once()
