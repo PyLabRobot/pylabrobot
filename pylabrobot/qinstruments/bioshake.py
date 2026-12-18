@@ -1,7 +1,9 @@
 import asyncio
 import logging
-from typing import Optional, Union
+import math
+from typing import Any, Literal, Optional, Union
 
+from pylabrobot.events import event_operation, is_event_bus_active, resource_reference
 from pylabrobot.io.serial import Serial
 from pylabrobot.resources import Coordinate
 from pylabrobot.resources.carrier import PlateHolder
@@ -15,6 +17,33 @@ except ImportError as e:
   _SERIAL_IMPORT_ERROR = e
 
 logger = logging.getLogger(__name__)
+
+ShakeState = Literal[
+  "shaking",
+  "stopping",
+  "braking",
+  "home",
+  "manual",
+  "accelerating",
+  "decelerating",
+  "eco",
+  "booting",
+]
+ElmState = Literal["undefined", "locked", "unlocked", "error"]
+
+_SHAKE_STATES: dict[str, ShakeState] = {
+  "0": "shaking",
+  "1": "stopping",
+  "2": "braking",
+  "3": "home",
+  "4": "manual",
+  "5": "accelerating",
+  "6": "decelerating",
+  "7": "braking",
+  "90": "eco",
+  "99": "booting",
+}
+_ELM_STATES: dict[str, ElmState] = {"0": "undefined", "1": "locked", "3": "unlocked", "9": "error"}
 
 
 class BioShake(PlateHolder):
@@ -67,24 +96,24 @@ class BioShake(PlateHolder):
     self.supports_locking = supports_locking
     self.supports_temperature_control = supports_temperature_control
     self.supports_active_cooling = supports_active_cooling
+    self._serial_lock = asyncio.Lock()
+    self._motion_lock = asyncio.Lock()
 
-  async def send_command(self, cmd: str, delay: float = 0.5, timeout: float = 2):
+  async def send_command(self, cmd: str, delay: float = 0.5, timeout: float = 2) -> Optional[str]:
+    """Send one serial command and read its reply before sending another."""
     try:
-      await self.io.reset_input_buffer()
-      await self.io.reset_output_buffer()
-
-      await self.io.write((cmd + "\r").encode("ascii"))
-      await asyncio.sleep(delay)
-
-      try:
-        response = await asyncio.wait_for(self.io.readline(), timeout=timeout)
-      except asyncio.TimeoutError:
-        raise RuntimeError(f"Timed out waiting for response to '{cmd}'")
+      async with self._serial_lock:
+        await self.io.reset_input_buffer()
+        await self.io.reset_output_buffer()
+        await self.io.write((cmd + "\r").encode("ascii"))
+        await asyncio.sleep(delay)
+        with self.io.temporary_timeout(timeout):
+          response = await self.io.readline()
 
       decoded = response.decode("ascii", errors="ignore").strip()
 
       if not decoded:
-        raise RuntimeError(f"No response for '{cmd}'")
+        raise RuntimeError(f"Timed out waiting for response to '{cmd}'")
 
       if decoded.startswith("e"):
         logger.error("[BioShake %s] error for '%s': '%s'", self.port, cmd, decoded)
@@ -93,7 +122,7 @@ class BioShake(PlateHolder):
       if decoded.startswith("u ->"):
         raise NotImplementedError(f"'{cmd}' not supported: '{decoded}'")
 
-      if decoded.lower().startswith("ok"):
+      if decoded.lower() == "ok":
         return None
 
       return decoded
@@ -101,16 +130,120 @@ class BioShake(PlateHolder):
     except Exception as e:
       raise RuntimeError(f"Unexpected error while sending '{cmd}': {type(e).__name__}: {e}") from e
 
+  async def _request_number(self, command: str) -> float:
+    """Read a finite numeric value from the device."""
+    response = await self.send_command(command, delay=0.2)
+    if response is None:
+      raise RuntimeError(f"Expected a numeric BioShake reply to {command}, got 'ok'")
+    try:
+      value = float(response)
+    except ValueError as exc:
+      raise RuntimeError(f"Unexpected BioShake reply to {command}: {response!r}") from exc
+    if not math.isfinite(value):
+      raise RuntimeError(f"Unexpected BioShake reply to {command}: {response!r}")
+    return value
+
+  async def request_shake_state(self) -> ShakeState:
+    """Read the shaker's motion and home state."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    response = await self.send_command("getShakeState", delay=0.2)
+    if response is None or response not in _SHAKE_STATES:
+      raise RuntimeError(f"Unknown BioShake shaker state: {response!r}")
+    return _SHAKE_STATES[response]
+
+  async def request_current_speed_rpm(self) -> float:
+    """Read the current shaking speed in revolutions per minute."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    return await self._request_number("getShakeActualSpeed")
+
+  async def request_elm_state(self) -> ElmState:
+    """Read the physical state of the edge-locking mechanism."""
+    if not self.supports_locking:
+      raise RuntimeError("This BioShake device does not have an ELM.")
+    response = await self.send_command("getElmState", delay=0.2)
+    if response is None or response not in _ELM_STATES:
+      raise RuntimeError(f"Unknown BioShake ELM state: {response!r}")
+    return _ELM_STATES[response]
+
+  async def request_shake_speed_limits_rpm(self) -> tuple[int, int]:
+    """Read the firmware's minimum and maximum target speeds in revolutions per minute."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    minimum = await self._request_number("getShakeMinRpm")
+    maximum = await self._request_number("getShakeMaxRpm")
+    if not minimum.is_integer() or not maximum.is_integer() or not 0 < minimum <= maximum:
+      raise RuntimeError(f"Invalid BioShake speed limits: {minimum}, {maximum} rpm")
+    return int(minimum), int(maximum)
+
+  async def request_shake_ramp_limits(self) -> tuple[int, int]:
+    """Read the minimum and maximum acceleration/deceleration times in seconds."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    minimum = await self._request_number("getShakeAccelerationMin")
+    maximum = await self._request_number("getShakeAccelerationMax")
+    if not minimum.is_integer() or not maximum.is_integer() or not 0 <= minimum <= maximum:
+      raise RuntimeError(f"Invalid BioShake ramp limits: {minimum}, {maximum} seconds")
+    return int(minimum), int(maximum)
+
+  async def _expect_ok(self, command: str, timeout: float = 2) -> None:
+    """Require the firmware's acknowledgement for a state-changing command."""
+    response = await self.send_command(command, delay=0.2, timeout=timeout)
+    if response is not None:
+      raise RuntimeError(f"Expected 'ok' after {command}, got {response!r}")
+
+  async def _move_to_home(self, command: str, timeout: float) -> None:
+    """Allow for a delayed acknowledgement and then verify the home position."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    await self._expect_ok(command, timeout=timeout)
+    while await self.request_shake_state() != "home":
+      if loop.time() >= deadline:
+        raise TimeoutError(f"BioShake did not report home after {command}")
+      await asyncio.sleep(0.2)
+
+  async def _home(self) -> None:
+    """Move to home if needed and verify the position."""
+    if not self.supports_shaking:
+      raise RuntimeError("This BioShake device does not support shaking.")
+    async with self._motion_lock:
+      if await self.request_shake_state() != "home":
+        await self._move_to_home("shakeGoHome", timeout=8)
+
+  async def _resolve_ramp_time(self, seconds: Optional[Union[int, float]], label: str) -> int:
+    """Validate a ramp time against the limits reported by this instrument."""
+    minimum, maximum = await self.request_shake_ramp_limits()
+    if seconds is None:
+      return minimum
+    if (
+      isinstance(seconds, bool)
+      or not isinstance(seconds, (int, float))
+      or not minimum <= seconds <= maximum
+      or int(seconds) != seconds
+    ):
+      raise ValueError(f"{label} must be a whole number between {minimum} and {maximum} seconds.")
+    return int(seconds)
+
   async def setup(self, skip_home: bool = False):
     """
     Args:
       skip_home: If True, skip the reset and home steps during setup.
     """
+    if self.model == "BioShake5000Elm":
+      logger.warning("BioShake 5000 elm needs hardware verification; please report a verified run.")
     await self.io.setup()
-    if not skip_home and self.supports_shaking:
-      await self.reset()
-      await asyncio.sleep(4)
-      await self.home()
+    try:
+      if not skip_home and self.supports_shaking:
+        await self.reset()
+        await asyncio.sleep(4)
+        await self._home()
+    except BaseException:
+      try:
+        await self.io.stop()
+      except Exception:
+        logger.exception("Could not close BioShake serial port after setup failed")
+      raise
     logger.info("[BioShake %s] connected", self.port)
 
   async def stop(self):
@@ -118,46 +251,40 @@ class BioShake(PlateHolder):
     logger.info("[BioShake %s] disconnected", self.port)
 
   async def reset(self):
-    await self.io.reset_input_buffer()
-    await self.io.reset_output_buffer()
+    """Reset the instrument and wait for its initialization message."""
+    async with self._motion_lock, self._serial_lock:
+      await self.io.reset_input_buffer()
+      await self.io.reset_output_buffer()
+      await self.io.write(b"resetDevice\r")
 
-    await self.io.write(("resetDevice\r").encode("ascii"))
-
-    start = asyncio.get_event_loop().time()
-    max_seconds = 30
-
-    while True:
-      if asyncio.get_event_loop().time() - start > max_seconds:
-        raise TimeoutError("Reset did not complete in time")
-
-      try:
-        response = await asyncio.wait_for(self.io.readline(), timeout=2)
+      loop = asyncio.get_running_loop()
+      deadline = loop.time() + 30
+      while (remaining := deadline - loop.time()) > 0:
+        with self.io.temporary_timeout(min(2, remaining)):
+          response = await self.io.readline()
         decoded = response.decode("ascii", errors="ignore").strip()
-        await asyncio.sleep(0.1)
+        if (
+          "Initialization complete" in decoded or "Initialization successfully completed" in decoded
+        ):
+          return
+      raise TimeoutError("Reset did not complete in time")
 
-        if len(decoded) > 0:
-          if (
-            "Initialization complete" in decoded
-            or "Initialization successfully completed" in decoded
-          ):
-            break
-
-      except asyncio.TimeoutError:
-        continue
+  def _event_data(self, **values: object) -> dict[str, Any]:
+    """Snapshot the shaker and its directly loaded plate, if present."""
+    if not is_event_bus_active():
+      return {}
+    data = {"device": resource_reference(self), **values}
+    if self.resource is not None:
+      data["resources"] = [resource_reference(self.resource)]
+    return data
 
   async def home(self):
-    if not self.supports_shaking:
-      raise RuntimeError("This BioShake device does not support shaking.")
-    await self.send_command(cmd="shakeGoHome", delay=5)
+    """Move the shaker to home and verify that it has arrived."""
+    with event_operation("shaker.home", **self._event_data()):
+      await self._home()
 
-  async def shake(self, speed: float, duration: float):
-    if not self.supports_shaking:
-      raise RuntimeError("This BioShake device does not support shaking.")
-    await self.start_shaking(speed=speed)
-    await asyncio.sleep(duration)
-    await self.stop_shaking()
-
-  async def start_shaking(self, speed: float, acceleration: Union[int, float] = 0):
+  async def _start_shaking(self, speed: float, acceleration: Optional[Union[int, float]]) -> None:
+    """Configure the shaking speed and ramp, then start the motor."""
     if not self.supports_shaking:
       raise RuntimeError("This BioShake device does not support shaking.")
     if isinstance(speed, float):
@@ -169,84 +296,81 @@ class BioShake(PlateHolder):
         f"Speed must be an integer or a whole number float, not {type(speed).__name__}"
       )
 
-    min_speed = int(float(await self.send_command(cmd="getShakeMinRpm", delay=0.2)))
-    max_speed = int(float(await self.send_command(cmd="getShakeMaxRpm", delay=0.2)))
+    async with self._motion_lock:
+      min_speed, max_speed = await self.request_shake_speed_limits_rpm()
 
-    if not (min_speed <= speed <= max_speed):
-      raise ValueError(
-        f"Speed {speed} RPM is out of range. Allowed range is {min_speed}-{max_speed} RPM"
-      )
+      if not (min_speed <= speed <= max_speed):
+        raise ValueError(
+          f"Speed {speed} RPM is out of range. Allowed range is {min_speed}-{max_speed} RPM"
+        )
 
-    await self.send_command(cmd=f"setShakeTargetSpeed{speed}")
+      ramp = await self._resolve_ramp_time(acceleration, "Acceleration")
+      await self._expect_ok(f"setShakeTargetSpeed{speed}")
+      await self._expect_ok(f"setShakeAcceleration{ramp}")
+      await self._expect_ok("shakeOn", timeout=ramp + 3)
+      logger.info("[BioShake %s] started shaking: speed=%d, accel=%d", self.port, speed, ramp)
 
-    if isinstance(acceleration, float):
-      if not acceleration.is_integer():
-        raise ValueError(f"Acceleration must be a whole number, not {acceleration}")
-      acceleration = int(acceleration)
-    if not isinstance(acceleration, int):
-      raise TypeError(
-        f"Acceleration must be an integer or a whole number float, not {type(acceleration).__name__}"
-      )
+  async def _stop_shaking(self, deceleration: Optional[Union[int, float]]) -> None:
+    """Stop the motor and verify home."""
+    async with self._motion_lock:
+      if await self.request_shake_state() == "home":
+        return
+      ramp = await self._resolve_ramp_time(deceleration, "Deceleration")
+      await self._expect_ok(f"setShakeAcceleration{ramp}")
+      await self._move_to_home("shakeOff", timeout=ramp + 8)
+      logger.info("[BioShake %s] stopped shaking at home", self.port)
 
-    min_accel = int(float(await self.send_command(cmd="getShakeAccelerationMin", delay=0.2)))
-    max_accel = int(float(await self.send_command(cmd="getShakeAccelerationMax", delay=0.2)))
+  async def shake(self, speed: float, duration: float):
+    """Shake at a speed in rpm for a duration in seconds, then stop at home."""
+    with event_operation("shaker.shake", **self._event_data(speed_rpm=speed, duration=duration)):
+      if not math.isfinite(duration) or duration < 0:
+        raise ValueError("Shake duration must be finite and non-negative.")
+      await self._start_shaking(speed, acceleration=None)
+      try:
+        await asyncio.sleep(duration)
+      finally:
+        await self._stop_shaking(deceleration=None)
 
-    if not (min_accel <= acceleration <= max_accel):
-      raise ValueError(
-        f"Acceleration {acceleration} seconds is out of range. "
-        f"Allowed range is {min_accel}-{max_accel} seconds"
-      )
+  async def start_shaking(self, speed: float, acceleration: Optional[Union[int, float]] = None):
+    """Start shaking at a speed in rpm using the minimum ramp time if omitted."""
+    with event_operation("shaker.shake", **self._event_data(speed_rpm=speed)):
+      await self._start_shaking(speed, acceleration)
 
-    await self.send_command(cmd=f"setShakeAcceleration{acceleration}", delay=0.2)
-    logger.info("[BioShake %s] start shaking: speed=%d, accel=%d", self.port, speed, acceleration)
-    await self.send_command(cmd="shakeOn", delay=0.2)
+  async def stop_shaking(self, deceleration: Optional[Union[int, float]] = None):
+    """Stop shaking and wait for home using the minimum ramp time if omitted."""
+    with event_operation("shaker.stop_shaking", **self._event_data()):
+      await self._stop_shaking(deceleration)
 
-  async def stop_shaking(self, deceleration: Union[int, float] = 0):
-    if not self.supports_shaking:
-      raise RuntimeError("This BioShake device does not support shaking.")
-    if isinstance(deceleration, float):
-      if not deceleration.is_integer():
-        raise ValueError(f"Deceleration must be a whole number, not {deceleration}")
-      deceleration = int(deceleration)
-    if not isinstance(deceleration, int):
-      raise TypeError(
-        f"Deceleration must be an integer or a whole number float, "
-        f"not {type(deceleration).__name__}"
-      )
-
-    min_decel = int(float(await self.send_command(cmd="getShakeAccelerationMin", delay=0.2)))
-    max_decel = int(float(await self.send_command(cmd="getShakeAccelerationMax", delay=0.2)))
-
-    if not (min_decel <= deceleration <= max_decel):
-      raise ValueError(
-        f"Deceleration {deceleration} seconds is out of range. "
-        f"Allowed range is {min_decel}-{max_decel} seconds"
-      )
-
-    await self.send_command(cmd=f"setShakeAcceleration{deceleration}", delay=0.2)
-    logger.info("[BioShake %s] stop shaking (decel=%d)", self.port, deceleration)
-    await self.send_command(cmd="shakeOff", delay=0.2)
-
-    # The firmware needs the motor to fully decelerate before ELM can operate.
-    await asyncio.sleep(3)
+  async def _set_elm_state(self, target: Literal["locked", "unlocked"], command: str) -> None:
+    """Move the ELM while homed and confirm its reported position."""
+    async with self._motion_lock:
+      state = await self.request_elm_state()
+      if state == "error":
+        raise RuntimeError("BioShake reported an ELM fault.")
+      if await self.request_shake_state() != "home":
+        raise RuntimeError("The BioShake must be at home before operating the ELM.")
+      if state == target:
+        return
+      await self._expect_ok(command, timeout=4)
+      if await self.request_elm_state() != target:
+        raise RuntimeError(f"BioShake ELM did not reach the {target} position.")
+      logger.info("[BioShake %s] ELM %s", self.port, target)
 
   async def lock_plate(self):
-    if not self.supports_locking:
-      raise RuntimeError("This BioShake device does not have an ELM and cannot lock plates.")
-    logger.info("[BioShake %s] lock plate", self.port)
-    await self.send_command(cmd="setElmLockPos", delay=0.3)
+    """Close the edge lock and confirm the locked position."""
+    with event_operation("shaker.lock_plate", **self._event_data()):
+      await self._set_elm_state("locked", "setElmLockPos")
 
   async def unlock_plate(self):
-    if not self.supports_locking:
-      raise RuntimeError("This BioShake device does not have an ELM and cannot lock plates.")
-    logger.info("[BioShake %s] unlock plate", self.port)
-    await self.send_command(cmd="setElmUnlockPos", delay=0.3)
+    """Open the edge lock at home and confirm the unlocked position."""
+    with event_operation("shaker.unlock_plate", **self._event_data()):
+      await self._set_elm_state("unlocked", "setElmUnlockPos")
 
   async def set_temperature(self, temperature: float):
     if not self.supports_temperature_control:
       raise RuntimeError("This BioShake device does not support temperature control.")
-    min_temp = int(float(await self.send_command(cmd="getTempMin", delay=0.2)))
-    max_temp = int(float(await self.send_command(cmd="getTempMax", delay=0.2)))
+    min_temp = int(await self._request_number("getTempMin"))
+    max_temp = int(await self._request_number("getTempMax"))
 
     if not (min_temp <= temperature <= max_temp):
       raise ValueError(
@@ -267,8 +391,7 @@ class BioShake(PlateHolder):
   async def request_current_temperature(self) -> float:
     if not self.supports_temperature_control:
       raise RuntimeError("This BioShake device does not support temperature control.")
-    response = await self.send_command(cmd="getTempActual", delay=0.2)
-    temp = float(response)
+    temp = await self._request_number("getTempActual")
     logger.info("[BioShake %s] read temperature: actual=%.1f C", self.port, temp)
     return temp
 
@@ -333,8 +456,24 @@ def BioShakeD30Elm(name: str, port: str) -> BioShake:
 
 
 def BioShake5000Elm(name: str, port: str) -> BioShake:
-  """BioShake 5000 elm - shaking 200-5000 rpm, ELM, no heating."""
-  raise NotImplementedError("BioShake5000Elm is missing resource definition.")
+  """BioShake 5000 elm (2016-0022), with plate locking and no heating.
+
+  The plate-seat geometry follows the shared 3000 elm / 5000 elm assembly in the
+  QInstruments integration drawing. Dimensions exclude feet and mounting hardware.
+  https://www.qinstruments.com/fileadmin/Article/MANUALS/Integration-manual-en.pdf#page=22
+  """
+  return BioShake(
+    name=name,
+    port=port,
+    size_x=142,  # from spec
+    size_y=99,  # from spec
+    size_z=55.35,  # from spec, including locking pins
+    child_location=Coordinate(7.12, 6.76, 48.20),  # from shared ELM assembly
+    pedestal_size_z=0,
+    supports_shaking=True,
+    supports_locking=True,
+    model=BioShake5000Elm.__name__,
+  )
 
 
 def BioShake3000T(name: str, port: str) -> BioShake:

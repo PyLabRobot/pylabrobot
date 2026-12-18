@@ -1854,7 +1854,7 @@
       {"name": "BioShake 3000 elm DWP", "status": "full"},
       {"name": "BioShake 3000-T", "status": "wip"},
       {"name": "BioShake 3000-T elm", "status": "wip"},
-      {"name": "BioShake 5000 elm", "status": "wip"},
+      {"name": "BioShake 5000 elm", "status": "wip", "needs_hardware_testing": true},
       {"name": "BioShake D30 elm", "status": "wip"},
       {"name": "BioShake D30-T elm", "status": "wip"},
       {"name": "BioShake Q1", "status": "full"},

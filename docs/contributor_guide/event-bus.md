@@ -13,6 +13,13 @@ Instrument **semantic public operations**: an operation that a protocol author w
 as one action, such as fetching a plate, aspirating, shaking, or moving an arm to a location.
 Do not represent every serial, USB, transport, or firmware command as a *semantic* operation.
 
+Use `lock_plate`, `unlock_plate`, and `home` in the device's component namespace for explicit
+public actions that secure a plate, release it, or move the device to its home position. Emit
+the lifecycle from the public layer that owns the action. When a wrapper delegates the same
+action to a backend, one layer emits it. Automatic clamp motion and homing belong to the
+enclosing operation, such as shaking, stopping, or setup. Status queries that verify success
+also belong to that operation.
+
 The current EventBus also supports a separate diagnostic layer. Instrumented transports emit
 `io.read` and `io.write`, and the Hamilton USB transport emits `firmware.command.started`,
 `.completed`, and `.failed`. Semantic and diagnostic events are complementary: semantic events

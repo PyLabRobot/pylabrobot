@@ -402,6 +402,9 @@ one is assigned at operation start.
 | --- | --- | --- |
 | `shaker.shake` | `device`, optional `resources`, `speed_rpm`, optional `duration` | Omitted `duration` means shaking continues after the call returns. |
 | `shaker.stop_shaking` | `device`, optional `resources` | Explicitly stops an indefinite shake. |
+| `shaker.lock_plate` | `device`, optional `resources` | Explicitly secures a plate using the shaker's lock. |
+| `shaker.unlock_plate` | `device`, optional `resources` | Explicitly releases the shaker's plate lock. |
+| `shaker.home` | `device`, optional `resources` | Explicitly moves the shaker to its home position. |
 | `temperature_controller.set_temperature` | `device`, optional `resources`, `target_temperature`, `passive` | Records the requested target and cooling policy. |
 | `temperature_controller.activate` | `device`, optional `resources` | Starts active temperature control at the configured setpoint. |
 | `temperature_controller.wait_for_temperature` | `device`, optional `resources`, `target_temperature`, `timeout`, `tolerance`; **completed only:** `current_temperature` | `current_temperature` is the final controller reading that satisfied tolerance. |
@@ -416,6 +419,10 @@ one is assigned at operation start.
 | `o2_controller.set_o2` | `device`, optional `resources`, `target_o2` | Records the requested O2 fraction. |
 | `o2_controller.activate` | `device`, optional `resources` | Starts active O2 control at the configured setpoint. |
 | `o2_controller.deactivate` | `device`, optional `resources` | Stops active O2 control. |
+
+The `shaker` names apply to direct operations exposed by shaker drivers, including legacy
+shakers and heater-shakers with the corresponding capabilities. A `completed` event indicates
+that the driver's success criteria were satisfied, including an already-satisfied request.
 
 ## Centrifugation
 
