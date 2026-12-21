@@ -42,6 +42,7 @@ from pylabrobot.hamilton.liquid_class_resolver import (
 )
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
 from pylabrobot.hamilton.protocol.text.framing import parse_firmware_version_date
+from pylabrobot.hamilton.star.driver.deprecated_ranges import deprecated_range_in_tenths
 from pylabrobot.hamilton.star.driver.errors import (
   HamiltonNoTipError,
   NoTeachInSignalError,
@@ -212,26 +213,26 @@ class PipettesConfiguration:
   # `Px DC`, the standalone air draw: its volume and its mechanical clearance steps.
   blow_out_air_draw_range_increments: Tuple[int, int] = (0, 9_999)
   mechanical_clearance_steps_range: Tuple[int, int] = (0, 999)
-  # The aspiration and dispense commands' fields: volumes in 0.1 uL, speeds in 0.1 uL/s,
-  # distances in 0.1 mm, times in 0.1 s.
-  pipetting_volume_range_increments: Tuple[int, int] = (0, 12_500)
-  pipetting_speed_range_increments: Tuple[int, int] = (4, 5_000)
-  pipetting_distance_range_increments: Tuple[int, int] = (0, 3_600)
-  swap_speed_range_increments: Tuple[int, int] = (3, 1_600)
-  transport_air_volume_range_increments: Tuple[int, int] = (0, 500)
-  blow_out_air_volume_range_increments: Tuple[int, int] = (0, 9_999)
-  pre_wetting_volume_range_increments: Tuple[int, int] = (0, 999)
-  clot_detection_height_range_increments: Tuple[int, int] = (0, 500)
-  settling_time_range_increments: Tuple[int, int] = (0, 99)
+  # The aspiration and dispense commands' fields.
+  pipetting_volume_range: Tuple[float, float] = (0.0, 1_250.0)
+  pipetting_speed_range: Tuple[float, float] = (0.4, 500.0)
+  pipetting_distance_range: Tuple[float, float] = (0.0, 360.0)
+  swap_speed_range: Tuple[float, float] = (0.3, 160.0)
+  transport_air_volume_range: Tuple[float, float] = (0.0, 50.0)
+  blow_out_air_volume_range: Tuple[float, float] = (0.0, 999.9)
+  pre_wetting_volume_range: Tuple[float, float] = (0.0, 99.9)
+  clot_detection_height_range: Tuple[float, float] = (0.0, 50.0)
+  settling_time_range: Tuple[float, float] = (0.0, 9.9)
   mix_cycles_range: Tuple[int, int] = (0, 99)
-  mix_position_range_increments: Tuple[int, int] = (0, 900)
-  second_section_ratio_range_increments: Tuple[int, int] = (0, 10_000)
+  mix_position_range: Tuple[float, float] = (0.0, 90.0)
+  # The ratio times 1000.
+  second_section_ratio_range: Tuple[float, float] = (0.0, 1_000.0)
   lld_sensitivity_range: Tuple[int, int] = (1, 4)
-  z_touch_off_position_range_increments: Tuple[int, int] = (0, 100)
-  dual_lld_height_difference_range_increments: Tuple[int, int] = (0, 99)
+  z_touch_off_position_range: Tuple[float, float] = (0.0, 10.0)
+  dual_lld_height_difference_range: Tuple[float, float] = (0.0, 9.9)
   limit_curve_index_range: Tuple[int, int] = (0, 999)
-  stop_back_volume_range_increments: Tuple[int, int] = (0, 180)
-  side_touch_off_distance_range_increments: Tuple[int, int] = (0, 45)
+  stop_back_volume_range: Tuple[float, float] = (0.0, 18.0)
+  side_touch_off_distance_range: Tuple[float, float] = (0.0, 4.5)
 
   channel_size_z: float = 140.0
   """How tall to model a channel, in mm. Not read from anywhere: how far a channel extends is not
@@ -346,6 +347,28 @@ class PipettesConfiguration:
     elif len(self.channels) != num_channels:
       raise ValueError(f"configuration has {len(self.channels)} channels, expected {num_channels}")
 
+  # -- deprecated --------------------------------------------------------------------------------
+
+  pipetting_volume_range_increments = deprecated_range_in_tenths("pipetting_volume_range")
+  pipetting_speed_range_increments = deprecated_range_in_tenths("pipetting_speed_range")
+  pipetting_distance_range_increments = deprecated_range_in_tenths("pipetting_distance_range")
+  swap_speed_range_increments = deprecated_range_in_tenths("swap_speed_range")
+  transport_air_volume_range_increments = deprecated_range_in_tenths("transport_air_volume_range")
+  blow_out_air_volume_range_increments = deprecated_range_in_tenths("blow_out_air_volume_range")
+  pre_wetting_volume_range_increments = deprecated_range_in_tenths("pre_wetting_volume_range")
+  clot_detection_height_range_increments = deprecated_range_in_tenths("clot_detection_height_range")
+  settling_time_range_increments = deprecated_range_in_tenths("settling_time_range")
+  mix_position_range_increments = deprecated_range_in_tenths("mix_position_range")
+  second_section_ratio_range_increments = deprecated_range_in_tenths("second_section_ratio_range")
+  z_touch_off_position_range_increments = deprecated_range_in_tenths("z_touch_off_position_range")
+  dual_lld_height_difference_range_increments = deprecated_range_in_tenths(
+    "dual_lld_height_difference_range"
+  )
+  stop_back_volume_range_increments = deprecated_range_in_tenths("stop_back_volume_range")
+  side_touch_off_distance_range_increments = deprecated_range_in_tenths(
+    "side_touch_off_distance_range"
+  )
+
 
 @dataclass(frozen=True)
 class TADMCurve:
@@ -413,11 +436,15 @@ class Pipettes:
   default_minimum_traverse_height: float = 245.0
   # Containers within this X distance are probed in one batch, in mm.
   default_x_grouping_tolerance: float = 0.1
-  # Immersion below the surface the driver's own search found, in mm, unless the call gives one;
-  # no lower than the floor sent. OFF and ZTOUCH find no surface and take 0.0 unless given.
+  # Immersion below a surface, found or an OFF liquid height over 0, in mm, unless the call gives
+  # one; no lower than the floor sent. 0.0 without a surface, and under ZTOUCH.
   default_immersion_depth: float = 2.0
+  # Behind `default_swap_speed`, in mm/s.
+  _default_swap_speed: float = 4.0
   # Behind `default_lld_search_speed`, in mm/s.
   _default_lld_search_speed: float = 10.0
+  # Behind `default_approach_speed`, in mm/s.
+  _default_approach_speed: float = 125.0
   # How far above a container's top a liquid search starts, in mm: enough to clear a brim-full
   # well; more above a trough or tube, whose fill can dome.
   search_start_clearance: float = 5.0
@@ -481,6 +508,33 @@ class Pipettes:
     if not low <= speed <= high:
       raise ValueError(f"default_lld_search_speed must be between {low} and {high}, is {speed}")
     self._default_lld_search_speed = speed
+
+  @property
+  def default_approach_speed(self) -> float:
+    """In mm/s: down to the start of the search `lld_mode` runs, where an aspirate or dispense gives
+    no approach speed; the probe methods have their own. Checked against
+    `configuration.z_speed_range` when assigned."""
+    return self._default_approach_speed
+
+  @default_approach_speed.setter
+  def default_approach_speed(self, speed: float) -> None:
+    low, high = self.configuration.z_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_approach_speed must be between {low} and {high}, is {speed}")
+    self._default_approach_speed = speed
+
+  @property
+  def default_swap_speed(self) -> float:
+    """In mm/s: into and out of the liquid where neither the call nor a liquid class gives a swap
+    speed. Checked against `configuration.swap_speed_range` when assigned."""
+    return self._default_swap_speed
+
+  @default_swap_speed.setter
+  def default_swap_speed(self, speed: float) -> None:
+    low, high = self.configuration.swap_speed_range
+    if not low <= speed <= high:
+      raise ValueError(f"default_swap_speed must be between {low} and {high}, is {speed}")
+    self._default_swap_speed = speed
 
   # -- addressing ------------------------------------------------------------
 
@@ -5845,6 +5899,7 @@ class Pipettes:
     liquid_heights: Sequence[Optional[float]],
     lld_modes: Sequence[LLDMode],
     searched: Sequence[int],
+    immersion_depths: Optional[Sequence[float]],
   ) -> Tuple[List[float], List[float], List[float], List[float], List[float]]:
     """The liquid_heights per container on the deck, in mm, before any search moves them.
 
@@ -5857,12 +5912,14 @@ class Pipettes:
         bottom.
       lld_modes: per job.
       searched: the jobs whose liquid a search finds.
+      immersion_depths: per job, in mm; None for the default.
 
     Returns:
       The cavity bottoms, the floors sent, the tops, the search starts, and the surfaces.
 
     Raises:
-      ValueError: A height given for a job whose LLD mode finds the surface.
+      ValueError: A height given for a job whose LLD mode finds the surface, or a floor given over
+        an OFF surface.
       RuntimeError: A searched container without height-volume functions.
     """
     n = len(containers)
@@ -5872,8 +5929,9 @@ class Pipettes:
       for c, z in zip(containers, dz)
     ]
     # The floor sent is the caller's when given; the heights are still measured from the cavity
-    # bottom, since the liquid stands on that.
-    sent_floors = list(given_floors) if given_floors is not None else list(floors)
+    # bottom, since the liquid stands on that. Rounded as the surfaces are, so a start at the floor
+    # is never sent under it.
+    sent_floors = [round(floor, 2) for floor in (floors if given_floors is None else given_floors)]
     tops = [c.get_location_wrt(deck, "c", "c", "t").z + z for c, z in zip(containers, dz)]
     searches = [
       round(
@@ -5898,6 +5956,17 @@ class Pipettes:
         "the surface itself; give None there"
       )
     surfaces = [round(floors[job] + (liquid_heights[job] or 0.0), 2) for job in range(n)]
+    # Under OFF the surface is known: a floor given over it is refused before anything moves, unless
+    # a negative immersion depth holds the tip there.
+    for job, surface in enumerate(surfaces):
+      if given_floors is None or lld_modes[job] != self.LLDMode.OFF:
+        continue
+      depth = 0.0 if immersion_depths is None else immersion_depths[job]
+      if sent_floors[job] > max(surface, round(surface - depth, 2)):
+        raise ValueError(
+          f"the minimum height of {sent_floors[job]:.2f} mm holds the tip over the surface in "
+          f"{containers[job].name} at {surface:.2f} mm"
+        )
     # What a search finds becomes a volume by the container's own functions: refused here, before
     # anything moves, not at the batch that would need them.
     lacking = [
@@ -5915,41 +5984,74 @@ class Pipettes:
 
   def _get_immersed_starts(
     self,
+    containers: Sequence[Container],
     jobs: Sequence[int],
-    searched: Sequence[int],
+    surfaced: Sequence[int],
+    touched: Sequence[int],
     surfaces: Sequence[float],
     sent_floors: Sequence[float],
     immersion_depths: Optional[Sequence[float]],
-  ) -> Tuple[List[float], List[float]]:
-    """Where each tip of a batch starts its stroke, and the immersion depth sent for it.
+    followings: Sequence[float],
+  ) -> Tuple[List[float], List[float], List[float]]:
+    """Where each tip of a batch starts its stroke, the immersion depth sent for it, and how far it
+    follows the surface down: an immersion takes neither under the floor sent, with a warning.
 
     The firmware immerses only after a search of its own, and the driver sends its commands with
-    the firmware's LLD off: a searched tip starts its immersion depth under the surface instead,
-    no lower than the floor sent, and is sent 0.
+    the firmware's LLD off: a tip starts its immersion depth under its surface instead, and is
+    sent 0. ZTOUCH starts on the floor it found: a depth given is ignored, with a warning.
 
     Args:
+      containers: per job.
       jobs: the batch's jobs.
-      searched: the jobs whose liquid the driver found.
+      surfaced: the jobs with liquid under the surface: found, or an OFF liquid height over 0.
+      touched: the jobs whose floor ZTOUCH found.
       surfaces: per job, in mm on the deck.
       sent_floors: per job, the floor sent, in mm on the deck.
-      immersion_depths: per job, in mm; None for `default_immersion_depth` where searched,
+      immersion_depths: per job, in mm; None for `default_immersion_depth` where surfaced,
         else 0.0.
+      followings: per job of the batch, how far the tip is to follow the surface down, in mm.
 
     Returns:
-      Per job of the batch, the start height in mm on the deck and the immersion depth sent.
+      Per job of the batch, the start height in mm on the deck, the immersion depth sent, and the
+      following in mm.
     """
     starts: List[float] = []
-    sent: List[float] = []
-    for job in jobs:
+    capped: List[float] = []
+    for job, asked in zip(jobs, followings):
       given = None if immersion_depths is None else immersion_depths[job]
-      if job in searched:
-        depth = self.default_immersion_depth if given is None else given
-        starts.append(max(round(surfaces[job] - depth, 2), sent_floors[job]))
-        sent.append(0.0)
+      if job in touched:
+        if given is not None:
+          logger.warning(
+            "ZTOUCH and an immersion depth cannot be executed together: the immersion depth of "
+            "%.2f mm in %s is ignored",
+            given,
+            containers[job].name,
+          )
+        depth = 0.0
+      elif given is None:
+        depth = self.default_immersion_depth if job in surfaced else 0.0
       else:
-        starts.append(surfaces[job])
-        sent.append(0.0 if given is None else given)
-    return starts, sent
+        depth = given
+      surface, floor = surfaces[job], sent_floors[job]
+      wanted = round(surface - depth, 2)
+      start = max(wanted, floor) if job in surfaced or depth else wanted
+      following = asked
+      if depth:
+        following = max(min(asked, int((start - floor) * 10 + 1e-9) / 10), 0.0)
+      if start > wanted or following < asked - 1e-9:
+        logger.warning(
+          "the tip in %s is capped at %.2f mm: immersion depth %.2f -> %.2f mm, surface "
+          "following %.1f -> %.1f mm",
+          containers[job].name,
+          floor,
+          depth,
+          surface - start,
+          asked,
+          following,
+        )
+      starts.append(start)
+      capped.append(following)
+    return starts, [0.0] * len(starts), capped
 
   async def _move_searched_tips_to_starts(
     self,
@@ -5959,9 +6061,10 @@ class Pipettes:
     surfaces: Sequence[float],
     starts: Sequence[float],
     overhangs: Dict[int, float],
-    speed: float,
+    speeds: Sequence[float],
   ) -> None:
-    """Take each searched tip from the surface it found to where its stroke starts (`Px ZA`).
+    """Take each searched tip from the surface it found to where its stroke starts (`Px ZA`),
+    together, at the slowest of their speeds.
 
     Args:
       channels: the batch's channels, in the order of `jobs`.
@@ -5970,8 +6073,10 @@ class Pipettes:
       surfaces: per job, in mm on the deck.
       starts: per job of the batch, the tip bottom's start in mm on the deck.
       overhangs: each channel's tip overhang in mm, keyed by channel.
-      speed: in mm/s.
+      speeds: per job of the batch, in mm/s.
     """
+    moving = [i for i, job in enumerate(jobs) if job in searched and starts[i] != surfaces[job]]
+    speed = min((speeds[i] for i in moving), default=0.0)
     zs = {
       channel: round(start + overhangs[channel], 2)
       for channel, job, start in zip(channels, jobs, starts)
@@ -6262,45 +6367,41 @@ class Pipettes:
       ValueError: Settings out of range, all of them named.
     """
     c = self.configuration
-    z_range = (round(c.z_range[0] * 10), round(c.z_range[1] * 10))
-    volume, speed = c.pipetting_volume_range_increments, c.pipetting_speed_range_increments
-    distance = c.pipetting_distance_range_increments
-    sensitivity, above_floor = c.lld_sensitivity_range, c.z_touch_off_position_range_increments
-    # Each setting's unit on the wire, None for a plain number, and the (lowest, highest) it takes.
-    fields: Dict[str, Tuple[Optional[str], Tuple[int, int]]] = {
-      "locations' z": ("0.1 mm", z_range),
-      "minimum_allowed_z_position_during": ("0.1 mm", z_range),
-      "lld_search_heights": ("0.1 mm", z_range),
-      "piston_volumes": ("0.1 uL", volume),
-      "flow_rates": ("0.1 uL/s", speed),
-      "cut_off_speeds": ("0.1 uL/s", speed),
-      "stop_back_volumes": ("0.1 uL", c.stop_back_volume_range_increments),
-      "transport_air_volumes": ("0.1 uL", c.transport_air_volume_range_increments),
-      "blow_out_air_volumes": ("0.1 uL", c.blow_out_air_volume_range_increments),
-      "pre_wetting_volumes": ("0.1 uL", c.pre_wetting_volume_range_increments),
-      "clot_detection_heights": ("0.1 mm", c.clot_detection_height_range_increments),
-      "side_touch_off_distance": ("0.1 mm", c.side_touch_off_distance_range_increments),
-      "swap_speeds": ("0.1 mm/s", c.swap_speed_range_increments),
-      "settling_times": ("0.1 s", c.settling_time_range_increments),
-      "mix_volumes": ("0.1 uL", volume),
-      "mix_cycles": (None, c.mix_cycles_range),
-      "mix_speeds": ("0.1 uL/s", speed),
-      "mix_surface_following_distances": ("0.1 mm", distance),
-      "mix_positions_from_liquid_surface": ("0.1 mm", c.mix_position_range_increments),
-      "immersion_depths": ("0.1 mm", (-distance[1], distance[1])),
-      "surface_following_distances": ("0.1 mm", distance),
-      "pull_out_distances_transport_air": ("0.1 mm", distance),
-      "second_section_heights": ("0.1 mm", distance),
-      "second_section_ratios": ("tenths", c.second_section_ratio_range_increments),
-      "clld_sensitivities": (None, sensitivity),
-      "plld_sensitivities": (None, sensitivity),
-      "aspirate_positions_above_z_touch_off": ("0.1 mm", above_floor),
-      "dispense_positions_above_z_touch_off": ("0.1 mm", above_floor),
-      "detection_height_differences_for_dual_lld": (
-        "0.1 mm",
-        c.dual_lld_height_difference_range_increments,
-      ),
-      "limit_curve_indices": (None, c.limit_curve_index_range),
+    z_range = (round(c.z_range[0], 1), round(c.z_range[1], 1))
+    volume, speed = c.pipetting_volume_range, c.pipetting_speed_range
+    distance = c.pipetting_distance_range
+    sensitivity, above_floor = c.lld_sensitivity_range, c.z_touch_off_position_range
+    ranges: Dict[str, Tuple[float, float]] = {
+      "locations' z": z_range,
+      "minimum_allowed_z_position_during": z_range,
+      "lld_search_heights": z_range,
+      "piston_volumes": volume,
+      "flow_rates": speed,
+      "cut_off_speeds": speed,
+      "stop_back_volumes": c.stop_back_volume_range,
+      "transport_air_volumes": c.transport_air_volume_range,
+      "blow_out_air_volumes": c.blow_out_air_volume_range,
+      "pre_wetting_volumes": c.pre_wetting_volume_range,
+      "clot_detection_heights": c.clot_detection_height_range,
+      "side_touch_off_distance": c.side_touch_off_distance_range,
+      "swap_speeds": c.swap_speed_range,
+      "settling_times": c.settling_time_range,
+      "mix_volumes": volume,
+      "mix_cycles": c.mix_cycles_range,
+      "mix_speeds": speed,
+      "mix_surface_following_distances": distance,
+      "mix_positions_from_liquid_surface": c.mix_position_range,
+      "immersion_depths": (-distance[1], distance[1]),
+      "surface_following_distances": distance,
+      "pull_out_distances_transport_air": distance,
+      "second_section_heights": distance,
+      "second_section_ratios": c.second_section_ratio_range,
+      "clld_sensitivities": sensitivity,
+      "plld_sensitivities": sensitivity,
+      "aspirate_positions_above_z_touch_off": above_floor,
+      "dispense_positions_above_z_touch_off": above_floor,
+      "detection_height_differences_for_dual_lld": c.dual_lld_height_difference_range,
+      "limit_curve_indices": c.limit_curve_index_range,
     }
     given = [
       (channel, name, value)
@@ -6319,11 +6420,10 @@ class Pipettes:
     for channel, name, value in given:
       if value is None:
         continue
-      unit, (low, high) = fields[name]
-      sent = value if unit is None else round(value * 10)
-      if not low <= sent <= high:
-        label = name if unit is None else f"{name}, in {unit},"
-        errors.append(f"channel {channel}: {label} must be between {low} and {high}, is {sent}")
+      low, high = ranges[name]
+      # The firmware takes one decimal.
+      if not low <= round(value * 10) / 10 <= high:
+        errors.append(f"channel {channel}: {name} must be between {low} and {high}, is {value}")
     if errors:
       raise ValueError("Invalid pipetting settings:\n" + "\n".join(errors))
 
@@ -6492,7 +6592,7 @@ class Pipettes:
         `minimum_allowed_z_position_during`, for the surface following. 3.2 when None.
       second_section_ratios: that section's bottom to top ratio, in tenths. 618.0 when None.
       settling_times: wait in the liquid. 0.0 when None.
-      swap_speeds: speed of leaving the liquid. 100.0 when None.
+      swap_speeds: speed of leaving the liquid. `default_swap_speed` when None.
       clot_detection_heights: how far a clot may hold the tip back. 0.0 when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       transport_air_volumes: air drawn after the liquid. 0.0 when None.
@@ -6518,7 +6618,7 @@ class Pipettes:
         return [default] * n
       if len(given) != n:
         raise ValueError(f"{name} must have one entry per channel, {n}, has {len(given)}")
-      return list(given)
+      return [default if value is None else value for value in given]
 
     def tenths(value: float) -> int:
       return round(value * 10)
@@ -6551,7 +6651,7 @@ class Pipettes:
     clot = per_channel("clot_detection_heights", clot_detection_heights, 0.0)
     immersion = per_channel("immersion_depths", immersion_depths, 0.0)
     following = per_channel("surface_following_distances", surface_following_distances, 0.0)
-    swap = per_channel("swap_speeds", swap_speeds, 100.0)
+    swap = per_channel("swap_speeds", swap_speeds, self.default_swap_speed)
     settling = per_channel("settling_times", settling_times, 0.0)
     clld = per_channel("clld_sensitivities", clld_sensitivities, 1)
     plld = per_channel("plld_sensitivities", plld_sensitivities, 1)
@@ -6837,7 +6937,7 @@ class Pipettes:
     blow_out: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
     search_speed: Optional[float] = None,
-    approach_speed: float = 125.0,
+    approach_speed: Optional[float] = None,
     blow_out_air_volumes: Optional[Sequence[float]] = None,
     immersion_depths: Optional[Sequence[float]] = None,
     minimum_allowed_z_positions_during: Optional[Sequence[float]] = None,
@@ -6865,22 +6965,21 @@ class Pipettes:
     """Draw liquid from each container with a channel's tip.
 
     Batched as `probe_liquid_heights`, one `C0 AS` per batch. Every height in the command is
-    what is given, or 0: OFF draws at `liquid_heights` above the cavity bottom, the cavity
-    bottom when None, with no immersion and no following unless given. The firmware never
-    searches: CAPACITIVE and PRESSURE search first, as `probe_liquid_heights`, from
-    `well_search_start_clearance` above a well's top or `search_start_clearance` above any
-    other's, draw `default_immersion_depth` under the surface found, set the
-    tracker to the measured volume, warning when it is 20 % off, and refuse a container without
-    liquid; their blow-out air is drawn beforehand at the traverse height, by `Px DC`, since the
-    command would draw it with the tip on the liquid; ZTOUCH touches the floor first, as
-    `probe_z_heights_using_ztouch`, draws
-    `ztouch_aspirate_height_above_bottom` above it, and refuses a container whose floor is not
-    met; DUAL is not implemented. A draw past what a container holds goes ahead and takes air,
-    with a warning, an info line under ZTOUCH, where emptying is the point. `volumes` with a
-    liquid class, which corrects the piston volume and fills what is not given, or
-    `piston_volumes` as given. The tracker books what moved per batch, before its command,
-    committed on success; it never places a tip. Keyword arguments in the order the aspiration
-    runs; per-container lists in the containers' order.
+    what is given, or 0: OFF takes `liquid_heights` above the cavity bottom as the surface
+    and draws `default_immersion_depth` under it, at the cavity bottom with no immersion when
+    None, no following unless given. The firmware never searches: CAPACITIVE and PRESSURE search
+    first, as `probe_liquid_heights`, from `well_search_start_clearance` above a well's top or
+    `search_start_clearance` above any other's, draw `default_immersion_depth` under the surface
+    found, set the tracker to the measured volume, warning when it is 20 % off, and refuse a
+    container without liquid; their blow-out air is drawn beforehand at the traverse height, by `Px
+    DC`, since the command would draw it with the tip on the liquid; ZTOUCH touches the floor first,
+    as `probe_z_heights_using_ztouch`, draws `ztouch_aspirate_height_above_bottom` above it, and
+    refuses a container whose floor is not met; DUAL is not implemented. A draw past what a
+    container holds goes ahead and takes air, with a warning, an info line under ZTOUCH, where
+    emptying is the point. `volumes` with a liquid class, which corrects the piston volume and fills
+    what is not given, or `piston_volumes` as given. The tracker books what moved per batch, before
+    its command, committed on success; it never places a tip. Keyword arguments in the order the
+    aspiration runs; per-container lists in the containers' order.
 
     Args:
       containers: any number.
@@ -6889,33 +6988,37 @@ class Pipettes:
       use_channels: which channels, 0-indexed from the back. The first len(containers) when None.
       offsets: offset of each channel in its container, in mm. Planned when None. The z
         shifts the heights.
-      liquid_heights: where each OFF draw goes, above the cavity bottom, in mm. The cavity bottom
-        when None. Refused for a container with an LLD mode, whose search finds the surface.
+      liquid_heights: the surface each OFF draw goes under, above the cavity bottom, in mm. The
+        cavity bottom when None. Refused for a container with an LLD mode, whose search finds the
+        surface.
       lld_mode: how the liquid, or under ZTOUCH the floor, is found, one for all or one per
-        container. OFF goes to the surface as given. DUAL refuses. OFF when None; CAPACITIVE under
-        `auto_surface_following`.
+        container. OFF goes under the liquid height given. DUAL refuses. OFF when None; CAPACITIVE
+        under `auto_surface_following`.
       flow_rates: in uL/s. The class's, else 100.0, when None.
       hamilton_liquid_classes: one per container. Looked up for the channel's tip, water, `jet`
         and `blow_out` when None.
       jet: whether the later dispense is a jet, for the lookup. False when None.
       blow_out: whether the later dispense blows out, for the lookup. False when None.
       piston_volumes: what each piston draws, in uL, as given. One of this and `volumes`.
-      search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
-        mm/s. `default_lld_search_speed` when None.
+      search_speed: of the driver's own search, liquid or floor, in mm/s.
+        `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
+        `default_approach_speed` when None.
       blow_out_air_volumes: air drawn before the liquid, in uL. The class's, else 0.0, when None.
         Under an LLD mode drawn beforehand, at most 468.7 uL.
-      immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
-        `default_immersion_depth` where the driver searched, else 0.0, when None.
+      immersion_depths: how far under the surface each tip goes, in mm; negative is over it.
+        `default_immersion_depth` when None, under a surface found or an OFF liquid height over 0;
+        else 0.0. Capped at the floor, with a warning; ignored under ZTOUCH, with a warning.
       minimum_allowed_z_positions_during: how low each tip bottom may go, in mm on the deck. The
         cavity bottom plus the offset's z when None. Below the cavity bottom is allowed: the tip
-        then presses onto the well's floor and draws with suction, as a harvest wants.
+        then presses onto the well's floor and draws with suction, as a harvest wants. Refused over
+        the surface under OFF, unless a negative immersion depth holds the tip there.
       pre_wetting_volumes: drawn and returned first, in uL. The class's over-aspirate volume, else
         0.0, when None.
       pre_mixes: a `Mix` per container, mixed before the draw, None for no mixing. Its auto
         surface following needs a surface, as the call's.
-      mix_positions_from_liquid_surface: mixing depth under the surface, in mm, per container. 0.0
-        when None.
+      mix_positions_from_liquid_surface: how far under where each tip starts it mixes, in mm, per
+        container. 0.0 when None.
       surface_following_distances: how far each tip follows the sinking surface, in mm. 0.0 when
         None.
       auto_surface_following: follow by how far each batch's draw lowers the surface found, or the
@@ -6925,7 +7028,8 @@ class Pipettes:
         None.
       second_section_ratios: that section's bottom to top ratio, in tenths. 618.0 when None.
       settling_times: wait in the liquid, in s. The class's, else 0.0, when None.
-      swap_speeds: speed of leaving the liquid, in mm/s. The class's, else 100.0, when None.
+      swap_speeds: into the liquid after a search and out of it, in mm/s. The class's, else
+        `default_swap_speed`, when None.
       clot_detection_heights: how far a clot may hold the tip back, in mm. The class's, else 0.0,
         when None.
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
@@ -6975,6 +7079,8 @@ class Pipettes:
     n = len(containers)
     if search_speed is None:
       search_speed = self.default_lld_search_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     # As legacy travels: at the default height, not Z safety, unless told otherwise.
     default = self.default_minimum_traverse_height
     start = default if minimum_traverse_height_start is None else minimum_traverse_height_start
@@ -7105,7 +7211,14 @@ class Pipettes:
       "minimum_allowed_z_positions_during", minimum_allowed_z_positions_during, n
     )
     floors, sent_floors, tops, searches, surfaces = self._get_pipetting_heights(
-      deck, containers, offsets, given_floors, heights, modes, searched
+      deck,
+      containers,
+      offsets,
+      given_floors,
+      heights,
+      modes,
+      searched,
+      per_container_settings["immersion_depths"],
     )
     tracking = does_volume_tracking()
     _, overhangs, batches = await self._prepare_batched(
@@ -7188,14 +7301,36 @@ class Pipettes:
       # The surfaces the tips start from are known only now, after the batch's search.
       here = [containers[job] for job in jobs]
       heights_now = [max(round(surfaces[job] - floors[job], 2), 0.0) for job in jobs]
-      starts, immersion = self._get_immersed_starts(
-        jobs, searched, surfaces, sent_floors, per_container_settings["immersion_depths"]
+      surfaced = [
+        job
+        for job in jobs
+        if job in searched or (modes[job] == self.LLDMode.OFF and (heights[job] or 0.0) > 0)
+      ]
+      starts, immersion, capped = self._get_immersed_starts(
+        containers,
+        jobs,
+        surfaced,
+        touched,
+        surfaces,
+        sent_floors,
+        per_container_settings["immersion_depths"],
+        [0.0] * len(jobs) if following is None else [following[job] for job in jobs],
       )
       per_channel_settings["immersion_depths"] = immersion
       # The firmware immerses only after a search of its own: the searched tips go in here, at the
-      # search's speed, and the command starts from where they stand.
+      # swap speed, and the command starts from where they stand.
+      swap = per_container_settings["swap_speeds"]
       await self._move_searched_tips_to_starts(
-        batch.channels, jobs, searched, surfaces, starts, overhangs, search_speed
+        batch.channels,
+        jobs,
+        searched,
+        surfaces,
+        starts,
+        overhangs,
+        [
+          self.default_swap_speed if swap is None or swap[job] is None else swap[job]
+          for job in jobs
+        ],
       )
       down = [i for i, job in enumerate(jobs) if job in searched or job in touched]
       raised_to = start if batch is batches[0] else during
@@ -7209,10 +7344,10 @@ class Pipettes:
           here,
           [-liquid[job] for job in jobs],
           heights_now,
-          [start - depth - sent_floors[job] for start, depth, job in zip(starts, immersion, jobs)],
+          [start - sent_floors[job] for start, job in zip(starts, jobs)],
         )
       else:
-        batch_following = None if following is None else [following[job] for job in jobs]
+        batch_following = None if following is None else capped
       batch_mixes = self._get_mix_followings(
         here,
         [mixes[job] for job in jobs],
@@ -7441,7 +7576,7 @@ class Pipettes:
       post_mixes: a `Mix` per channel, mixed after the dispense, None for no mixing.
       mix_positions_from_liquid_surface: mixing depth under the surface. 0.0 when None.
       settling_times: wait after the dispense. 0.0 when None.
-      swap_speeds: speed of leaving the liquid. 10.0 when None.
+      swap_speeds: speed of leaving the liquid. `default_swap_speed` when None.
       pull_out_distances_transport_air: rise before drawing transport air. 10.0 when None.
       limit_curve_indices: TADM limit curve index. 0, the default curve, never trips. 0 when None.
       tadm_monitoring: TADM on (`gj`): the pressure is measured and checked against
@@ -7465,7 +7600,7 @@ class Pipettes:
         return [default] * n
       if len(given) != n:
         raise ValueError(f"{name} must have one entry per channel, {n}, has {len(given)}")
-      return list(given)
+      return [default if value is None else value for value in given]
 
     def tenths(value: float) -> int:
       return round(value * 10)
@@ -7508,7 +7643,7 @@ class Pipettes:
     blow_out_air = per_channel("blow_out_air_volumes", blow_out_air_volumes, 0.0)
     immersion = per_channel("immersion_depths", immersion_depths, 0.0)
     following = per_channel("surface_following_distances", surface_following_distances, 0.0)
-    swap = per_channel("swap_speeds", swap_speeds, 10.0)
+    swap = per_channel("swap_speeds", swap_speeds, self.default_swap_speed)
     settling = per_channel("settling_times", settling_times, 0.0)
     clld = per_channel("clld_sensitivities", clld_sensitivities, 1)
     plld = per_channel("plld_sensitivities", plld_sensitivities, 1)
@@ -7638,7 +7773,7 @@ class Pipettes:
     empty: Optional[Sequence[bool]] = None,
     piston_volumes: Optional[Sequence[float]] = None,
     search_speed: Optional[float] = None,
-    approach_speed: float = 125.0,
+    approach_speed: Optional[float] = None,
     side_touch_off_distance: float = 0.0,
     immersion_depths: Optional[Sequence[float]] = None,
     minimum_allowed_z_positions_during: Optional[Sequence[float]] = None,
@@ -7669,8 +7804,9 @@ class Pipettes:
     """Dispense liquid into each container from a channel's tip.
 
     Batched as `aspirate`, one `C0 DS` per batch. Every height in the command is what is given,
-    or 0: OFF dispenses at `liquid_heights` above the cavity bottom, the cavity bottom when
-    None, with no immersion and no following unless given. The firmware never searches:
+    or 0: OFF takes `liquid_heights` above the cavity bottom as the surface and dispenses
+    `default_immersion_depth` under it, at the cavity bottom with no immersion when None, no
+    following unless given. The firmware never searches:
     CAPACITIVE searches first, as `probe_liquid_heights`, dispenses
     `default_immersion_depth` under the surface found and sets the tracker to the
     measured volume, warning when it is 20 % off; ZTOUCH touches the cavity bottom first and
@@ -7690,10 +7826,11 @@ class Pipettes:
       use_channels: which channels, 0-indexed from the back. The first len(containers) when None.
       offsets: offset of each channel in its container, in mm. Planned when None. The z
         shifts the heights.
-      liquid_heights: where each OFF dispense goes, above the cavity bottom, in mm. The cavity
-        bottom when None. Refused for a container with an LLD mode, whose search finds the surface.
+      liquid_heights: the surface each OFF dispense goes under, above the cavity bottom, in mm.
+        The cavity bottom when None. Refused for a container with an LLD mode, whose search finds
+        the surface.
       lld_mode: how the liquid, or under ZTOUCH the floor, is found, one for all or one per
-        container. OFF goes to the height given. PRESSURE and DUAL refuse. OFF when None;
+        container. OFF goes under the liquid height given. PRESSURE and DUAL refuse. OFF when None;
         CAPACITIVE under `auto_surface_following`.
       flow_rates: in uL/s. The class's, else 120.0, when None.
       hamilton_liquid_classes: one per container. Looked up for the channel's tip, water, `jets`
@@ -7702,14 +7839,17 @@ class Pipettes:
       empty: whether the tip is emptied where it stands, air and all; the model then books what
         the tip holds. False when None.
       piston_volumes: what each piston pushes out, in uL, as given. One of this and `volumes`.
-      search_speed: of the driver's own search, liquid or floor, and of the immersion after it, in
-        mm/s. `default_lld_search_speed` when None.
+      search_speed: of the driver's own search, liquid or floor, in mm/s.
+        `default_lld_search_speed` when None.
       approach_speed: down to that search's start, `lp` or the top, in mm/s.
+        `default_approach_speed` when None.
       side_touch_off_distance: sideways move against the wall to shed the drop, in mm; 0 for none.
-      immersion_depths: how far into the liquid each tip goes, in mm; negative is out of it.
-        `default_immersion_depth` where the driver searched, else 0.0, when None.
+      immersion_depths: how far under the surface each tip goes, in mm; negative is over it.
+        `default_immersion_depth` when None, under a surface found or an OFF liquid height over 0;
+        else 0.0. Capped at the floor, with a warning; ignored under ZTOUCH, with a warning.
       minimum_allowed_z_positions_during: how low each tip bottom may go, in mm on the deck. The
-        cavity bottom plus the offset's z when None.
+        cavity bottom plus the offset's z when None. Refused over the surface under OFF, unless a
+        negative immersion depth holds the tip there.
       transport_air_volumes: air drawn after each dispense, in uL, pushed out ahead of the next.
         The class's, else 0.0, when None.
       cut_off_speeds: the flow each dispense ends at, in uL/s. The class's, else 5.0, when None.
@@ -7726,10 +7866,11 @@ class Pipettes:
         class, is a blow-out mode. The class's, else 0.0, when None.
       post_mixes: a `Mix` per container, mixed after the dispense, None for no mixing. Its auto
         surface following needs a surface, as the call's.
-      mix_positions_from_liquid_surface: mixing depth under the surface, in mm, per container. 0.0
-        when None.
+      mix_positions_from_liquid_surface: how far under where each tip starts it mixes, in mm, per
+        container. 0.0 when None.
       settling_times: wait after the dispense, in s. The class's, else 0.0, when None.
-      swap_speeds: speed of leaving the liquid, in mm/s. The class's, else 10.0, when None.
+      swap_speeds: into the liquid after a search and out of it, in mm/s. The class's, else
+        `default_swap_speed`, when None.
       pull_out_distances_transport_air: rise before drawing transport air, in mm, per container.
         10.0 when None.
       limit_curve_indices: TADM limit curve index, per container. 0, the default curve, never
@@ -7788,6 +7929,8 @@ class Pipettes:
     n = len(containers)
     if search_speed is None:
       search_speed = self.default_lld_search_speed
+    if approach_speed is None:
+      approach_speed = self.default_approach_speed
     blow_out = per_container("blow_out", blow_out, n)
     blow_out_air_volumes = per_container("blow_out_air_volumes", blow_out_air_volumes, n)
     if blow_out is not None and blow_out_air_volumes is not None:
@@ -7928,7 +8071,14 @@ class Pipettes:
       "minimum_allowed_z_positions_during", minimum_allowed_z_positions_during, n
     )
     floors, sent_floors, tops, searches, surfaces = self._get_pipetting_heights(
-      deck, containers, offsets, given_floors, heights, modes, searched
+      deck,
+      containers,
+      offsets,
+      given_floors,
+      heights,
+      modes,
+      searched,
+      per_container_settings["immersion_depths"],
     )
     tracking = does_volume_tracking()
     _, overhangs, batches = await self._prepare_batched(
@@ -7997,14 +8147,37 @@ class Pipettes:
       # The surfaces the tips start from are known only now, after the batch's search.
       here = [containers[job] for job in jobs]
       heights_now = [max(round(surfaces[job] - floors[job], 2), 0.0) for job in jobs]
-      starts, immersion = self._get_immersed_starts(
-        jobs, searched, surfaces, sent_floors, per_container_settings["immersion_depths"]
+      surfaced = [
+        job
+        for job in jobs
+        if job in searched or (modes[job] == self.LLDMode.OFF and (heights[job] or 0.0) > 0)
+      ]
+      # A dispense follows the surface up: no following toward the floor.
+      starts, immersion, _ = self._get_immersed_starts(
+        containers,
+        jobs,
+        surfaced,
+        touched,
+        surfaces,
+        sent_floors,
+        per_container_settings["immersion_depths"],
+        [0.0] * len(jobs),
       )
       per_channel_settings["immersion_depths"] = immersion
       # The firmware immerses only after a search of its own: the searched tips go in here, at the
-      # search's speed, and the command starts from where they stand.
+      # swap speed, and the command starts from where they stand.
+      swap = per_container_settings["swap_speeds"]
       await self._move_searched_tips_to_starts(
-        batch.channels, jobs, searched, surfaces, starts, overhangs, search_speed
+        batch.channels,
+        jobs,
+        searched,
+        surfaces,
+        starts,
+        overhangs,
+        [
+          self.default_swap_speed if swap is None or swap[job] is None else swap[job]
+          for job in jobs
+        ],
       )
       down = [i for i, job in enumerate(jobs) if job in searched or job in touched]
       raised_to = start if batch is batches[0] else during
