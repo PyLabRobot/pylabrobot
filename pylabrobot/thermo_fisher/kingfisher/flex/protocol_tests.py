@@ -53,6 +53,7 @@ class FlexProtocolTests(unittest.TestCase):
     for script in (
       'REC 1 "x" 1',
       "ABC 1",
+      'TXT 9 "unsupported icon"',
       "MOR 9",
       'PAU 3 "x"',
       "MOH 1 2 1 3 0",

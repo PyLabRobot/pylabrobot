@@ -55,6 +55,7 @@ revvity/index
 sartorius/index
 thermo_fisher/index
 ufactory/index
+ziath/index
 ```
 
 ```{toctree}
@@ -63,6 +64,7 @@ ufactory/index
 :hidden:
 
 machine-agnostic-features/using-the-visualizer
+machine-agnostic-features/asyncio
 machine-agnostic-features/using-trackers
 machine-agnostic-features/event-bus
 machine-agnostic-features/writing-robot-agnostic-protocols
