@@ -5,6 +5,7 @@ from typing import (
   Any,
   Dict,
   List,
+  Literal,
   Optional,
   Protocol,
   Sequence,
@@ -187,7 +188,9 @@ class LiHaDriver(Protocol):
   async def position_absolute_all_axis(
     self, x: int, y: int, ys: int, z: List[Optional[int]]
   ) -> None: ...
-  async def setup(self) -> bool: ...
+  async def request_initialized(self) -> Optional[bool]: ...
+  async def home(self) -> None: ...
+  async def park(self) -> None: ...
   async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]) -> None: ...
   async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]) -> None: ...
   async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]) -> None: ...
@@ -210,7 +213,7 @@ class EVOBackend(TecanLiquidHandler):
     packet_read_timeout: int = 12,
     read_timeout: int = 60,
     write_timeout: int = 60,
-    liha: str = "syringe",
+    liha: Literal["syringe", "air"] = "syringe",
     roma_park_x_margin: int = 1500,
     roma_park_y: int = 2000,
     roma_park_z: int = 2464,
@@ -316,8 +319,7 @@ class EVOBackend(TecanLiquidHandler):
     """Setup
 
     Creates a USB connection and finds read/write interfaces, then brings up
-    each arm. Each arm owns its own bring-up sequence and skips it when its
-    axes are already initialized; see `EVOArm.setup`.
+    the arms; see `_bring_up`.
     """
 
     await super().setup()
@@ -331,14 +333,36 @@ class EVOBackend(TecanLiquidHandler):
     self.mca = Mca(self, EVOBackend.MCA)
     self.roma = RoMa(self, EVOBackend.ROMA)
 
-    self._liha_connected = await self.liha.setup()
-    self._mca_connected = await self.mca.setup()
-    self._roma_connected = await self.roma.setup()
+    self._liha_connected, self._mca_connected, self._roma_connected = await self._bring_up(
+      [self.liha, self.mca, self.roma]
+    )
 
     self._num_channels = await self.liha.report_number_tips()
     self._x_range = await self.liha.report_x_param(5)
     self._y_range = (await self.liha.report_y_param(5))[0]
     self._z_range = (await self.liha.report_z_param(5))[0]
+
+  async def _bring_up(self, arms: Sequence[Union[LiHaDriver, "EVOArm"]]) -> List[bool]:
+    """Initialize the arms that are present, unless they all already are.
+
+    The arms share one rail, so they are brought up together: all are homed
+    first, and then parked from right to left. An arm parked before its right
+    neighbour is homed could drive into it.
+
+    Args:
+      arms: the arms, from left to right along the rail.
+
+    Returns:
+      Whether each arm is present.
+    """
+    states = [await arm.request_initialized() for arm in arms]
+    present = [arm for arm, initialized in zip(arms, states) if initialized is not None]
+    if False in states:
+      for arm in present:
+        await arm.home()
+      for arm in reversed(present):
+        await arm.park()
+    return [initialized is not None for initialized in states]
 
   async def _park_liha(self):
     await self.liha.set_z_travel_height([self._z_range] * self.num_channels)
@@ -632,10 +656,16 @@ class EVOArm:
     data = resp["data"] if resp else None
     return str(data[0]) if data else ""
 
-  async def is_initialized(self) -> bool:
-    """Whether every axis of this arm reports itself initialized."""
+  async def request_initialized(self) -> Optional[bool]:
+    """Whether every axis of this arm reports itself initialized, or None if
+    the arm is not present."""
 
-    errors = await self.read_error_register()
+    try:
+      errors = await self.read_error_register()
+    except TecanError as e:
+      if e.error_code == 5:  # device not implemented: no such arm
+        return None
+      raise
     return errors != "" and not any(c in "AG" for c in errors)
 
   async def position_initialization_x(self):
@@ -643,30 +673,17 @@ class EVOArm:
 
     await self.backend.send_command(module=self.module, command="PIX")
 
-  async def _initialize(self) -> None:
-    """Initialize all axes (PIA), then BMX. Subclasses add their own steps
-    around a `super()._initialize()` call."""
+  async def home(self) -> None:
+    """Initialize all axes (PIA), then BMX."""
 
     await self.backend.send_command(self.module, command="PIA")
     await self.backend.send_command(self.module, command="BMX", params=[2])
 
-  async def setup(self) -> bool:
-    """Bring up this arm, or return False if it is not present.
+  async def park(self) -> None:
+    """Move a homed arm to where it stays until it is used. The arms to its
+    right must be parked."""
 
-    An arm whose axes all report initialized is left as it is, so connecting to
-    an instrument that is already running does not home it again. Otherwise
-    `_initialize` runs the arm's full bring-up.
-    """
-
-    try:
-      initialized = await self.is_initialized()
-    except TecanError as e:
-      if e.error_code == 5:  # device not implemented: no such arm
-        return False
-      raise
-    if not initialized:
-      await self._initialize()
-    return True
+    raise NotImplementedError
 
   async def report_x_param(self, param: int) -> int:
     """Report current parameter for x-axis.
@@ -985,8 +1002,8 @@ class LiHa(EVOArm):
     await self.move_plunger_relative([-100] * n)
     await self.position_absolute_all_axis(45, 1031, 90, [z_range] * n)
 
-  async def _initialize(self) -> None:
-    await super()._initialize()
+  async def park(self) -> None:
+    """Prime the plungers over the wash station and stay there, raised."""
     await self.position_initialization_x()
     await self._prime_plungers()
 
@@ -1400,35 +1417,45 @@ class ZaapMotion:
   SDP_DEFAULT = 1400  # default dispense parameter
 
   def __init__(self, backend: EVOBackend, module: str = EVOBackend.LIHA):
+    """Create the controllers of the LiHa at `module`."""
     self.backend = backend
     self.module = module
 
   async def _send(self, tip: int, command: str) -> Any:
+    """Send a command to one controller, 0-indexed from the back."""
     return await self.backend.send_command(self.module, command=f"T2{tip}{command}")
 
   async def exit_boot_mode(self, tip: int) -> None:
+    """Leave the bootloader for the application firmware (X)."""
     await self._send(tip, "X")
 
   async def read_firmware_version(self, tip: int) -> str:
+    """Read the firmware version (RFV); it contains `BOOT` in the bootloader."""
     resp = await self._send(tip, "RFV")
     return str(resp["data"][0]) if resp and resp.get("data") else ""
 
   async def read_config_status(self, tip: int) -> None:
+    """Check the configuration (RCS); raises if the controller has none."""
     await self._send(tip, "RCS")
 
   async def set_force_ramp(self, tip: int, value: int) -> None:
+    """Set the force ramp (SFR)."""
     await self._send(tip, f"SFR{value}")
 
   async def set_force_mode(self, tip: int) -> None:
+    """Turn force mode on (SFP)."""
     await self._send(tip, "SFP1")
 
   async def set_default_position(self, tip: int, value: int) -> None:
+    """Set the default dispense parameter (SDP)."""
     await self._send(tip, f"SDP{value}")
 
   async def configure_motor(self, tip: int, command: str) -> None:
+    """Send one of `CONFIG_COMMANDS`."""
     await self._send(tip, command)
 
   async def set_sdo(self, param: str) -> None:
+    """Write a service data object (SDO)."""
     await self.backend.send_command(self.module, command=f"T23SDO{param}")
 
   async def configure(self) -> None:
@@ -1538,24 +1565,28 @@ class AirLiHa(EVOArm):
   CONE_Z_OFFSET = -500
 
   def __init__(self, backend: EVOBackend, module: str = EVOBackend.LIHA):
+    """Create the driver and that of its motor controllers."""
     super().__init__(backend, module)
     self.zaapmotion = ZaapMotion(backend, module)
 
   # ============== Firmware command wrappers ==============
 
   async def report_z_param(self, param: int) -> List[int]:
+    """Report the z parameters of all channels (RPZ): 0 for the positions, 5 for the ranges."""
     resp: List[int] = (
       await self.backend.send_command(module=self.module, command="RPZ", params=[param])
     )["data"]
     return resp
 
   async def report_number_tips(self) -> int:
+    """Report the number of channels (RNT)."""
     resp: List[int] = (
       await self.backend.send_command(module=self.module, command="RNT", params=[1])
     )["data"]
     return resp[0]
 
   async def position_absolute_all_axis(self, x: int, y: int, ys: int, z: List[Optional[int]]):
+    """Move to x, y with channel spacing ys, then lower to z (PAA), in 1/10 mm."""
     cur_x = EVOArm._pos_cache.setdefault(self.module, await self.report_x_param(0))
     for module, pos in EVOArm._pos_cache.items():
       if module == self.module:
@@ -1572,36 +1603,47 @@ class AirLiHa(EVOArm):
     EVOArm._pos_cache[self.module] = x
 
   async def position_valve_logical(self, param: List[Optional[int]]):
+    """Set the valve positions (PVL)."""
     await self.backend.send_command(module=self.module, command="PVL", params=param)
 
   async def set_end_speed_plunger(self, speed: List[Optional[int]]):
+    """Set the plunger end speeds (SEP), in half steps/s."""
     await self.backend.send_command(module=self.module, command="SEP", params=speed)
 
   async def move_plunger_relative(self, rel: List[Optional[int]]):
+    """Move the plungers relative to where they are (PPR), in full steps."""
     await self.backend.send_command(module=self.module, command="PPR", params=rel)
 
   async def set_detection_mode(self, proc: int, sense: int):
+    """Set the liquid detection procedure and sensitivity (SDM)."""
     await self.backend.send_command(module=self.module, command="SDM", params=[proc, sense])
 
   async def set_search_speed(self, speed: List[Optional[int]]):
+    """Set the liquid search speeds (SSL), in 1/10 mm/s."""
     await self.backend.send_command(module=self.module, command="SSL", params=speed)
 
   async def set_search_retract_distance(self, dist: List[Optional[int]]):
+    """Set how far to retract after detection (SDL), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="SDL", params=dist)
 
   async def set_search_submerge(self, dist: List[Optional[int]]):
+    """Set how far to submerge after detection (SBL), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="SBL", params=dist)
 
   async def set_search_z_start(self, z: List[Optional[int]]):
+    """Set where the liquid search starts (STL), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="STL", params=z)
 
   async def set_search_z_max(self, z: List[Optional[int]]):
+    """Set the lowest z of the liquid search (SML), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="SML", params=z)
 
   async def set_z_travel_height(self, z: List[Optional[int]]):
+    """Set the z at which the channels travel (SHZ), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="SHZ", params=z)
 
   async def move_detect_liquid(self, channels: int, zadd: List[Optional[int]]):
+    """Search for liquid with the selected channels (MDT)."""
     await self.backend.send_command(
       module=self.module,
       command="MDT",
@@ -1609,21 +1651,27 @@ class AirLiHa(EVOArm):
     )
 
   async def set_slow_speed_z(self, speed: List[Optional[int]]):
+    """Set the slow z speeds (SSZ), in 1/10 mm/s."""
     await self.backend.send_command(module=self.module, command="SSZ", params=speed)
 
   async def set_tracking_distance_z(self, rel: List[Optional[int]]):
+    """Set how far z follows the liquid during a plunger move (STZ), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="STZ", params=rel)
 
   async def move_tracking_relative(self, rel: List[Optional[int]]):
+    """Move the plungers while z follows the liquid (MTR), in full steps."""
     await self.backend.send_command(module=self.module, command="MTR", params=rel)
 
   async def move_absolute_z(self, z: List[Optional[int]]):
+    """Move the channels to z at the slow speeds (MAZ), in 1/10 mm."""
     await self.backend.send_command(module=self.module, command="MAZ", params=z)
 
   async def set_stop_speed_plunger(self, speed: List[Optional[int]]):
+    """Set the plunger stop speeds (SPP), in half steps/s."""
     await self.backend.send_command(module=self.module, command="SPP", params=speed)
 
   async def get_disposable_tip(self, tips, z_start, z_search):
+    """Pick up tips with the selected channels (AGT), searching down from z_start."""
     await self.backend.send_command(
       module=self.module,
       command="AGT",
@@ -1631,6 +1679,7 @@ class AirLiHa(EVOArm):
     )
 
   async def _drop_disposable_tip(self, tips, discard_height):
+    """Drop the tips of the selected channels where they are (AST)."""
     await self.backend.send_command(
       module=self.module, command="AST", params=[tips, discard_height]
     )
@@ -1663,11 +1712,14 @@ class AirLiHa(EVOArm):
     await self.move_plunger_relative([-100] * n)
     await self.position_absolute_all_axis(45, 1031, 90, [z_range] * n)
 
-  async def _initialize(self) -> None:
+  async def home(self) -> None:
     """Bring the ZaapMotion controllers out of boot mode before PIA: they
     reject axis init while in the bootloader."""
     await self.zaapmotion.pre_init()
-    await super()._initialize()
+    await super().home()
+
+  async def park(self) -> None:
+    """Prime the plungers over the wash station and stay there, raised."""
     await self.position_initialization_x()
     await self._prime_plungers()
 
@@ -1768,6 +1820,7 @@ class AirLiHa(EVOArm):
     return int(ops[0].resource.get_absolute_size_y() * 10)
 
   async def aspirate(self, ops: List[SingleChannelAspiration], use_channels: List[int]):
+    """Aspirate with the given channels: see `EVOBackend.aspirate`."""
     backend = self.backend
     x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
 
@@ -1854,6 +1907,7 @@ class AirLiHa(EVOArm):
     await self._perform_mix(ops, use_channels)
 
   async def dispense(self, ops: List[SingleChannelDispense], use_channels: List[int]):
+    """Dispense with the given channels: see `EVOBackend.dispense`."""
     backend = self.backend
     x_positions, y_positions, z_positions = backend._liha_positions(ops, use_channels)
     ys = self._channel_spacing(ops)
@@ -1893,6 +1947,7 @@ class AirLiHa(EVOArm):
     await self._perform_mix(ops, use_channels)
 
   async def pick_up_tips(self, ops: List[Pickup], use_channels: List[int]):
+    """Pick up tips with the given channels: see `EVOBackend.pick_up_tips`."""
     backend = self.backend
     assert min(use_channels) >= backend.num_channels - backend.diti_count, (
       f"DiTis can only be configured for the last {backend.diti_count} channels"
@@ -1970,6 +2025,7 @@ class AirLiHa(EVOArm):
     await self.discard_disposable_tip_high(backend._bin_use_channels(use_channels))
 
   async def drop_tips(self, ops: List[Drop], use_channels: List[int]):
+    """Drop tips into a rack or a trash: see `EVOBackend.drop_tips`."""
     backend = self.backend
     assert min(use_channels) >= backend.num_channels - backend.diti_count, (
       f"DiTis can only be configured for the last {backend.diti_count} channels"
@@ -2007,6 +2063,7 @@ class AirLiHa(EVOArm):
   # ============== Private math helpers ==============
 
   def _aspirate_airgap(self, use_channels, tecan_liquid_classes, airgap: str):
+    """Aspirate the leading (`lag`) or trailing (`tag`) airgap of the liquid classes."""
     backend = self.backend
     pvl: List[Optional[int]] = [None] * backend.num_channels
     sep: List[Optional[int]] = [None] * backend.num_channels
@@ -2026,6 +2083,7 @@ class AirLiHa(EVOArm):
     return pvl, sep, ppr
 
   def _liquid_detection(self, use_channels, tecan_liquid_classes):
+    """Search for the liquid with the settings of the liquid classes."""
     backend = self.backend
     ssl: List[Optional[int]] = [None] * backend.num_channels
     sdl: List[Optional[int]] = [None] * backend.num_channels
@@ -2041,6 +2099,7 @@ class AirLiHa(EVOArm):
     return ssl, sdl, sbl
 
   def _aspirate_action(self, ops, use_channels, tecan_liquid_classes, zadd):
+    """Aspirate while z follows the falling liquid level."""
     backend = self.backend
     ssz: List[Optional[int]] = [None] * backend.num_channels
     sep: List[Optional[int]] = [None] * backend.num_channels
@@ -2062,6 +2121,7 @@ class AirLiHa(EVOArm):
     return ssz, sep, stz, mtr, ssz_r
 
   def _dispense_action(self, ops, use_channels, tecan_liquid_classes):
+    """Dispense with the speeds of the liquid classes."""
     backend = self.backend
     sep: List[Optional[int]] = [None] * backend.num_channels
     spp: List[Optional[int]] = [None] * backend.num_channels
@@ -2086,12 +2146,16 @@ class AirLiHa(EVOArm):
 
 
 class Mca(EVOArm):
-  async def _initialize(self) -> None:
+  async def home(self) -> None:
     """The MCA takes a bus init (PIB) before PIA and no BMX after, so it
-    replaces `EVOArm._initialize` rather than composing around it."""
+    replaces `EVOArm.home` rather than composing around it."""
 
     await self.backend.send_command(self.module, command="PIB")
     await self.backend.send_command(self.module, command="PIA")
+
+  async def park(self) -> None:
+    """Move to the MCA's park position."""
+
     await self.backend._park_mca()
 
 
@@ -2100,8 +2164,9 @@ class RoMa(EVOArm):
   Provides firmware commands for the RoMa plate robot
   """
 
-  async def _initialize(self) -> None:
-    await super()._initialize()
+  async def park(self) -> None:
+    """Move to the RoMa's park position."""
+
     await self.position_initialization_x()
     await self.backend._park_roma()
 

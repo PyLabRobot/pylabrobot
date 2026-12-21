@@ -511,9 +511,9 @@ class EVOTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
-  """`EVOArm.setup`: an arm answering Tecan error code 5 is not present and
-  gets nothing more sent; an arm whose axes are all initialized is left as
-  it is; any other arm gets its full bring-up (`_initialize`).
+  """`EVOBackend._bring_up`: an arm answering Tecan error code 5 is not present
+  and gets nothing more sent; arms whose axes are all initialized are left as
+  they are; otherwise every arm is homed, then parked from right to left.
   """
 
   def setUp(self) -> None:
@@ -550,23 +550,58 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_mca_not_present_returns_false(self):
     self._fail_on("REE")
-    self.assertFalse(await self.evo.mca.setup())
+    self.assertEqual(await self.evo._bring_up([self.evo.mca]), [False])
     self.assertEqual(self._sent(), ["REE"])
 
   async def test_initialized_arms_are_left_as_they_are(self):
-    for arm in (self.evo.roma, self.evo.mca):
+    arms: List[EVOArm] = [self.evo.roma, self.evo.mca]
+    for arm in arms:
       with self.subTest(arm=type(arm).__name__):
         self.mock_send.reset_mock()
         self._report_errors("@@@@@")
-        self.assertTrue(await arm.setup())
+        self.assertEqual(await self.evo._bring_up([arm]), [True])
         self.assertEqual(self._sent(), ["REE"])
 
   async def test_arm_with_an_uninitialized_axis_is_brought_up(self):
     self._report_errors("@G@@@")
-    self.assertTrue(await self.evo.roma.setup())
+    self.assertEqual(await self.evo._bring_up([self.evo.roma]), [True])
     sent = self._sent()
     for command in ("PIA", "BMX", "PIX", "SAA"):
       self.assertIn(command, sent)
+
+  async def test_every_arm_is_homed_before_one_is_parked(self):
+
+    async def send_command(module, command, params=None):
+      if command == "REE":
+        return {"data": ["GGGGG"]}
+      if command == "RPX":
+        return {"data": [{"C5": 13559, "W1": 15371, "C1": 17288}[module]]}
+      return {"data": [8] * 8}
+
+    self.mock_send.side_effect = send_command
+    self.evo._z_range = 2100
+    with unittest.mock.patch("asyncio.sleep", unittest.mock.AsyncMock()):
+      present = await self.evo._bring_up([self.evo.liha, self.evo.mca, self.evo.roma])
+    self.assertEqual(present, [True, True, True])
+    sent = [
+      (str(c.args[0]) if c.args else c.kwargs["module"], c.kwargs["command"])
+      for c in self.mock_send.call_args_list
+    ]
+    homed = [sent.index((module, "PIA")) for module in ("C5", "W1", "C1")]
+    parked = [sent.index(move) for move in (("C1", "SAA"), ("W1", "PAA"), ("C5", "PAA"))]
+    self.assertEqual(homed + parked, sorted(homed + parked))
+
+  async def test_one_uninitialized_arm_brings_up_all(self):
+    async def send_command(module, command, params=None):
+      if command == "REE":
+        return {"data": ["GGGGG" if module == EVOBackend.MCA else "@@@@@"]}
+      return {"data": [9866]}
+
+    self.mock_send.side_effect = send_command
+    with unittest.mock.patch("asyncio.sleep", unittest.mock.AsyncMock()):
+      await self.evo._bring_up([self.evo.mca, self.evo.roma])
+    homed = [c.args[0] for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIA"]
+    self.assertEqual(homed[:2], [EVOBackend.MCA, EVOBackend.ROMA])
 
   async def test_mca_present_sends_pib_then_pia_then_parks(self):
     async def send_command(module, command, params=None):
@@ -575,7 +610,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
       return {"data": []}
 
     self.mock_send.side_effect = send_command
-    connected = await self.evo.mca.setup()
+    (connected,) = await self.evo._bring_up([self.evo.mca])
 
     self.assertTrue(connected)
     calls = self.mock_send.call_args_list
@@ -588,7 +623,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_liha_not_present_returns_false_without_pix(self):
     self._fail_on("REE")
-    connected = await self.evo.liha.setup()
+    (connected,) = await self.evo._bring_up([self.evo.liha])
 
     self.assertFalse(connected)
     pix_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIX"]
@@ -596,7 +631,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
 
   async def test_roma_not_present_returns_false_without_pix_or_park(self):
     self._fail_on("REE")
-    connected = await self.evo.roma.setup()
+    (connected,) = await self.evo._bring_up([self.evo.roma])
 
     self.assertFalse(connected)
     pix_calls = [c for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIX"]

@@ -262,12 +262,12 @@ class ZaapMotionConfigTests(AirLiHaTestBase):
 
 
 class AirLiHaSetupTests(AirLiHaTestBase):
-  """`AirLiHa.setup` runs ZaapMotion config, safety module and SDO before
-  PIA, then PIX: the controllers reject axis init while in the bootloader.
+  """`AirLiHa.home` runs ZaapMotion config, safety module and SDO before
+  PIA; PIX follows when parking: the controllers reject axis init while in the bootloader.
   """
 
   async def test_configures_zaapmotion_before_pia_then_sends_pix(self):
-    connected = await self.air_liha.setup()
+    (connected,) = await self.evo._bring_up([self.air_liha])
 
     self.assertTrue(connected)
     calls = self.mock_send.call_args_list
@@ -294,7 +294,7 @@ class AirLiHaSetupTests(AirLiHaTestBase):
       return await base(module, command, params, **kwargs)
 
     self.mock_send.side_effect = send_cmd
-    await self.air_liha.setup()  # must not raise
+    await self.evo._bring_up([self.air_liha])  # must not raise
 
   async def test_not_present_returns_false_without_anything_else(self):
     async def send_cmd(module, command, params=None, **kwargs):
@@ -303,7 +303,7 @@ class AirLiHaSetupTests(AirLiHaTestBase):
       return {"data": []}
 
     self.mock_send.side_effect = send_cmd
-    connected = await self.air_liha.setup()
+    (connected,) = await self.evo._bring_up([self.air_liha])
 
     self.assertFalse(connected)
     self.assertEqual([c.kwargs.get("command") for c in self.mock_send.call_args_list], ["REE"])
@@ -317,11 +317,11 @@ class AirLiHaSetupTests(AirLiHaTestBase):
       return await base(module, command, params, **kwargs)
 
     self.mock_send.side_effect = send_cmd
-    self.assertTrue(await self.air_liha.setup())
+    self.assertEqual(await self.evo._bring_up([self.air_liha]), [True])
     self.assertEqual([c.kwargs.get("command") for c in self.mock_send.call_args_list], ["REE"])
 
   async def test_full_bring_up_primes_the_plungers_after_homing(self):
-    await self.air_liha.setup()
+    await self.evo._bring_up([self.air_liha])
     sent = [str(c.kwargs.get("command")) for c in self.mock_send.call_args_list]
     self.assertLess(sent.index("PIX"), sent.index("PID"))
 
