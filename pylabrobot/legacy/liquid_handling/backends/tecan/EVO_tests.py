@@ -518,6 +518,9 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
 
   def setUp(self) -> None:
     super().setUp()
+    patcher = unittest.mock.patch("asyncio.sleep", unittest.mock.AsyncMock())
+    patcher.start()
+    self.addCleanup(patcher.stop)
     self.evo = EVOBackend(diti_count=8)
     self.mock_send = unittest.mock.AsyncMock()
     self.evo.send_command = self.mock_send  # type: ignore[method-assign]
@@ -580,8 +583,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
 
     self.mock_send.side_effect = send_command
     self.evo._z_range = 2100
-    with unittest.mock.patch("asyncio.sleep", unittest.mock.AsyncMock()):
-      present = await self.evo._bring_up([self.evo.liha, self.evo.mca, self.evo.roma])
+    present = await self.evo._bring_up([self.evo.liha, self.evo.mca, self.evo.roma])
     self.assertEqual(present, [True, True, True])
     sent = [
       (str(c.args[0]) if c.args else c.kwargs["module"], c.kwargs["command"])
@@ -598,8 +600,7 @@ class ArmSetupTests(unittest.IsolatedAsyncioTestCase):
       return {"data": [9866]}
 
     self.mock_send.side_effect = send_command
-    with unittest.mock.patch("asyncio.sleep", unittest.mock.AsyncMock()):
-      await self.evo._bring_up([self.evo.mca, self.evo.roma])
+    await self.evo._bring_up([self.evo.mca, self.evo.roma])
     homed = [c.args[0] for c in self.mock_send.call_args_list if c.kwargs.get("command") == "PIA"]
     self.assertEqual(homed[:2], [EVOBackend.MCA, EVOBackend.ROMA])
 
@@ -679,6 +680,9 @@ class ParkPositionGeneralizationTests(unittest.IsolatedAsyncioTestCase):
 
   def setUp(self) -> None:
     super().setUp()
+    patcher = unittest.mock.patch("asyncio.sleep", unittest.mock.AsyncMock())
+    patcher.start()
+    self.addCleanup(patcher.stop)
     self.evo = EVOBackend(diti_count=8)
     self.mock_send = unittest.mock.AsyncMock()
     self.evo.send_command = self.mock_send  # type: ignore[method-assign]
