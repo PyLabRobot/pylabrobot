@@ -1,5 +1,5 @@
 import unittest
-from typing import List
+from typing import List, Optional
 
 from pylabrobot.generic import SerialBarcodeScanner
 
@@ -56,6 +56,17 @@ def make_scanner(chunks: List[bytes]) -> SerialBarcodeScanner:
   scanner = SerialBarcodeScanner(port="COM_TEST")
   scanner.io = FakeSerialIO(chunks)  # type: ignore[assignment]
   return scanner
+
+
+def one_byte_reads(data: bytes) -> List[bytes]:
+  """DATA as the port returns it to the driver: one byte per read."""
+  return [data[i : i + 1] for i in range(len(data))]
+
+
+async def scan_data(scanner: SerialBarcodeScanner, calls: int) -> List[Optional[str]]:
+  """The data of CALLS barcodes scanned in a row, None for a scan that returned None."""
+  barcodes = [await scanner.scan_barcode(read_time=1) for _ in range(calls)]
+  return [None if barcode is None else barcode.data for barcode in barcodes]
 
 
 class TestSerialBarcodeScanner(unittest.IsolatedAsyncioTestCase):
@@ -120,6 +131,56 @@ class TestSerialBarcodeScanner(unittest.IsolatedAsyncioTestCase):
     scanner = make_scanner([])
 
     self.assertIsNone(await scanner.scan_barcode(read_time=0))
+
+  async def test_scan_barcode_cr_lf_two_codes(self):
+    scanner = make_scanner(one_byte_reads(b"PLR-128-Test-01\r\nPLR-39-TEST\r\n"))
+
+    self.assertEqual(await scan_data(scanner, 3), ["PLR-128-Test-01", "PLR-39-TEST", None])
+
+  async def test_scan_barcode_cr_lf_three_codes(self):
+    scanner = make_scanner(one_byte_reads(b"PLR-128-Test-01\r\nPLR-39-TEST\r\n0123456789\r\n"))
+
+    self.assertEqual(
+      await scan_data(scanner, 4), ["PLR-128-Test-01", "PLR-39-TEST", "0123456789", None]
+    )
+
+  async def test_scan_barcode_cr_only(self):
+    scanner = make_scanner(one_byte_reads(b"PLR-128-Test-01\rPLR-39-TEST\r"))
+
+    self.assertEqual(await scan_data(scanner, 3), ["PLR-128-Test-01", "PLR-39-TEST", None])
+
+  async def test_scan_barcode_lf_only(self):
+    scanner = make_scanner(one_byte_reads(b"PLR-128-Test-01\nPLR-39-TEST\n"))
+
+    self.assertEqual(await scan_data(scanner, 3), ["PLR-128-Test-01", "PLR-39-TEST", None])
+
+  async def test_scan_barcode_nothing_scanned(self):
+    scanner = make_scanner([])
+
+    self.assertEqual(await scan_data(scanner, 1), [None])
+
+  async def test_scan_barcode_line_end_alone_in_read_window(self):
+    # b"" is a read that times out: the first read window ends with only a line end in it.
+    scanner = make_scanner([b"\n", b""] + one_byte_reads(b"PLR-39-TEST\r"))
+
+    self.assertEqual(await scan_data(scanner, 2), [None, "PLR-39-TEST"])
+
+  async def test_scan_barcode_line_end_then_code(self):
+    scanner = make_scanner(one_byte_reads(b"\nPLR-39-TEST\r\n"))
+
+    self.assertEqual(await scan_data(scanner, 2), ["PLR-39-TEST", None])
+
+  async def test_scan_barcode_line_ends_count_toward_max_line_length(self):
+    io = FakeSerialIO([b"\n"] * 17 + one_byte_reads(b"PLR-39-TEST\r"))
+    scanner = SerialBarcodeScanner(port="COM_TEST", max_line_length=16)
+    scanner.io = io  # type: ignore[assignment]
+
+    # Without a read_time, a call that reads nothing but line ends returns at the length limit.
+    self.assertIsNone(await scanner.scan_barcode())
+    barcode = await scanner.scan_barcode()
+
+    assert barcode is not None
+    self.assertEqual(barcode.data, "PLR-39-TEST")
 
   async def test_scan_barcode_with_trigger_command(self):
     scanner = SerialBarcodeScanner(
