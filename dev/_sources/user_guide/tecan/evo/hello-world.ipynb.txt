@@ -359,6 +359,44 @@
   },
   {
    "cell_type": "markdown",
+   "id": "evo-grip-01",
+   "metadata": {},
+   "source": [
+    "## Moving a plate with the MCA96\n",
+    "\n",
+    "An MCA96 with a plate gripper carries plates like the RoMa. It has to be empty of tips. The gripper is calibrated by the `gripper_offset` of `MCA96Settings`: how far the arm stands from where its channels are centred over a plate when the gripper is. Its fingers open to 95 mm across the short side of the plate, so nothing tall may stand close to that side."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "evo-grip-02",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "await evo.mca96.pick_up_resource(plate)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "evo-grip-03",
+   "metadata": {},
+   "source": [
+    "It puts the plate down in a free site."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "evo-grip-04",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "await evo.mca96.drop_resource(carrier[1])"
+   ]
+  },
+  {
+   "cell_type": "markdown",
    "id": "evo-19",
    "metadata": {},
    "source": [
