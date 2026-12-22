@@ -1018,6 +1018,25 @@
 </div>
 </div>
 </section>
+<section id="moving-a-plate-with-the-mca96">
+<h2>Moving a plate with the MCA96<a class="headerlink" href="#moving-a-plate-with-the-mca96" title="Link to this heading">#</a></h2>
+<p>An MCA96 with a plate gripper carries plates like the RoMa. It has to be empty of tips. The gripper is calibrated by the <code class="docutils literal notranslate"><span class="pre">gripper_offset</span></code> of <code class="docutils literal notranslate"><span class="pre">MCA96Settings</span></code>: how far the arm stands from where its channels are centred over a plate when the gripper is. Its fingers open to 95 mm across the short side of the plate, so nothing tall may stand close to that side.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">evo</span><span class="o">.</span><span class="n">mca96</span><span class="o">.</span><span class="n">pick_up_resource</span><span class="p">(</span><span class="n">plate</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</div>
+<p>It puts the plate down in a free site.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">evo</span><span class="o">.</span><span class="n">mca96</span><span class="o">.</span><span class="n">drop_resource</span><span class="p">(</span><span class="n">carrier</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+</pre></div>
+</div>
+</div>
+</div>
+</section>
 <section id="moving-an-arm">
 <h2>Moving an arm<a class="headerlink" href="#moving-an-arm" title="Link to this heading">#</a></h2>
 <p>Positions are in mm along the axes of the arm. A move is refused if it is out of reach, or if another arm cannot make room for it.</p>
@@ -1122,6 +1141,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#moving-a-plate">Moving a plate</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipetting-with-the-liha">Pipetting with the LiHa</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipetting-with-the-mca96">Pipetting with the MCA96</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#moving-a-plate-with-the-mca96">Moving a plate with the MCA96</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#moving-an-arm">Moving an arm</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#locking-the-doors">Locking the doors</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#closing-the-connection">Closing the connection</a></li>
