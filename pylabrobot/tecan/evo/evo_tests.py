@@ -396,6 +396,21 @@ class RoMaTests(unittest.IsolatedAsyncioTestCase):
       [vector[-1] for vector in vectors], ["1", "2", "3", "4", "3", "0", "1", "2", "0"]
     )
 
+  async def test_the_gripper_is_centred_on_the_plate(self):
+    deck = EVO200Deck()
+    driver = EVOSimulationDriver(deck=deck, initialized=True)
+    carrier = MP_3Pos("carrier")
+    deck.assign_child_resource(carrier, rails=21)
+    carrier[0] = plate = Microplate_96_Well("plate")
+    await driver.setup()
+    assert driver.roma is not None
+    driver.sent.clear()
+    await driver.roma.pick_up_resource(plate)
+    vectors = [text for text in motion(driver) if text.startswith("C1SAA")]
+    # X 681.3, Y 234.6, Z 62.8 mm: where Tecan's definition of this carrier puts the gripper.
+    # The plate is 0.1 mm less deep than the site.
+    self.assertEqual(vectors[-1], "C1SAA2,6813,2346,628,900,,1,0,0")
+
   async def test_firmware_without_window_classes(self):
     driver, roma, carrier, plate = await self.set_up("ROMACU-V2.00-10/2003")
     await roma.pick_up_resource(plate)
