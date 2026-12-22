@@ -842,7 +842,7 @@
   
   <div class="plr-device-card__row"><span class="plr-device-card__key">API</span><span class="plr-device-card__value"><code class="plr-device-api">pylabrobot.tecan.evo.EVO</code></span></div><div class="plr-device-card__row"><span class="plr-device-card__key">Manager</span><span class="plr-device-card__value"><a class="plr-device-link" href="https://discuss.pylabrobot.org/u/rickwierenga"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>@rickwierenga</a></span></div><div class="plr-device-card__row"><span class="plr-device-card__key">Notes</span><span class="plr-device-card__value">Pipetting with the LiHa was run on two EVOs with water. The delivered volumes were not measured.</span></div>
   <div class="plr-device-card__links"><a class="plr-device-link" href="https://github.com/pylabrobot/pylabrobot/blob/main/pylabrobot/tecan/evo"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg>code</a> <a class="plr-device-link" href="https://lifesciences.tecan.com/freedom-evo-platform" rel="nofollow noopener"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><path d="M14 4h6v6M20 4l-8 8"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>OEM</a></div>
-</div><p>The EVO is a liquid handler whose arms share one rail: up to two liquid handling arms (LiHa), a 96-channel arm (MCA96), and a plate handling arm (RoMa). This page covers connecting, initializing, moving the arms and plates, and pipetting with a LiHa.</p>
+</div><p>The EVO is a liquid handler whose arms share one rail: up to two liquid handling arms (LiHa), a 96-channel arm (MCA96), and a plate handling arm (RoMa). This page covers connecting, initializing, moving the arms and plates, and pipetting with the LiHa and the MCA96.</p>
 <section id="connecting">
 <h2>Connecting<a class="headerlink" href="#connecting" title="Link to this heading">#</a></h2>
 <p>The EVO connects over USB. On Windows, its USB device needs the WinUSB driver, which <a class="reference external" href="https://zadig.akeo.ie">Zadig</a> installs; the vendor’s software cannot use the device while that driver is in place.</p>
@@ -991,6 +991,33 @@
 </div>
 </div>
 </section>
+<section id="pipetting-with-the-mca96">
+<h2>Pipetting with the MCA96<a class="headerlink" href="#pipetting-with-the-mca96" title="Link to this heading">#</a></h2>
+<p>The MCA96 is placed over the deck from one calibration, <code class="docutils literal notranslate"><span class="pre">deck_origin</span></code>, given to the driver as <code class="docutils literal notranslate"><span class="pre">mca96=MCA96Settings(deck_origin=(x,</span> <span class="pre">y,</span> <span class="pre">z))</span></code>. Its tips come from a <code class="docutils literal notranslate"><span class="pre">TecanTipRack</span></code> of 96 <code class="docutils literal notranslate"><span class="pre">TecanTip</span></code>s. The rack must be held by its site: tips that stick would lift it.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">evo</span><span class="o">.</span><span class="n">mca96</span><span class="o">.</span><span class="n">pick_up_tips</span><span class="p">(</span><span class="n">tip_rack</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</div>
+<p>Mix in a plate of 96 or in a trough. The volume is per channel.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">evo</span><span class="o">.</span><span class="n">mca96</span><span class="o">.</span><span class="n">mix</span><span class="p">(</span><span class="n">plate</span><span class="p">,</span> <span class="n">volume</span><span class="o">=</span><span class="mi">100</span><span class="p">,</span> <span class="n">repetitions</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</div>
+<p>Put the tips back.</p>
+<div class="cell docutils container">
+<div class="cell_input docutils container">
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">await</span> <span class="n">evo</span><span class="o">.</span><span class="n">mca96</span><span class="o">.</span><span class="n">drop_tips</span><span class="p">(</span><span class="n">tip_rack</span><span class="p">)</span>
+</pre></div>
+</div>
+</div>
+</div>
+</section>
 <section id="moving-an-arm">
 <h2>Moving an arm<a class="headerlink" href="#moving-an-arm" title="Link to this heading">#</a></h2>
 <p>Positions are in mm along the axes of the arm. A move is refused if it is out of reach, or if another arm cannot make room for it.</p>
@@ -1094,6 +1121,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#setting-up">Setting up</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#moving-a-plate">Moving a plate</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipetting-with-the-liha">Pipetting with the LiHa</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#pipetting-with-the-mca96">Pipetting with the MCA96</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#moving-an-arm">Moving an arm</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#locking-the-doors">Locking the doors</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#closing-the-connection">Closing the connection</a></li>
