@@ -1,0 +1,6 @@
+pylabrobot.tecan.evo.LiHaLiquidClass
+====================================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. autoclass:: LiHaLiquidClass

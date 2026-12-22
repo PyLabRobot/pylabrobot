@@ -1,0 +1,6 @@
+pylabrobot.tecan.evo.EVO
+========================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. autoclass:: EVO

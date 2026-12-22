@@ -1,0 +1,6 @@
+pylabrobot.tecan.evo.get\_liha\_liquid\_class
+=============================================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. autofunction:: get_liha_liquid_class
