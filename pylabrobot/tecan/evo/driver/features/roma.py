@@ -63,6 +63,8 @@ class RoMa(Arm):
   # How far the gripper opens around a plate, and how much narrower than the plate it closes, in mm.
   open_width = 90.0
   grip_margin = 10.0
+  # How deep the site is that a carrier's `roma_y` is given for, in mm.
+  _site_size_y = 85.5
   # How fast the gripper closes, in mm/s, and the limit of its drive's pulse width modulation.
   grip_speed = 10.0
   _grip_pwm = 75
@@ -194,7 +196,9 @@ class RoMa(Arm):
     ):
       raise ValueError(f"{carrier.name} does not define where the RoMa grips on it")
     x = location.x - 100 + carrier.roma_x / 10
-    y = 347.1 - (location.y + resource.get_absolute_size_y()) + carrier.roma_y / 10
+    # Carriers give the place for a plate as deep as a site; the gripper closes around the middle.
+    centre = location.y + resource.get_absolute_size_y() / 2
+    y = 345 - centre - self._site_size_y / 2 + carrier.roma_y / 10
     top = self._configuration.z_max
     heights = (
       top - carrier.roma_z_safe / 10,
