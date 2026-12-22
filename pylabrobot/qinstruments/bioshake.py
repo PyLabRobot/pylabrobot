@@ -230,8 +230,6 @@ class BioShake(PlateHolder):
     Args:
       skip_home: If True, skip the reset and home steps during setup.
     """
-    if self.model == "BioShake5000Elm":
-      logger.warning("BioShake 5000 elm needs hardware verification; please report a verified run.")
     await self.io.setup()
     try:
       if not skip_home and self.supports_shaking:
