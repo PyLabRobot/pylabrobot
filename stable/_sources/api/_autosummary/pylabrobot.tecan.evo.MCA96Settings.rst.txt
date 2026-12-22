@@ -1,0 +1,6 @@
+pylabrobot.tecan.evo.MCA96Settings
+==================================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. autoclass:: MCA96Settings

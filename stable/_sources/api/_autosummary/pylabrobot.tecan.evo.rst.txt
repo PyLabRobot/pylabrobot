@@ -35,6 +35,7 @@ pylabrobot.tecan.evo
       EVOSimulationDriver
       LiHaLiquidClass
       LiHaSettings
+      MCA96Settings
    
    
 
