@@ -82,8 +82,11 @@ class SerialBarcodeScanner:
         underlying :class:`pylabrobot.io.Serial` timeout is used.
 
     Returns:
-      The decoded line without the trailing line terminator. Returns an empty
-      string if the timeout elapses before any byte is read.
+      The decoded line without the trailing line terminator. A terminator with
+      nothing before it, such as the LF of a CR LF, is skipped but counts toward
+      ``max_line_length``. If the timeout elapses or ``max_line_length`` bytes
+      are read before a terminator ends the line, returns the part of the line
+      read so far, which is an empty string if no byte of a line was read.
     """
     if timeout is not None and timeout < 0:
       raise ValueError("timeout must be non-negative.")
@@ -98,12 +101,13 @@ class SerialBarcodeScanner:
     await self.io.write(data)
 
   async def _read_until_terminator(self, timeout: Optional[float]) -> bytes:
-    """Read bytes until a configured terminator, timeout, or length limit is reached."""
+    """Read bytes until a terminator follows data, or the timeout or length limit is reached."""
     loop = asyncio.get_running_loop()
     deadline = None if timeout is None else loop.time() + timeout
     buf = bytearray()
+    skipped = 0  # skipped terminators count toward max_line_length, so every call returns
 
-    while len(buf) < self.max_line_length:
+    while len(buf) + skipped < self.max_line_length:
       if deadline is None:
         chunk = await self.io.read(1)
       else:
@@ -115,6 +119,9 @@ class SerialBarcodeScanner:
 
       if len(chunk) == 0:
         break
+      if bytes(chunk) in self.terminators and len(buf) == 0:
+        skipped += 1
+        continue  # a terminator with nothing before it, such as the LF of a CR LF, ends no line
       buf.extend(chunk)
       if bytes(chunk) in self.terminators:
         break

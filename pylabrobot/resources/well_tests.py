@@ -27,6 +27,7 @@ class TestWell(unittest.TestCase):
         "category": "well",
         "model": "model",
         "max_volume": 10,
+        "nominal_volume": 10,
         "material_z_thickness": None,
         "compute_volume_from_height": None,
         "compute_height_from_volume": None,

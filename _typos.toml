@@ -17,6 +17,17 @@ RHE = "RHE"
 "ASEND" = "ASEND"
 caf = "caf"
 
+# KingFisher carousel rotation command.
+MOR = "MOR"
+
+# Tecan EVO door lock firmware command.
+ALO = "ALO"
+# Tecan EVO firmware command.
+SHS = "SHS"
+
+# Tecan i-control's name for one of its calculations.
+Faktor = "Faktor"
+
 # Sartorius Entris II, a product name.
 Entris = "Entris"
 
@@ -58,6 +69,8 @@ metalness = "metalness"
 unparseable = "unparseable"
 
 [default.extend-identifiers]
+# Exact symbol from the vendor INCO library.
+ConvertFromClasicFrame = "ConvertFromClasicFrame"
 # Prep firmware interface names, spelled as its firmware trees name them.
 IYAxis = "IYAxis"
 IYDrive = "IYDrive"

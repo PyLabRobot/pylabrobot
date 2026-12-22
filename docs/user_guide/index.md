@@ -37,6 +37,8 @@ brooks/index
 byonoy/index
 cole_parmer/index
 curiox/index
+formulatrix/index
+gyger/index
 hamilton/index
 high_res/index
 inheco/index
@@ -47,12 +49,14 @@ mettler_toledo/index
 micronic/index
 molecular_devices/index
 opentrons/index
+paa/index
 qinstruments/index
 revvity/index
 sartorius/index
 tecan/index
 thermo_fisher/index
 ufactory/index
+ziath/index
 ```
 
 ```{toctree}
@@ -61,6 +65,7 @@ ufactory/index
 :hidden:
 
 machine-agnostic-features/using-the-visualizer
+machine-agnostic-features/asyncio
 machine-agnostic-features/using-trackers
 machine-agnostic-features/event-bus
 machine-agnostic-features/writing-robot-agnostic-protocols

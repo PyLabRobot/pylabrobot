@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from abc import ABCMeta, abstractmethod
 from typing import (
   Dict,
@@ -51,6 +52,8 @@ from pylabrobot.resources import (
 )
 
 T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
 
 
 class TecanLiquidHandler(LiquidHandlerBackend, metaclass=ABCMeta):
@@ -243,6 +246,11 @@ class EVOBackend(TecanLiquidHandler):
     return self._roma_connected
 
   @property
+  def num_arms(self) -> int:
+    """The RoMa, when it is connected."""
+    return 1 if self._roma_connected else 0
+
+  @property
   def pnp_connected(self) -> bool:
     """Whether PnP arm is present on the robot."""
 
@@ -257,6 +265,27 @@ class EVOBackend(TecanLiquidHandler):
     if self._mca_connected is None:
       raise RuntimeError("mca_connected not set, forgot to call `setup`?")
     return self._mca_connected
+
+  async def door_lock(self) -> None:
+    """Request both locks; a successful response does not verify physical engagement.
+
+    Failure stops the sequence and can leave the door only partially locked.
+    """
+    for lock in (1, 2):
+      try:
+        await self.send_command("O1", "ALO", [lock, 1])
+      except TecanError as exc:
+        if exc.module == "O1" and exc.error_code == 18:
+          logger.warning(
+            "Door lock rejected (O1 error 18): door may be open; close the door and "
+            "check both locks. The lock state may be partial or unknown."
+          )
+        raise
+
+  async def door_unlock(self) -> None:
+    """Request both locks release, not physical opening; failures may leave partial state."""
+    await self.send_command("O1", "ALO", [1, 0])
+    await self.send_command("O1", "ALO", [2, 0])
 
   def serialize(self) -> dict:
     return {**super().serialize(), **self.io.serialize()}
@@ -687,7 +716,8 @@ class EVOBackend(TecanLiquidHandler):
     for i, (op, channel) in enumerate(zip(ops, use_channels)):
       location = ops[i].resource.get_location_wrt(self.deck) + op.resource.center()
       x_positions[channel] = int((location.x - 100 + op.offset.x) * 10)
-      y_positions[channel] = int((346.5 - location.y + op.offset.y) * 10)  # TODO: verify
+      # Firmware y grows towards the front, deck y towards the back.
+      y_positions[channel] = int((346.5 - (location.y + op.offset.y)) * 10)
 
       par = ops[i].resource.parent
       if not isinstance(par, (TecanPlate, TecanTipRack)):

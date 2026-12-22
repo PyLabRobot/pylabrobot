@@ -1,6 +1,11 @@
-pylabrobot.tecan
-================
+.. currentmodule:: pylabrobot.tecan
 
-.. automodule:: pylabrobot.tecan
-   :members:
-   :undoc-members:
+pylabrobot.tecan package
+========================
+
+.. autosummary::
+   :toctree: _autosummary
+   :recursive:
+
+   evo
+   infinite_m1000_pro
