@@ -1952,7 +1952,7 @@
     ],
     "status": "basic",
     "needs_hardware_testing": true,
-    "notes": "Pipetting with the LiHa is only in the legacy backend.",
+    "notes": "Pipetting with the LiHa was run on two EVOs with water. The delivered volumes were not measured.",
     "api": "pylabrobot.tecan.evo.EVO",
     "api_version": "v1",
     "code_slug": "tecan/evo",
