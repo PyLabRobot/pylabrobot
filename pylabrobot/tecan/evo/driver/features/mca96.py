@@ -15,6 +15,8 @@ from typing import (
 )
 
 from pylabrobot.resources.coordinate import Coordinate
+from pylabrobot.resources.resource import Resource
+from pylabrobot.resources.resource_holder import ResourceHolder
 from pylabrobot.resources.tecan.plates import TecanPlate
 from pylabrobot.resources.tecan.tip_creators import TecanTip
 from pylabrobot.resources.tecan.tip_racks import TecanTipRack
@@ -24,6 +26,7 @@ from pylabrobot.tecan.evo.driver.configuration import (
   increments_to_mm,
   mm_to_increments,
 )
+from pylabrobot.tecan.evo.driver.errors import EVOPlateNotGrippedError
 from pylabrobot.tecan.evo.driver.features.arm import Arm
 
 if TYPE_CHECKING:
@@ -55,6 +58,20 @@ class MCA96(Arm):
   _gripper_over_tips = 90.0
   _gripper_over_plate = 95.0
 
+  # How far below a plate's top the tips of the fingers grip it, and how far below the channels' ends
+  # they are, in mm.
+  _finger_depth = 10.0
+  _finger_length = 26.6
+
+  # How much narrower than the plate the gripper closes to find it, in mm: walls are narrower than
+  # the foot. And the speed, in mm/s, and force, in PWM units, it closes with.
+  _grip_margin = 10.5
+  _grip_speed = 10.0
+  _grip_pwm = 75
+
+  # How far above the height it was gripped at a plate is let go, in mm.
+  _release_height = 0.2
+
   # The most force a tip pickup may use, in percent, and how far above a rack's start height tips are
   # let go and how far the arm then moves to each side, so that none stays on, in mm.
   _pick_up_force = 90
@@ -80,6 +97,7 @@ class MCA96(Arm):
     self._configuration = configuration
     self.settings = settings
     self._tips: Dict[int, TecanTip] = {}
+    self._held: Optional[Resource] = None
 
   @property
   def configuration(self) -> MCA96Configuration:
@@ -268,13 +286,18 @@ class MCA96(Arm):
     """Whether tips were picked up and not dropped since."""
     return len(self._tips) > 0
 
+  def _require_empty_gripper(self) -> None:
+    """Refuse what opens the gripper while it holds a plate."""
+    if self._held is not None:
+      raise RuntimeError(f"the MCA96 holds {self._held.name}")
+
   async def _open_gripper(self, width: float) -> None:
     """Open the plate gripper clear of the labware, on an arm that has one."""
     if self._configuration.gripper_max is not None:
       await self._send("PAA", [None, None, None, mm_to_increments(width)])
 
   async def _approach(
-    self, x: float, y: float, z: float, gripper: float, settling_time: float = 0.0
+    self, x: float, y: float, z: float, gripper: Optional[float], settling_time: float = 0.0
   ) -> None:
     """Move over a place and down to a height, smoothly. The rail must be clear.
 
@@ -282,12 +305,13 @@ class MCA96(Arm):
       x: along the rail, in mm.
       y: in mm.
       z: the height, in mm.
-      gripper: how far to open the plate gripper before going down, in mm.
+      gripper: how far to open the plate gripper before going down, in mm. None leaves it.
       settling_time: how long to stand still above the place first, in seconds.
     """
     async with self._smooth_motion():
       await self._travel(x, y)
-      await self._open_gripper(gripper)
+      if gripper is not None:
+        await self._open_gripper(gripper)
       await asyncio.sleep(settling_time)
       await self.move_to_z_position(z)
 
@@ -306,6 +330,7 @@ class MCA96(Arm):
       EVOTipNotFetchedError: If the firmware does not find the tips. The arm stays down, and moves
         along the rail are refused until `XAxis.acknowledge_fault`.
     """
+    self._require_empty_gripper()
     if self.has_tips:
       raise RuntimeError("the MCA96 already has tips")
     spots = tip_rack.get_all_items()
@@ -340,6 +365,7 @@ class MCA96(Arm):
       RuntimeError: If the arm has no tips.
       ValueError: If the rack holds tips.
     """
+    self._require_empty_gripper()
     if not self.has_tips:
       raise RuntimeError("the MCA96 has no tips")
     spots = tip_rack.get_all_items()
@@ -397,6 +423,7 @@ class MCA96(Arm):
       RuntimeError: If the arm has no tips.
       ValueError: If the strokes do not fit the tips.
     """
+    self._require_empty_gripper()
     if not self.has_tips:
       raise RuntimeError("the MCA96 has no tips")
     capacity = min(tip.maximal_volume for tip in self._tips.values())
@@ -421,6 +448,123 @@ class MCA96(Arm):
         await self.move_to_safe_z()
       await self.empty_plunger()
 
+  # -- plates -------------------------------------------------------------------------------
+
+  @property
+  def held_resource(self) -> Optional[Resource]:
+    """What the plate gripper holds, or None."""
+    return self._held
+
+  async def request_gripper_width(self) -> float:
+    """How far apart the gripper's fingers are, in mm.
+
+    Raises:
+      RuntimeError: If the arm has no gripper.
+    """
+    if self._configuration.gripper_max is None:
+      raise RuntimeError("this MCA96 has no plate gripper")
+    return increments_to_mm((await self._request("RPA", 0, count=4))[3])
+
+  def get_grip_position(
+    self,
+    resource: Resource,
+    site: Optional[ResourceHolder] = None,
+    offset: Coordinate = Coordinate.zero(),
+  ) -> Tuple[float, float, float]:
+    """Where the arm stands when its fingers grip a plate.
+
+    Args:
+      resource: the plate, not turned.
+      site: where the plate would stand, when that is not where it stands now.
+      offset: how far from there, in mm along the axes of the deck.
+
+    Returns:
+      The arm's x, y and z, in mm.
+
+    Raises:
+      RuntimeError: If the arm has no gripper, or it is not calibrated.
+      ValueError: If the arm does not reach there.
+    """
+    settings, limits = self._require_settings(), self._configuration
+    if limits.gripper_max is None:
+      raise RuntimeError("this MCA96 has no plate gripper")
+    if settings.gripper_offset is None:
+      raise RuntimeError("gripping needs the gripper_offset of the MCA96Settings")
+    size = Coordinate(
+      resource.get_absolute_size_x(), resource.get_absolute_size_y(), resource.get_absolute_size_z()
+    )
+    corner = (resource if site is None else site).get_location_wrt(self._driver.require_deck())
+    centre = corner + Coordinate(size.x / 2, size.y / 2, 0) + offset
+    x = centre.x - 5.5 * 9 - 100 + settings.deck_origin[0] + settings.gripper_offset[0]
+    y = 345 - (centre.y + 3.5 * 9) + settings.deck_origin[1] + settings.gripper_offset[1]
+    z = centre.z + size.z - self._finger_depth + self._finger_length
+    self._check_range("x", x, (0.0, limits.x_max))
+    self._check_y(y)
+    self._check_range("z", z, (0.0, limits.z_max))
+    return round(x, 1), round(y, 1), round(z, 1)
+
+  async def pick_up_resource(
+    self, resource: Resource, offset: Coordinate = Coordinate.zero()
+  ) -> None:
+    """Grip a plate and raise it.
+
+    Args:
+      resource: the plate.
+      offset: how far from its middle to grip, in mm along the axes of the deck.
+
+    Raises:
+      RuntimeError: If the arm has tips, no calibrated gripper, or already holds something.
+      ValueError: If the plate is out of reach. Nothing has moved.
+      EVOPlateNotGrippedError: If there was no plate. The arm is raised again, its gripper open.
+    """
+    self._require_empty_gripper()
+    if self.has_tips:
+      raise RuntimeError("the MCA96 has tips; they would hit the plate")
+    x, y, z = self.get_grip_position(resource, offset=offset)
+    target = resource.get_absolute_size_y() - self._grip_margin
+    missing: Optional[EVOPlateNotGrippedError] = None
+    async with self._driver.x_axis.path(self, x):
+      await self._approach(x, y, z, self._gripper_over_plate)
+      try:
+        await self._send(
+          "AGR", [mm_to_increments(target), mm_to_increments(self._grip_speed), self._grip_pwm]
+        )
+        self._held = resource
+      except EVOPlateNotGrippedError as error:
+        missing = error
+        await self._open_gripper(self._gripper_over_plate)
+      await self.move_to_safe_z()
+    if missing is not None:
+      raise missing
+
+  async def drop_resource(
+    self, destination: ResourceHolder, offset: Coordinate = Coordinate.zero()
+  ) -> None:
+    """Put the held plate on a site, let it go, assign it there and raise the arm.
+
+    Args:
+      destination: the empty site.
+      offset: how far from its place to put the plate, in mm along the axes of the deck.
+
+    Raises:
+      RuntimeError: If the gripper holds nothing.
+      ValueError: If the site is taken, or out of reach. Nothing has moved.
+    """
+    if self._held is None:
+      raise RuntimeError("the MCA96 holds no plate")
+    resource = self._held
+    if any(child is not resource for child in destination.children):
+      raise ValueError(f"{destination.name} is taken")
+    x, y, z = self.get_grip_position(resource, destination, offset)
+    async with self._driver.x_axis.path(self, x):
+      await self._approach(x, y, round(z + self._release_height, 1), None)
+      await self._open_gripper(self._gripper_over_plate)
+      self._held = None
+      if resource.parent is not destination:
+        resource.unassign()
+        destination.assign_child_resource(resource)
+      await self.move_to_safe_z()
+
   # -- initializing -------------------------------------------------------------------------
 
   async def initialize_plunger(self) -> None:
@@ -429,6 +573,7 @@ class MCA96(Arm):
     Raises:
       RuntimeError: If the arm is not raised.
     """
+    self._require_empty_gripper()
     z = await self.request_z_position()
     if z < self._configuration.z_max - self.safe_z_tolerance:
       raise RuntimeError(f"{self.module} is at {z} mm; raise it before initializing the plunger")

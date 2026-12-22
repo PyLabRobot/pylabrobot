@@ -7,7 +7,7 @@ from typing import List, Tuple
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.liquid import Liquid
 from pylabrobot.resources.tecan.plate_carriers import MP_3Pos
-from pylabrobot.resources.tecan.plates import Microplate_96_Well, TecanPlate
+from pylabrobot.resources.tecan.plates import DeepWell_96_Well, Microplate_96_Well, TecanPlate
 from pylabrobot.resources.tecan.tecan_decks import EVO150Deck, EVO200Deck
 from pylabrobot.resources.tecan.tip_carriers import DiTi_SBS_4_Pos_MCA96
 from pylabrobot.resources.tecan.tip_creators import TecanTip, TipType
@@ -28,6 +28,7 @@ from pylabrobot.tecan.evo.driver.errors import (
   EVOError,
   EVONoLiquidError,
   EVONotFittedError,
+  EVOPlateNotGrippedError,
   EVOTipNotFetchedError,
   error_from_code,
 )
@@ -588,6 +589,89 @@ class MCA96TipTests(unittest.IsolatedAsyncioTestCase):
     self.assertEqual(motion(self.driver)[-1], "W1SSM0")
 
 
+class MCA96GripperTests(unittest.IsolatedAsyncioTestCase):
+  """The MCA96's plate gripper."""
+
+  async def asyncSetUp(self):
+    deck = EVO150Deck()
+    self.carrier = DiTi_SBS_4_Pos_MCA96("carrier")
+    deck.assign_child_resource(self.carrier, rails=32)
+    self.carrier[2] = self.plate = DeepWell_96_Well("plate")
+    self.driver = EVOSimulationDriver(
+      deck=deck,
+      initialized=True,
+      firmware={"C5": "LIHACU-V1.80-02/2016", "W1": "MCA-V1.21-04/2012"},
+      ranges={"C5": (8849, 2841, 2100), "W1": (10669, 2957, 2373, 1280)},
+      positions={"C5": (1795, 1031, 2100), "W1": (9169, 1000, 2373, 690)},
+      mca96=MCA96Settings(deck_origin=(49.0, 30.5, 209.2), gripper_offset=(5.4, 2.0)),
+    )
+    await self.driver.setup(skip_initialization=True)
+    assert self.driver.mca96 is not None
+    self.mca = self.driver.mca96
+    self.driver.sent.clear()
+
+  def test_the_arm_stands_centred_over_each_site(self):
+    places = [self.mca.get_grip_position(self.plate, self.carrier[i])[:2] for i in range(4)]
+    for (x, y), expected in zip(places, (283.8, 187.8, 91.8, -4.2)):
+      self.assertAlmostEqual(x, 841.3, delta=0.11)
+      self.assertAlmostEqual(y, expected, delta=0.11)
+
+  async def test_a_plate_moves_to_another_site(self):
+    z = self.mca.get_grip_position(self.plate)[2]
+    await self.mca.pick_up_resource(self.plate)
+    self.assertIs(self.mca.held_resource, self.plate)
+    sent = motion(self.driver)
+    grip = next(i for i, text in enumerate(sent) if text.startswith("W1AGR"))
+    self.assertEqual(sent[grip], "W1AGR749,100,75")
+    self.assertEqual(sent[grip - 3 : grip], ["W1PAA,,,950", f"W1PAA,,{round(z * 10)}", "W1SSM0"])
+    self.driver.sent.clear()
+    await self.mca.drop_resource(self.carrier[3])
+    self.assertIs(self.plate.parent, self.carrier[3])
+    self.assertIsNone(self.mca.held_resource)
+    self.assertEqual(
+      motion(self.driver)[-4:],
+      [f"W1PAA,,{round(z * 10) + 2}", "W1SSM0", "W1PAA,,,950", "W1PAA,,2373"],
+    )
+
+  async def test_a_held_plate_is_not_let_go_by_other_operations(self):
+    await self.mca.pick_up_resource(self.plate)
+    self.driver.sent.clear()
+    with self.assertRaisesRegex(RuntimeError, "holds plate"):
+      await self.mca.pick_up_resource(self.plate)
+    with self.assertRaisesRegex(RuntimeError, "holds plate"):
+      await self.mca.initialize_plunger()
+    self.carrier[0] = make_mca96_rack("rack")
+    with self.assertRaisesRegex(RuntimeError, "holds plate"):
+      await self.mca.pick_up_tips(self.carrier[0].resource)
+    with self.assertRaisesRegex(ValueError, "taken"):
+      await self.mca.drop_resource(self.carrier[0])
+    self.assertEqual(motion(self.driver), [])
+
+  async def test_no_plate_leaves_the_gripper_open_and_raised(self):
+    exchange = self.driver._exchange
+
+    async def missing(module, command, timeout):
+      if b"AGR" in command:
+        self.driver.sent.append("W1AGR")
+        return self.driver._reply(module, error=9)
+      return await exchange(module, command, timeout)
+
+    self.driver._exchange = missing  # type: ignore[method-assign]
+    with self.assertRaises(EVOPlateNotGrippedError):
+      await self.mca.pick_up_resource(self.plate)
+    self.assertIsNone(self.mca.held_resource)
+    self.assertEqual(motion(self.driver)[-2:], ["W1PAA,,,950", "W1PAA,,2373"])
+    # The rail is free again.
+    await self.mca.move_to(1000.0, 100.0)
+
+  async def test_gripping_needs_a_calibrated_gripper(self):
+    self.mca.settings = MCA96Settings(deck_origin=(49.0, 30.5, 209.2))
+    with self.assertRaisesRegex(RuntimeError, "gripper_offset"):
+      await self.mca.pick_up_resource(self.plate)
+    with self.assertRaisesRegex(RuntimeError, "holds no plate"):
+      await self.mca.drop_resource(self.carrier[0])
+
+
 class LiHaPipettingTests(unittest.IsolatedAsyncioTestCase):
   """Pipetting with fixed tips in a plate and a trough."""
 
@@ -848,6 +932,7 @@ class LiHaTipTests(unittest.IsolatedAsyncioTestCase):
     self.deck.get_resource("carrier")[1] = plate  # type: ignore[index]
     with self.assertRaises(RuntimeError):
       await self.liha.aspirate([plate.get_item("A1")], [10.0])
+
     self.assertEqual(motion(self.driver), [])
 
 
