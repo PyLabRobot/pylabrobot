@@ -41,6 +41,10 @@ class EVOTipNotFetchedError(EVOError, NoTipError):
   """A tip fetch reached its end without meeting a tip."""
 
 
+class EVONoLiquidError(EVOError):
+  """A channel searched down to its limit without meeting liquid."""
+
+
 class EVODilutorError(EVOError):
   """A dilutor, or another part behind the module, failed."""
 
@@ -129,11 +133,19 @@ _COMMON_CLASSES: Dict[int, Type[EVOError]] = {
   250: EVODoorOpenError,
 }
 
+_LIHA_CLASSES: Dict[int, Type[EVOError]] = {
+  9: EVONoLiquidError,
+  11: EVONoLiquidError,
+  12: EVONoLiquidError,
+  25: EVOTipNotFetchedError,
+  26: EVOTipNotFetchedError,
+}
+
 _CLASSES: Dict[str, Dict[int, Type[EVOError]]] = {
   "C1": {9: EVOPlateNotGrippedError, 28: EVOError},
   "C3": {9: EVOPlateNotGrippedError, 28: EVOError},
-  "C5": {25: EVOTipNotFetchedError},
-  "C7": {25: EVOTipNotFetchedError},
+  "C5": _LIHA_CLASSES,
+  "C7": _LIHA_CLASSES,
   "W1": {9: EVOPlateNotGrippedError, 25: EVOTipNotFetchedError},
   "W3": {9: EVOPlateNotGrippedError, 25: EVOTipNotFetchedError},
   "O1": {18: EVODoorOpenError},

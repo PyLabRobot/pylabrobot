@@ -5,7 +5,7 @@ Lengths are in mm. The firmware counts in tenths of a millimetre.
 
 import re
 from dataclasses import dataclass
-from typing import ClassVar, Literal, Optional, Tuple, Union
+from typing import ClassVar, Dict, Literal, Optional, Tuple, Union
 
 ArmKind = Literal["liha", "mca96", "roma", "pnp", "unknown"]
 
@@ -20,8 +20,19 @@ _FIRMWARE_PREFIXES: Tuple[Tuple[str, ArmKind], ...] = (
 # The first RoMa firmware with window classes.
 _ROMA_WINDOW_CLASSES_SINCE = (2, 20)
 
-# The syringe sizes the dilutors take, in uL.
-SYRINGE_VOLUMES = (25, 50, 100, 250, 500, 1000, 2500, 5000)
+# The syringe sizes the dilutors take, in uL, with the fastest each may move and may end a dispense,
+# in uL/s.
+SYRINGE_FLOW_RATES: Dict[int, Tuple[float, float]] = {
+  25: (21, 11),
+  50: (42, 23),
+  100: (83, 45),
+  250: (208, 113),
+  500: (417, 225),
+  1000: (833, 450),
+  2500: (2083, 1125),
+  5000: (4167, 2250),
+}
+SYRINGE_VOLUMES = tuple(SYRINGE_FLOW_RATES)
 
 
 def mm_to_increments(mm: float) -> int:
@@ -55,6 +66,15 @@ class LiHaSettings:
   out_of_service_channels: Tuple[int, ...] = ()
   """Channels, 0-indexed from the back, whose dilutor does not work. They stay raised and get no
   plunger command."""
+  channel_offset: Optional[float] = None
+  """How far the ends of the bare channels reach past Tecan's reference tip, in mm: the ends of the
+  fixed tips, or of the cones that take disposable ones. Negative when they end above it. Moving to
+  resources needs it."""
+  fixed_tips: bool = False
+  """Whether the channels have fixed tips instead of cones for disposable ones."""
+  deck_origin: Tuple[float, float] = (0.0, 0.0)
+  """(x, y) of the arm, in mm of its own axes, that would put the rearmost channel at x 100, y 345 of
+  the deck: the calibration of the arm against the deck."""
 
   def __post_init__(self):
     """Refuse a syringe the dilutors do not take."""

@@ -34,6 +34,35 @@ _NUM_CHANNELS = 8
 _X_SPEED, _X_ACCELERATION = 10000, 1600
 
 
+class _SimulatedLiHa:
+  """What the channels of a simulated LiHa do."""
+
+  def __init__(self, z: int, tips: int):
+    """
+    Args:
+      z: where the channels start, in the firmware's units.
+      tips: which channels carry a tip, one bit each.
+    """
+    self.zs = [z] * _NUM_CHANNELS
+    self.plungers = [0] * _NUM_CHANNELS
+    self.tips = tips
+    self.lowest = [0] * _NUM_CHANNELS
+    self.immersion = [0] * _NUM_CHANNELS
+    self.errors = [0] * _NUM_CHANNELS
+
+
+class _SimulatedError(Exception):
+  """A simulated command failed with an error code."""
+
+  def __init__(self, code: int):
+    """
+    Args:
+      code: the error code to reply with.
+    """
+    super().__init__(code)
+    self.code = code
+
+
 class _UnusedTransport(IOBase):
   """Stands where the USB link would be. Nothing reaches it."""
 
@@ -95,6 +124,15 @@ class EVOSimulationDriver(EVODriver):
     self._initialized = {module: initialized for module in self._firmware}
     self._vectors: Dict[int, List[Optional[int]]] = {}
     self._speeds: Dict[str, List[int]] = {}
+    self._channels: Dict[str, _SimulatedLiHa] = {}
+    for module, settings in (("C5", liha), ("C7", liha2)):
+      if module in self._firmware:
+        fixed = settings is not None and settings.fixed_tips
+        z = self._positions[module][2]
+        self._channels[module] = _SimulatedLiHa(z, 255 if fixed else 0)
+    self.liquid_z: Optional[List[Optional[int]]] = None
+    """Where each channel of a LiHa meets liquid, in the firmware's units, None where it meets none.
+    Without a list every channel meets it 5 mm above where its search ends."""
     self.sent: List[str] = []
     """The commands sent so far, without their framing."""
 
@@ -109,7 +147,10 @@ class EVOSimulationDriver(EVODriver):
       return self._reply(module)
     if module not in self._firmware:
       return self._reply(module, error=5)
-    return self._reply(module, self._answer(module, name, params))
+    try:
+      return self._reply(module, self._answer(module, name, params))
+    except _SimulatedError as error:
+      return self._reply(module, error=error.code)
 
   @staticmethod
   def _reply(module: str, values: Sequence[object] = (), error: int = 0) -> bytes:
@@ -124,10 +165,16 @@ class EVOSimulationDriver(EVODriver):
     if name == "RNT":
       return [_NUM_CHANNELS]
     if name == "REE":
-      drives = 3 + _NUM_CHANNELS if module[0] == "C" and module in ("C5", "C7") else 5
+      if module in self._channels and self._initialized[module]:
+        return ["@@@" + "".join(chr(0x40 + code) for code in self._channels[module].errors)]
+      drives = 3 + _NUM_CHANNELS if module in self._channels else 5
       return [("@" if self._initialized[module] else "G") * drives]
-    if name in ("RTS", "RDS"):
+    if name == "RTS":
+      return [self._channels[module].tips]
+    if name == "RDS":
       return [0]
+    if name == "RPP":
+      return list(self._channels[module].plungers)
     if name[:2] == "RP":
       return self._report_position(module, name[2], params[0] or 0)
     self._act(module, name, params)
@@ -146,9 +193,9 @@ class EVOSimulationDriver(EVODriver):
     if axis == "A":
       return list(values)
     value = values["XYZRG".index(axis)]
-    if module in ("C5", "C7"):
+    if module in self._channels:
       if axis == "Z":
-        return [value] * _NUM_CHANNELS
+        return list(self._channels[module].zs) if selector == 0 else [value] * _NUM_CHANNELS
       if axis == "Y":
         return [value, 90]
     return [value]
@@ -156,6 +203,8 @@ class EVOSimulationDriver(EVODriver):
   def _act(self, module: str, name: str, params: List[Optional[int]]) -> None:
     """Change what the simulated device reports, for a command that does."""
     position = self._positions[module]
+    if module in self._channels:
+      self._act_channels(self._channels[module], name, params)
     if name == "PIA":
       self._initialized[module] = True
     elif name == "SFX":
@@ -183,3 +232,41 @@ class EVOSimulationDriver(EVODriver):
       self._vectors.clear()
     elif name == "AGR" and params[0] is not None:
       position[4] = params[0] + 100
+
+  def _act_channels(self, liha: _SimulatedLiHa, name: str, params: List[Optional[int]]) -> None:
+    """Change what the channels of a simulated LiHa report, for a command that does."""
+
+    def update(values: List[int], given: Sequence[Optional[int]], add: bool = False) -> None:
+      """Take over the parameters that are not left out."""
+      for channel, value in enumerate(given[:_NUM_CHANNELS]):
+        if value is not None:
+          values[channel] = values[channel] + value if add else value
+
+    if name == "PAA":
+      update(liha.zs, params[3:])
+    elif name in ("PAZ", "MAZ"):
+      update(liha.zs, params)
+    elif name == "SML":
+      update(liha.lowest, params)
+    elif name == "SBL":
+      update(liha.immersion, params)
+    elif name == "PPA":
+      update(liha.plungers, params)
+    elif name in ("PPR", "MTR"):
+      update(liha.plungers, params, add=True)
+    elif name == "AGT" and params[0] is not None:
+      liha.tips |= params[0]
+    elif name == "AST" and params[0] is not None:
+      liha.tips &= ~params[0]
+    elif name == "MDT" and params[0] is not None:
+      liha.errors = [0] * _NUM_CHANNELS
+      for channel in range(_NUM_CHANNELS):
+        if params[0] >> channel & 1:
+          surface: Optional[int] = liha.lowest[channel] + 50
+          if self.liquid_z is not None:
+            surface = self.liquid_z[channel]
+          z = liha.lowest[channel] if surface is None else surface - liha.immersion[channel]
+          liha.zs[channel] = max(z, liha.lowest[channel])
+          liha.errors[channel] = 9 if surface is None or surface < liha.lowest[channel] else 0
+      if any(liha.errors):
+        raise _SimulatedError(9)

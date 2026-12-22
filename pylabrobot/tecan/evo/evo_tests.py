@@ -1,21 +1,34 @@
 """Tests of the EVO driver against the simulated device."""
 
+import dataclasses
 import unittest
 from typing import List, Tuple
 
 from pylabrobot.resources.coordinate import Coordinate
+from pylabrobot.resources.liquid import Liquid
 from pylabrobot.resources.tecan.plate_carriers import MP_3Pos
-from pylabrobot.resources.tecan.plates import Microplate_96_Well
+from pylabrobot.resources.tecan.plates import Microplate_96_Well, TecanPlate
 from pylabrobot.resources.tecan.tecan_decks import EVO150Deck, EVO200Deck
-from pylabrobot.tecan.evo import EVO, EVOSimulationDriver, LiHaSettings
+from pylabrobot.resources.tecan.tip_creators import TipType
+from pylabrobot.resources.tecan.tip_racks import DiTi_1000ul_LiHa
+from pylabrobot.resources.well import Well
+from pylabrobot.tecan.evo import (
+  EVO,
+  EVOSimulationDriver,
+  LiHaSettings,
+  get_liha_liquid_class,
+)
 from pylabrobot.tecan.evo.driver.errors import (
   EVOCrashError,
   EVODoorOpenError,
   EVOError,
+  EVONoLiquidError,
   EVONotFittedError,
+  EVOTipNotFetchedError,
   error_from_code,
 )
 from pylabrobot.tecan.evo.driver.protocol import assemble_command, parse_reply
+from pylabrobot.tecan.evo.driver.simulator import _SimulatedError
 from pylabrobot.tecan.evo.driver.x_axis import plan_x_moves
 
 FLUSH = LiHaSettings(flush_position=(4.5, 103.1, 120.0))
@@ -400,6 +413,269 @@ class RoMaTests(unittest.IsolatedAsyncioTestCase):
     await roma.pick_up_resource(plate)
     with self.assertRaisesRegex(ValueError, "taken"):
       await roma.drop_resource(carrier[1])
+
+
+class LiHaPipettingTests(unittest.IsolatedAsyncioTestCase):
+  """Pipetting with fixed tips in a plate and a trough."""
+
+  async def asyncSetUp(self):
+    self.deck = EVO200Deck()
+    carrier = MP_3Pos("carrier")
+    self.deck.assign_child_resource(carrier, rails=16)
+    carrier[2] = self.plate = Microplate_96_Well("plate")
+    well = Well("reservoir", size_x=120.0, size_y=80.0, size_z=39.0, max_volume=300000)
+    well.location = Coordinate(3.9, 2.7, 1.0)
+    carrier[1] = self.trough = TecanPlate(
+      "trough", 127.8, 85.4, 40.0, 1791.0, 1857.0, 2034.0, 9760.0, ordered_items={"A1": well}
+    )
+    settings = LiHaSettings((4.5, 103.1, 120.0), 500, channel_offset=39.0, fixed_tips=True)
+    self.driver = EVOSimulationDriver(deck=self.deck, liha=settings, initialized=True)
+    self.liha = await self.start(self.driver)
+    self.column = self.plate.get_items([f"{row}1" for row in "ABCDEFGH"])
+
+  @staticmethod
+  async def start(driver: EVOSimulationDriver):
+    """The LiHa of a driver that is set up, with nothing sent yet."""
+    await driver.setup()
+    assert driver.liha is not None
+    driver.liquid_z = [1145] * 8
+    driver.sent.clear()
+    return driver.liha
+
+  def params(self, command: str) -> List[List[str]]:
+    """The parameters of every time a command was sent to the LiHa."""
+    prefix = f"C5{command}"
+    return [text[5:].split(",") for text in self.driver.sent if text.startswith(prefix)]
+
+  async def test_flushing_moves_whole_syringes(self):
+    await self.liha.flush(1500.0)
+    self.assertEqual(self.params("PPR"), [["3000"] * 8] * 3)
+    self.assertEqual(self.params("PVL"), [["0"] * 8, *[["1"] * 8, ["0"] * 8] * 3])
+    self.assertEqual(self.params("SEP"), [["5004"] * 8])
+    self.assertEqual(self.params("PAA"), [["45", "1031", "90", *["1200"] * 8]])
+    with self.assertRaises(ValueError):
+      await self.liha.flush(700.0)
+
+  async def test_channels_stand_over_a_column_and_centred_in_a_trough(self):
+    column = self.liha._get_place(self.column, range(8))
+    self.assertEqual(column.y_spacing, 9.0)
+    some = self.liha._get_place(self.column[2:4], [2, 3])
+    self.assertEqual(some, column)
+    trough = self.liha._get_place([self.trough.get_item(0)] * 8, range(8))
+    alone = self.liha._get_place([self.trough.get_item(0)], [0])
+    self.assertAlmostEqual(alone.y - trough.y, 31.5)
+    spread = self.liha._get_place([self.column[0], self.column[2]], [0, 1])
+    self.assertEqual(spread.y_spacing, 18.0)
+
+  async def test_places_the_channels_cannot_reach_together(self):
+    row = self.plate.get_items(["A1", "A2"])
+    for wells, channels in (
+      (row, [0, 1]),
+      ([self.column[1], self.column[0]], [0, 1]),
+      (self.column[:2], [1, 0]),
+      (self.column[:2], [7, 8]),
+      (self.column[:2], [0]),
+    ):
+      with self.assertRaises(ValueError):
+        await self.liha.aspirate(wells, [10.0] * len(wells), channels)
+    self.assertEqual(motion(self.driver), [])
+
+  async def test_a_volume_is_drawn_and_leaves_with_its_air(self):
+    volumes = [10.0 * n for n in range(1, 9)]
+    await self.liha.aspirate(self.column, volumes)
+    self.assertEqual(self.params("MTR"), [[str(60 * n) for n in range(1, 9)]])
+    self.assertEqual(
+      await self.liha.request_plunger_volumes(), [volume + 30.0 for volume in volumes]
+    )
+    await self.liha.dispense(self.column, volumes)
+    self.assertEqual(await self.liha.request_plunger_volumes(), [20.0] * 8)
+    await self.liha.aspirate(self.column, volumes)
+    self.assertEqual(self.params("PPR")[2], ["0"] * 8)
+    await self.liha.dispense(self.column, volumes, blow_out=True)
+    self.assertEqual(await self.liha.request_plunger_volumes(), [0.0] * 8)
+
+  async def test_two_portions(self):
+    await self.liha.aspirate(self.column, [100.0] * 8)
+    for left in (70.0, 20.0):
+      await self.liha.dispense(self.column, [50.0] * 8)
+      self.assertEqual(await self.liha.request_plunger_volumes(), [left] * 8)
+    with self.assertRaises(ValueError):
+      await self.liha.dispense(self.column, [50.0] * 8)
+
+  async def test_idle_channels_stay_raised(self):
+    await self.liha.aspirate(self.column[1:3], [10.0, 20.0], [1, 2])
+    self.assertEqual(self.params("PAA")[0][3:4] + self.params("PAA")[0][6:], ["2100"] * 6)
+    self.assertEqual(self.params("MDT")[0][0], "6")
+    self.assertEqual(self.params("MTR"), [["", "60", "120", "", "", "", "", ""]])
+
+  async def test_the_search_ends_above_the_bottom(self):
+    well = self.trough.get_item(0)
+    bottom = self.liha._get_z(self.trough, self.trough.z_max, 39.0)
+    heights = await self.liha.probe_liquid_heights([well] * 8, minimum_height=5.0)
+    self.assertEqual(heights, [round(114.5 - bottom, 1)] * 8)
+    self.assertEqual(self.params("SML"), [[str(round(10 * bottom) + 50)] * 8])
+
+  async def test_a_channel_without_liquid(self):
+    well = self.trough.get_item(0)
+    self.driver.liquid_z = [1145] * 3 + [None] + [1145] * 4
+    heights = await self.liha.probe_liquid_heights([well] * 8)
+    self.assertEqual([height is None for height in heights], [c == 3 for c in range(8)])
+    with self.assertRaises(EVONoLiquidError):
+      await self.liha.aspirate([well] * 8, [10.0] * 8)
+    self.assertEqual(self.params("MTR"), [])
+    self.assertEqual(await self.liha.request_z_positions(), [210.0] * 8)
+    self.driver.liquid_z = None
+    await self.liha.aspirate([well] * 8, [10.0] * 8)
+
+  async def test_a_given_height_needs_no_detection(self):
+    well = self.trough.get_item(0)
+    bottom = round(10 * self.liha._get_z(self.trough, self.trough.z_max, 39.0))
+    await self.liha.aspirate([well], [10.0], liquid_height=10.0)
+    await self.liha.dispense([well], [10.0], height=12.0)
+    self.assertEqual(self.params("MDT"), [])
+    self.assertEqual(self.params("MAZ")[0][0], str(bottom + 80))
+    self.assertEqual(self.params("PAA")[1][3], str(bottom + 120))
+    with self.assertRaises(ValueError):
+      await self.liha.aspirate([well], [10.0], liquid_height=1.0)
+
+  async def test_touching_the_liquid(self):
+    well = self.trough.get_item(0)
+    await self.liha.aspirate([well], [100.0])
+    await self.liha.dispense([well], [100.0], touch_liquid=True)
+    self.assertEqual(self.params("SBL")[1][0], "-10")
+    self.assertEqual([p[0] for p in self.params("STZ")], ["-1", "1"])
+
+  async def test_mixing_leaves_only_the_leading_air(self):
+    await self.liha.mix(self.column, [50.0] * 8, 2, settling_time=0.0)
+    self.assertEqual([p[0] for p in self.params("MTR")], ["300", "-300"] * 2)
+    self.assertEqual(await self.liha.request_plunger_volumes(), [20.0] * 8)
+
+  async def test_a_liquid_class_corrects_volumes_and_sets_the_speeds(self):
+    water = get_liha_liquid_class(Liquid.WATER, TipType.STANDARD, 100.0)
+    await self.liha.aspirate(self.column, [100.0] * 8, liquid_class=water)
+    await self.liha.dispense(self.column, [100.0] * 8, liquid_class=water)
+    self.assertEqual([p[0] for p in self.params("PPR")], ["120", "60"])
+    self.assertEqual([p[0] for p in self.params("MTR")], ["625", "-685"])
+    # 600 uL/s is more than a 500 uL syringe may do
+    self.assertEqual([p[0] for p in self.params("SEP")], ["840", "1800", "840", "5004"])
+    self.assertEqual([p[0] for p in self.params("SPP")], ["1800"])
+    with self.assertRaises(ValueError):
+      await self.liha.aspirate(self.column, [10.0] * 8, liquid_class=water)
+
+  async def test_the_leading_air_leaves_with_the_last_liquid(self):
+    water = get_liha_liquid_class(Liquid.WATER, TipType.STANDARD, 10.0)
+    volume = water.compute_corrected_volume(10.0)
+    await self.liha.aspirate(self.column, [10.0] * 8, liquid_class=water)
+    held = (await self.liha.request_plunger_volumes())[0]
+    self.assertAlmostEqual(held, 10.0 + 10.0 + volume + 5.0, delta=0.2)
+    await self.liha.dispense(self.column, [volume / 2] * 8)
+    held = (await self.liha.request_plunger_volumes())[0]
+    self.assertAlmostEqual(held, 20.0 + volume / 2, delta=0.2)
+    await self.liha.dispense(self.column, [volume / 2] * 8)
+    self.assertEqual(await self.liha.request_plunger_volumes(), [10.0] * 8)
+
+  async def test_a_class_can_touch_the_liquid_and_set_the_sensitivity(self):
+    dmso = get_liha_liquid_class(Liquid.DMSO, TipType.STANDARD, 100.0)
+    wet = dataclasses.replace(dmso, touch_liquid=True)
+    well = self.trough.get_item(0)
+    await self.liha.aspirate([well], [100.0], liquid_class=wet)
+    await self.liha.dispense([well], [100.0], liquid_class=wet)
+    self.assertEqual(self.params("SDM"), [["7", "2"]] * 2)
+    with self.assertRaises(ValueError):
+      get_liha_liquid_class(Liquid.WATER, TipType.STANDARD, 1.0)
+
+  async def test_volumes_and_speeds_out_of_range_move_nothing(self):
+    with self.assertRaises(ValueError):
+      await self.liha.aspirate(self.column, [480.0] * 8)
+    with self.assertRaises(ValueError):
+      await self.liha.aspirate(self.column, [10.0] * 8, flow_rate=500.0)
+    with self.assertRaises(ValueError):
+      await self.liha.dispense(self.column, [10.0] * 8)
+    self.assertEqual(motion(self.driver), [])
+
+  async def test_pipetting_writes_no_flash_or_calibration(self):
+    await self.liha.flush(500.0)
+    await self.liha.mix(self.column, [10.0] * 8, 1, settling_time=0.0)
+    await self.liha.aspirate(self.column, [10.0] * 8)
+    await self.liha.dispense(self.column, [10.0] * 8, touch_liquid=True)
+    self.assertEqual({text[2:5] for text in self.driver.sent} & FORBIDDEN, set())
+
+
+class LiHaTipTests(unittest.IsolatedAsyncioTestCase):
+  """Disposable tips on the LiHa."""
+
+  async def asyncSetUp(self):
+    self.deck = EVO200Deck()
+    carrier = MP_3Pos("carrier")
+    self.deck.assign_child_resource(carrier, rails=16)
+    carrier[2] = self.rack = DiTi_1000ul_LiHa("tips")
+    self.rack.fill()
+    settings = LiHaSettings((4.5, 103.1, 120.0), 1000, channel_offset=-50.0)
+    self.driver = EVOSimulationDriver(deck=self.deck, liha=settings, initialized=True)
+    self.liha = await LiHaPipettingTests.start(self.driver)
+    self.column = self.rack.get_items([f"{row}1" for row in "ABCDEFGH"])
+
+  async def test_tips_come_and_go(self):
+    await self.liha.pick_up_tips(self.column)
+    self.assertEqual(sorted(self.liha.mounted_tips), list(range(8)))
+    self.assertTrue(all(spot.tip is None for spot in self.column))
+    with self.assertRaises(RuntimeError):
+      await self.liha.pick_up_tips(self.column)
+    with self.assertRaises(RuntimeError):
+      await self.liha.flush(1000.0)
+    await self.liha.drop_tips(self.column)
+    self.assertEqual(self.liha.mounted_tips, {})
+    self.assertTrue(all(spot.tip is not None for spot in self.column))
+    self.assertIn("C5AST255,0", self.driver.sent)
+
+  def miss(self, channel: int, times: int) -> None:
+    """Let a channel get no tip the next times it is sent for one."""
+    act, left = self.driver._act_channels, [times]
+
+    def act_or_miss(liha, name, params):
+      if name == "AGT" and params[0] >> channel & 1 and left[0] > 0:
+        left[0] -= 1
+        act(liha, name, [params[0] & ~(1 << channel), *params[1:]])
+        raise _SimulatedError(26)
+      act(liha, name, params)
+
+    self.driver._act_channels = act_or_miss  # type: ignore[method-assign]
+
+  def fetches(self) -> List[str]:
+    """Which channels were sent for tips, one bit each."""
+    return [text[5:].split(",")[0] for text in self.driver.sent if text.startswith("C5AGT")]
+
+  async def test_only_a_channel_that_got_no_tip_tries_again(self):
+    self.miss(1, times=2)
+    await self.liha.pick_up_tips(self.column)
+    self.assertEqual(self.fetches(), ["255", "2", "2"])
+    self.assertEqual(sorted(self.liha.mounted_tips), list(range(8)))
+    self.assertTrue(all(spot.tip is None for spot in self.column))
+
+  async def test_a_missing_tip_is_reported_and_can_be_fetched_alone(self):
+    self.miss(1, times=3)
+    with self.assertRaises(EVOTipNotFetchedError):
+      await self.liha.pick_up_tips(self.column)
+    self.assertEqual(self.fetches(), ["255", "2", "2"])
+    self.assertEqual(sorted(self.liha.mounted_tips), [0, 2, 3, 4, 5, 6, 7])
+    self.assertIsNotNone(self.column[1].tip)
+    await self.liha.pick_up_tips(self.column[1:2], [1])
+    self.assertEqual(len(self.liha.mounted_tips), 8)
+
+  async def test_the_retries_can_be_left_out(self):
+    self.miss(1, times=1)
+    with self.assertRaises(EVOTipNotFetchedError):
+      await self.liha.pick_up_tips(self.column, retries=0)
+    self.assertEqual(self.fetches(), ["255"])
+    with self.assertRaises(ValueError):
+      await self.liha.pick_up_tips(self.column[1:2], [1], retries=-1)
+
+  async def test_pipetting_needs_tips(self):
+    plate = Microplate_96_Well("plate")
+    self.deck.get_resource("carrier")[1] = plate  # type: ignore[index]
+    with self.assertRaises(RuntimeError):
+      await self.liha.aspirate([plate.get_item("A1")], [10.0])
+    self.assertEqual(motion(self.driver), [])
 
 
 class DeviceTests(unittest.TestCase):
