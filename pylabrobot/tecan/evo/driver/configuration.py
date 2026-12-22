@@ -90,6 +90,10 @@ class MCA96Settings:
   """(x, y, z) of the arm, in mm of its own axes, that would put the end of channel A1 on the surface
   of the deck at x 100, y 345: the calibration of the arm against the deck."""
 
+  gripper_offset: Optional[Tuple[float, float]] = None
+  """How far the arm stands, in mm of its own x and y, from where its channels are centred over a
+  plate when the plate gripper is. None for an arm without a gripper, or an uncalibrated one."""
+
 
 @dataclass(frozen=True)
 class LiHaConfiguration:

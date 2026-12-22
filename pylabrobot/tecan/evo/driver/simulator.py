@@ -243,7 +243,7 @@ class EVOSimulationDriver(EVODriver):
     elif name == "PPR" and module == "W1" and params[0] is not None:
       self._plunger += params[0]
     elif name == "AGR" and params[0] is not None:
-      position[4] = params[0] + 100
+      position[3 if module[0] == "W" else 4] = params[0] + (40 if module[0] == "W" else 100)
 
   def _act_channels(self, liha: _SimulatedLiHa, name: str, params: List[Optional[int]]) -> None:
     """Change what the channels of a simulated LiHa report, for a command that does."""
