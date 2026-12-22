@@ -16,7 +16,7 @@ class StartupParityTests(unittest.IsolatedAsyncioTestCase):
       (Path(__file__).parent / "test_data" / "startup_icontrol.json").read_text(encoding="utf-8")
     )
     pending = bytearray()
-    sent = []
+    sent: list[str] = []
 
     async def write(data):
       command = data[1 : data.index(b"\x03")].decode("ascii")
@@ -77,7 +77,7 @@ class StartupParityTests(unittest.IsolatedAsyncioTestCase):
       (Path(__file__).parent / "test_data" / "startup_icontrol.json").read_text(encoding="utf-8")
     )
     pending = bytearray()
-    sent = []
+    sent: list[str] = []
 
     async def write(data):
       command = data[1 : data.index(b"\x03")].decode("ascii")

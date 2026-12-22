@@ -65,14 +65,23 @@ class InfiniteM1000ProTests(unittest.IsolatedAsyncioTestCase):
     header = pack(">HHBBIIHI", 256, 0, 20, 0, 40, 20, 1040, 25000)
     first = bytes(range(20))
     second = bytes(range(20, 40))
-    events = ["20,BIN:", header, "20,BIN:", first, "MSG4:working", "20,BIN:", second, "ST"]
+    events: list[str | bytes] = [
+      "20,BIN:",
+      header,
+      "20,BIN:",
+      first,
+      "MSG4:working",
+      "20,BIN:",
+      second,
+      "ST",
+    ]
     blocks = infinite_m1000_pro._validate_absorbance_burst(events, expected_type=1040)
     self.assertEqual(blocks, [first, second])
 
   def test_validate_absorbance_burst_rejects_mismatches(self):
     header = pack(">HHBBIIHI", 256, 0, 20, 0, 40, 20, 1040, 25000)
     block = bytes(range(20))
-    cases = [
+    cases: list[tuple[list[str | bytes], int, str]] = [
       (["20,BIN:", header, "20,BIN:", block, "ST"], 1040, "Incomplete"),
       (["20,BIN:", header, "19,BIN:", block, "ST"], 1040, "length"),
       (["20,BIN:", header, "20,BIN:", block, "20,BIN:", block], 1040, "standby"),
@@ -243,6 +252,7 @@ class InfiniteM1000ProTests(unittest.IsolatedAsyncioTestCase):
     for i in range(0, len(data), 3):
       events.extend(parser.feed(data[i : i + 3]))
     self.assertEqual(events[0], "20,BIN:")
+    assert isinstance(events[1], bytes)
     header = infinite_m1000_pro._decode_binary_header(events[1])
     self.assertEqual((header.data_type, header.data_size), (1024, 40))
 
