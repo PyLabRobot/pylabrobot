@@ -111,6 +111,33 @@ class CarouselRejected(CarouselError):
   """The controller refused a command with ``E0``-``E5``; the link itself is still usable."""
 
 
+async def _within(awaitable: Awaitable[_T], timeout: float) -> _T:
+  """Await with a deadline, raising ``TimeoutError`` when it passes.
+
+  Used instead of ``asyncio.wait_for``, which before Python 3.12 drops a cancellation that arrives
+  in the same event loop step as the result. An operation polls through many short exchanges, so a
+  dropped cancellation, or a dropped outer deadline, would leave it polling the controller forever.
+  """
+  task = asyncio.current_task()
+  assert task is not None
+  expired = False
+
+  def expire() -> None:
+    nonlocal expired
+    expired = True
+    task.cancel()
+
+  handle = asyncio.get_running_loop().call_later(timeout, expire)
+  try:
+    return await awaitable
+  except asyncio.CancelledError:
+    if expired:
+      raise TimeoutError(f"Not completed within {timeout} s") from None
+    raise
+  finally:
+    handle.cancel()
+
+
 @dataclass(frozen=True)
 class CarouselStatus:
   """One read-only snapshot of the controller's state registers.
@@ -284,7 +311,7 @@ class TecanCarousel:
 
   async def _payload(self, command: bytes) -> bytes:
     """Exchange one frame and map controller rejections; caller holds the lock."""
-    payload = await asyncio.wait_for(self._exchange(command), timeout=self._EXCHANGE_TIMEOUT)
+    payload = await _within(self._exchange(command), timeout=self._EXCHANGE_TIMEOUT)
     if len(payload) == 2 and payload[:1] == b"E":
       description = _CONTROLLER_ERRORS.get(payload, "unknown controller error")
       raise CarouselRejected(f"{command!r} rejected: {payload.decode('ascii')} ({description})")
@@ -423,7 +450,7 @@ class TecanCarousel:
           "Not connected: call setup(); a faulted session requires stop() then setup()"
         )
       try:
-        return await asyncio.wait_for(operation(), timeout=timeout)
+        return await _within(operation(), timeout=timeout)
       except CarouselRejected:
         logger.warning("Tecan %s rejected by the controller; session kept in sync", stage)
         raise
@@ -675,7 +702,7 @@ class TecanCarousel:
         self._opened = True
         await self.io.setup()
         await self.io.reset_input_buffer()
-        if await asyncio.wait_for(self._exchange(b"CR\r"), timeout=self._EXCHANGE_TIMEOUT) != b"CC":
+        if await _within(self._exchange(b"CR\r"), timeout=self._EXCHANGE_TIMEOUT) != b"CC":
           raise ValueError("Expected Tecan CC handshake")
         self._ready = True
         logger.info("Tecan carousel connection established; call initialize() before handling")
@@ -698,7 +725,7 @@ class TecanCarousel:
           await self._leave_bcr_mode(stage="stop")
         if not self._faulted:
           try:
-            reply = await asyncio.wait_for(self._exchange(b"CQ\r"), timeout=self._EXCHANGE_TIMEOUT)
+            reply = await _within(self._exchange(b"CQ\r"), timeout=self._EXCHANGE_TIMEOUT)
             if reply != b"CF":
               logger.warning("Tecan did not confirm communication quit: %r", reply)
           except Exception:
