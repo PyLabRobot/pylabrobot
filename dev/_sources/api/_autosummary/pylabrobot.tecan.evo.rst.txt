@@ -1,0 +1,43 @@
+﻿:orphan:
+
+pylabrobot.tecan.evo
+====================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. automodule:: pylabrobot.tecan.evo
+
+   
+   
+   
+
+   
+   
+   .. rubric:: Functions
+
+   .. autosummary::
+      :toctree:
+   
+      get_liha_liquid_class
+   
+   
+
+   
+   
+   .. rubric:: Classes
+
+   .. autosummary::
+      :toctree:
+      :template: class.rst
+   
+      EVO
+      EVODriver
+      EVOSimulationDriver
+      LiHaLiquidClass
+      LiHaSettings
+   
+   
+
+   
+   
+   

@@ -1,0 +1,6 @@
+pylabrobot.tecan.evo.LiHaSettings
+=================================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. autoclass:: LiHaSettings

@@ -1,0 +1,6 @@
+pylabrobot.tecan.evo.EVODriver
+==============================
+
+.. currentmodule:: pylabrobot.tecan.evo
+
+.. autoclass:: EVODriver
