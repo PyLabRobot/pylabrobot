@@ -16,6 +16,7 @@ from pylabrobot.tecan.evo.driver.configuration import (
   LiHaConfiguration,
   LiHaSettings,
   MCA96Configuration,
+  MCA96Settings,
   RoMaConfiguration,
   arm_kind_from_firmware,
   increments_to_mm,
@@ -58,6 +59,7 @@ class EVODriver:
     deck: Optional[TecanDeck] = None,
     liha: Optional[LiHaSettings] = None,
     liha2: Optional[LiHaSettings] = None,
+    mca96: Optional[MCA96Settings] = None,
     x_separations: Optional[Mapping[Tuple[str, str], float]] = None,
     x_speed: Optional[float] = None,
     read_timeout: float = 120,
@@ -71,6 +73,7 @@ class EVODriver:
       deck: the deck the device carries. Without one the arms still move, but not to resources.
       liha: what the left LiHa does not report about itself. Initializing one needs it.
       liha2: the same for a second LiHa, right of it.
+      mca96: what the MCA96 does not report about itself. Moving it to resources needs it.
       x_separations: the closest two neighbouring arms may come on this device, in mm between their
         reported positions, by their modules from left to right, such as `("C5", "W1")`. A pair not
         given keeps 60 mm more than the distance at which they touch.
@@ -95,6 +98,7 @@ class EVODriver:
     self.read_timeout = read_timeout
     self.initialization_timeout = initialization_timeout
     self._liha_settings = (liha, liha2)
+    self._mca96_settings = mca96
     self._x_separations = dict(x_separations or {})
     self._link = asyncio.Lock()
     self._connected = False
@@ -245,7 +249,9 @@ class EVODriver:
       ranges = await self._request_range("W1", "RPA", count=3)
       gripper = ranges[3] if len(ranges) > 3 else None
       self.mca96 = MCA96(
-        self, MCA96Configuration("W1", firmware["W1"], ranges[0], ranges[1], ranges[2], gripper)
+        self,
+        MCA96Configuration("W1", firmware["W1"], ranges[0], ranges[1], ranges[2], gripper),
+        self._mca96_settings,
       )
     if "C1" in kinds:
       reach = [
@@ -373,4 +379,6 @@ class EVODriver:
       raise
     if self.roma is not None:
       logger.warning("moving plates with the EVO's RoMa has not been tested on hardware")
+    if self.mca96 is not None:
+      logger.warning("mixing with the EVO's MCA96 has not been tested on hardware")
     logger.info("connected to an EVO with %s", ", ".join(arm.module for arm in self.arms))

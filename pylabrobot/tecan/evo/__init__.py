@@ -1,7 +1,7 @@
 """Tecan Freedom EVO liquid handler."""
 
 from pylabrobot.tecan.evo.device import EVO
-from pylabrobot.tecan.evo.driver.configuration import LiHaSettings
+from pylabrobot.tecan.evo.driver.configuration import LiHaSettings, MCA96Settings
 from pylabrobot.tecan.evo.driver.master import EVODriver
 from pylabrobot.tecan.evo.driver.simulator import EVOSimulationDriver
 from pylabrobot.tecan.evo.liquid_classes import (
@@ -17,5 +17,6 @@ __all__ = [
   "LIHA_LIQUID_CLASSES",
   "LiHaLiquidClass",
   "LiHaSettings",
+  "MCA96Settings",
   "get_liha_liquid_class",
 ]

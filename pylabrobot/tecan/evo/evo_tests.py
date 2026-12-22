@@ -9,13 +9,17 @@ from pylabrobot.resources.liquid import Liquid
 from pylabrobot.resources.tecan.plate_carriers import MP_3Pos
 from pylabrobot.resources.tecan.plates import Microplate_96_Well, TecanPlate
 from pylabrobot.resources.tecan.tecan_decks import EVO150Deck, EVO200Deck
-from pylabrobot.resources.tecan.tip_creators import TipType
-from pylabrobot.resources.tecan.tip_racks import DiTi_1000ul_LiHa
+from pylabrobot.resources.tecan.tip_carriers import DiTi_SBS_4_Pos_MCA96
+from pylabrobot.resources.tecan.tip_creators import TecanTip, TipType
+from pylabrobot.resources.tecan.tip_racks import DiTi_1000ul_LiHa, TecanTipRack
+from pylabrobot.resources.tip_rack import TipSpot
+from pylabrobot.resources.utils import create_ordered_items_2d
 from pylabrobot.resources.well import Well
 from pylabrobot.tecan.evo import (
   EVO,
   EVOSimulationDriver,
   LiHaSettings,
+  MCA96Settings,
   get_liha_liquid_class,
 )
 from pylabrobot.tecan.evo.driver.errors import (
@@ -413,6 +417,175 @@ class RoMaTests(unittest.IsolatedAsyncioTestCase):
     await roma.pick_up_resource(plate)
     with self.assertRaisesRegex(ValueError, "taken"):
       await roma.drop_resource(carrier[1])
+
+
+def make_mca96_tip(name: str) -> TecanTip:
+  """A tip like those of the MCA96."""
+  return TecanTip(
+    name=name,
+    diameter=6.0,
+    has_filter=False,
+    size_z=43.1,
+    maximal_volume=220.0,
+    tip_type=TipType.MCADITI,
+  )
+
+
+def make_mca96_rack(name: str) -> TecanTipRack:
+  """A rack of 96 such tips."""
+  spots = create_ordered_items_2d(
+    TipSpot,
+    num_items_x=12,
+    num_items_y=8,
+    dx=9.4,
+    dy=6.0,
+    dz=20.0,
+    item_dx=9.0,
+    item_dy=9.0,
+    size_x=9.0,
+    size_y=9.0,
+    make_tip=make_mca96_tip,
+    name_prefix=name,
+  )
+  return TecanTipRack(
+    name,
+    size_x=127.8,
+    size_y=85.5,
+    size_z=60.0,
+    z_start=1541.0,
+    z_dispense=1531.0,
+    z_max=1735.0,
+    area=33.2,
+    ordered_items=spots,
+  )
+
+
+class MCA96TipTests(unittest.IsolatedAsyncioTestCase):
+  """Tips and liquid with the MCA96."""
+
+  async def asyncSetUp(self):
+    deck = EVO200Deck()
+    carrier, plates = DiTi_SBS_4_Pos_MCA96("tips"), MP_3Pos("plates")
+    deck.assign_child_resource(carrier, rails=40)
+    deck.assign_child_resource(plates, rails=16)
+    carrier[0] = self.rack = make_mca96_rack("rack")
+    self.rack.fill()
+    plates[0] = self.plate = Microplate_96_Well("plate")
+    self.driver = EVOSimulationDriver(
+      deck=deck,
+      initialized=True,
+      x_separations=SEPARATIONS,
+      mca96=MCA96Settings(deck_origin=(49.8, 30.5, 210.5)),
+    )
+    await self.driver.setup(skip_initialization=True)
+    assert self.driver.mca96 is not None
+    self.mca = self.driver.mca96
+    self.mca._settling_time = 0.0
+    self.driver.sent.clear()
+
+  async def test_places_follow_the_deck(self):
+    x, y = self.mca.get_position_over(self.plate)
+    await self.mca.move_to_resource(self.plate)
+    self.assertEqual(motion(self.driver)[-1], f"W1PAA{round(x * 10)},{round(y * 10)}")
+    moved = self.mca.get_position_over(self.plate, Coordinate(2, 3, 0))
+    self.assertAlmostEqual(moved[0] - x, 2.0)
+    self.assertAlmostEqual(moved[1] - y, -3.0)
+
+  async def test_the_plunger_stays_in_its_range(self):
+    await self.mca.move_plunger(100, flow_rate=50)
+    self.assertEqual(await self.mca.request_plunger_position(), 30000)
+    with self.assertRaises(ValueError):
+      await self.mca.move_plunger(200, flow_rate=50)
+    with self.assertRaises(ValueError):
+      await self.mca.move_plunger(10, flow_rate=500)
+    await self.mca.empty_plunger()
+    self.assertEqual(await self.mca.request_plunger_position(), 50000)
+
+  async def test_tips_come_and_go(self):
+    tip = self.rack.get_item("A1").tip
+    await self.mca.pick_up_tips(self.rack)
+    self.assertTrue(self.mca.has_tips)
+    self.assertTrue(all(spot.tip is None for spot in self.rack.get_all_items()))
+    pickup = next(text for text in self.driver.sent if text.startswith("W1ATF"))
+    start, end = [int(value) for value in pickup[5:].split(",")[:2]]
+    self.assertEqual(start - end, 194)
+    with self.assertRaises(RuntimeError):
+      await self.mca.pick_up_tips(self.rack)
+    await self.mca.drop_tips(self.rack)
+    self.assertFalse(self.mca.has_tips)
+    self.assertIs(self.rack.get_item("A1").tip, tip)
+    drop = self.driver.sent.index("W1ATD")
+    modes = [text for text in self.driver.sent if text.startswith("W1SSM")]
+    self.assertEqual(modes, ["W1SSM1", "W1SSM0"] * 2)
+    lowered = [text for text in self.driver.sent[:drop] if text.startswith("W1PAA,,")][-2:]
+    self.assertIn(f"W1PAA,,{start + 110}", lowered)
+    # it wiggles by 1 mm where the tips were let go, and ends where it began, before it goes up
+    x, y = [round(value * 10) for value in self.mca.get_position_over(self.rack)]
+    steps = ((10, 0), (10, 10), (-10, 10), (-10, -10), (10, -10), (0, 0))
+    self.assertEqual(
+      [text.rstrip(",") for text in self.driver.sent[drop:] if text.startswith("W1PAA")],
+      [f"W1PAA{x + dx},{y + dy}" for dx, dy in steps] + ["W1PAA,,2370"],
+    )
+
+  async def test_mixing_draws_the_air_above_the_plate(self):
+    await self.mca.pick_up_tips(self.rack)
+    self.driver.sent.clear()
+    await self.mca.mix(self.plate, volume=100, repetitions=2)
+    strokes = [text for text in motion(self.driver) if text.startswith(("W1PPR", "W1PAA,,"))]
+    z = self.mca._get_z(self.plate, self.plate.z_max)
+    self.assertEqual(
+      [text for text in strokes if not text.startswith("W1PAA,,,")],
+      ["W1PPR-4000", f"W1PAA,,{round(z * 10)}"]
+      + ["W1PPR-20000", "W1PPR20000"] * 2
+      + ["W1PAA,,2370"],
+    )
+    self.assertEqual(await self.mca.request_plunger_position(), 50000)
+
+  async def test_what_does_not_fit_moves_nothing(self):
+    with self.assertRaises(RuntimeError):
+      await self.mca.mix(self.plate, volume=100, repetitions=1)
+    with self.assertRaises(RuntimeError):
+      await self.mca.drop_tips(self.rack)
+    with self.assertRaises(ValueError):
+      await self.mca.move_plunger(300, flow_rate=50)
+    self.assertEqual([text for text in motion(self.driver) if text != "W1T40RDP4"], [])
+    await self.mca.pick_up_tips(self.rack)
+    self.driver.sent.clear()
+    with self.assertRaisesRegex(ValueError, "fit"):
+      await self.mca.mix(self.plate, volume=210, repetitions=1)
+    self.assertEqual(motion(self.driver), [])
+
+  async def test_resources_need_the_settings(self):
+    self.mca.settings = None
+    with self.assertRaisesRegex(RuntimeError, "MCA96Settings"):
+      await self.mca.move_to_resource(self.rack)
+
+  async def test_missing_tips_stop_the_rail(self):
+    exchange = self.driver._exchange
+
+    async def missing(module, command, timeout):
+      reply = await exchange(module, command, timeout)
+      return b"\x02W1\x99\x00" if command[3:6] == b"ATF" else reply
+
+    self.driver._exchange = missing  # type: ignore[method-assign]
+    with self.assertRaises(EVOTipNotFetchedError):
+      await self.mca.pick_up_tips(self.rack)
+    self.assertFalse(self.mca.has_tips)
+    self.assertTrue(all(spot.tip is not None for spot in self.rack.get_all_items()))
+    with self.assertRaisesRegex(RuntimeError, "earlier move"):
+      await self.mca.move_to(1000.0, 100.0)
+
+  async def test_a_crash_on_the_way_down_leaves_the_smooth_mode(self):
+    exchange = self.driver._exchange
+
+    async def crash(module, command, timeout):
+      reply = await exchange(module, command, timeout)
+      return b"\x02W1\x8a\x00" if command[1:8] == b"W1PAA,," and command[8:9] != b"," else reply
+
+    self.driver._exchange = crash  # type: ignore[method-assign]
+    with self.assertRaises(EVOCrashError):
+      await self.mca.pick_up_tips(self.rack)
+    self.assertEqual(motion(self.driver)[-1], "W1SSM0")
 
 
 class LiHaPipettingTests(unittest.IsolatedAsyncioTestCase):
