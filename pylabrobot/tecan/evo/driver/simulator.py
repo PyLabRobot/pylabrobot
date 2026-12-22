@@ -9,7 +9,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from pylabrobot.io.io import IOBase
 from pylabrobot.resources.tecan.tecan_decks import TecanDeck
-from pylabrobot.tecan.evo.driver.configuration import LiHaSettings
+from pylabrobot.tecan.evo.driver.configuration import LiHaSettings, MCA96Settings
 from pylabrobot.tecan.evo.driver.master import EVODriver
 
 logger = logging.getLogger(__name__)
@@ -89,6 +89,7 @@ class EVOSimulationDriver(EVODriver):
     deck: Optional[TecanDeck] = None,
     liha: Optional[LiHaSettings] = LiHaSettings(flush_position=(4.5, 103.1, 120.0)),
     liha2: Optional[LiHaSettings] = None,
+    mca96: Optional[MCA96Settings] = None,
     x_separations: Optional[Mapping[Tuple[str, str], float]] = None,
     x_speed: Optional[float] = None,
     firmware: Optional[Mapping[str, str]] = None,
@@ -101,6 +102,7 @@ class EVOSimulationDriver(EVODriver):
       deck: the deck the device carries.
       liha: as for `EVODriver`. A wash station on the first rail by default.
       liha2: as for `EVODriver`.
+      mca96: as for `EVODriver`.
       x_separations: as for `EVODriver`.
       x_speed: as for `EVODriver`.
       firmware: the firmware identification of each fitted arm, by module. A LiHa, an MCA96 and a
@@ -114,6 +116,7 @@ class EVOSimulationDriver(EVODriver):
       deck=deck,
       liha=liha,
       liha2=liha2,
+      mca96=mca96,
       x_separations=x_separations,
       x_speed=x_speed,
       io=_UnusedTransport(),
@@ -124,6 +127,7 @@ class EVOSimulationDriver(EVODriver):
     self._initialized = {module: initialized for module in self._firmware}
     self._vectors: Dict[int, List[Optional[int]]] = {}
     self._speeds: Dict[str, List[int]] = {}
+    self._plunger = 50000
     self._channels: Dict[str, _SimulatedLiHa] = {}
     for module, settings in (("C5", liha), ("C7", liha2)):
       if module in self._firmware:
@@ -140,6 +144,8 @@ class EVOSimulationDriver(EVODriver):
     """Answer a command as the device would."""
     text = command[1:-1].decode("ascii")
     self.sent.append(text)
+    if text == "W1T40RDP4":
+      return self._reply(module, [-(self._plunger + 1000)])
     name = text[2:5]
     params = [int(p) if p else None for p in text[5:].split(",")] if len(text) > 5 else []
     logger.debug("simulated: %s", text)
@@ -230,6 +236,12 @@ class EVOSimulationDriver(EVODriver):
         if value is not None:
           position[axis] = value
       self._vectors.clear()
+    elif name == "ATF" and params[2] is not None:
+      position[2] = params[2]
+    elif name == "PPA" and module == "W1" and params[0] is not None:
+      self._plunger = params[0]
+    elif name == "PPR" and module == "W1" and params[0] is not None:
+      self._plunger += params[0]
     elif name == "AGR" and params[0] is not None:
       position[4] = params[0] + 100
 

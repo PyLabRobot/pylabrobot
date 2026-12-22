@@ -83,6 +83,15 @@ class LiHaSettings:
 
 
 @dataclass(frozen=True)
+class MCA96Settings:
+  """What an MCA96 does not report about itself."""
+
+  deck_origin: Tuple[float, float, float]
+  """(x, y, z) of the arm, in mm of its own axes, that would put the end of channel A1 on the surface
+  of the deck at x 100, y 345: the calibration of the arm against the deck."""
+
+
+@dataclass(frozen=True)
 class LiHaConfiguration:
   """A liquid handling arm with syringe dilutors, as it reports itself."""
 
