@@ -144,13 +144,22 @@ class XArmConfiguration:
   def size_x(self) -> float:
     """How wide the arm is, in mm, end to end.
 
-    Not what it reports. The reported width is a reach measured from the point the drive tracks,
-    so it says nothing about how much room the part takes.
+    For a large arm, not what it reports. The reported width is a reach measured from the point
+    the drive tracks, so it says nothing about how much room the part takes.
+
+    No small arm has been measured, so a small arm is as wide as the width it reports. That is an
+    approximation of the part, and it follows a setting written into the instrument: it is good
+    enough to draw the arm, not to say how much room it takes.
+
+    Raises:
+      RuntimeError: If the variant is not known, or a small arm reports no width.
     """
     if self.is_large is None:
       raise RuntimeError("arm geometry not resolved")
     if not self.is_large:
-      raise RuntimeError("no small arm has been measured, so how wide one is is not known")
+      if self.width is None or self.width <= 0:
+        raise RuntimeError("the small arm reported no width, so how wide it is is not known")
+      return self.width
     return self.large_arm_size_x
 
   @property
@@ -188,15 +197,24 @@ class XArmConfiguration:
   def reference_point_from_left(self) -> float:
     """Where the tracked X sits, in mm from the arm's left edge.
 
-    Measured on the arm rather than derived from what it reports. The reported width is a reach
-    from this point to the arm's right edge, doubled, so it does answer the question - but it is a
-    value someone wrote into the instrument, and a device left at the default answers 370.0 for an
-    arm whose reach is 354.98. The part does not move when that number does.
+    On a large arm, measured on the arm rather than derived from what it reports. The reported
+    width is a reach from this point to the arm's right edge, doubled, so it does answer the
+    question - but it is a value someone wrote into the instrument, and a device left at the
+    default answers 370.0 for an arm whose reach is 354.98. The part does not move when that
+    number does.
+
+    A small arm tracks the right end of its reported width, which `size_x` takes as the whole arm,
+    so the point is its right edge. What hangs on the arm is placed from this point, so it stands
+    where the drive says whatever width the arm reports: only the arm's own box follows that
+    number.
+
+    Raises:
+      RuntimeError: If the variant is not known, or a small arm reports no width.
     """
     if self.is_large is None:
       raise RuntimeError("arm geometry not resolved")
     if not self.is_large:
-      raise RuntimeError("no small arm has been measured, so where it is tracked is not known")
+      return self.size_x
     return self.large_arm_reference_from_left
 
 

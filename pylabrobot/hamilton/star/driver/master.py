@@ -1628,6 +1628,14 @@ class STARDriver:
       if a.width is None:
         logger.warning("the %s X-arm reported no width, so it is not modelled", arm.side)
         continue
+      if not a.is_large:
+        logger.warning(
+          "the %s X-arm is a small one, whose geometry is estimated from the width it reports "
+          "because no PyLabRobot developer has a small X-arm to measure. Please measure how wide "
+          "it is end to end and how far its tracked X sits from its left edge, and share both on "
+          "https://discuss.pylabrobot.org",
+          arm.side,
+        )
       arm.resource = self.deck.get_or_create_x_arm(
         name=self._component_name(f"{arm.side}_x_arm"),
         x=await arm.request_position(),
