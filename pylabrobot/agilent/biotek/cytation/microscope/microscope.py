@@ -128,15 +128,19 @@ class CytationMicroscope:
       raise RuntimeError("Objectives not loaded. Call setup() first.")
     return self._objectives
 
-  def _clear_imaging_state(self) -> None:
-    self._exposure = None
-    self._focal_height = None
-    self._gain = None
-    self._imaging_mode = None
+  def _clear_sample_position(self) -> None:
+    """Forget positions affected by tray movement or a change of plate geometry."""
     self._row = None
     self._column = None
     self._pos_x = None
     self._pos_y = None
+    self._focal_height = None
+
+  def _clear_imaging_state(self) -> None:
+    self._clear_sample_position()
+    self._exposure = None
+    self._gain = None
+    self._imaging_mode = None
     self._objective = None
     self._acquiring = False
 
@@ -567,7 +571,7 @@ class CytationMicroscope:
     if overlap is not None:
       raise NotImplementedError("overlap is not implemented yet")
 
-    await self.driver.set_plate(plate)
+    await self.driver._prepare_microscopy(plate)
 
     if not self._acquiring:
       self.start_acquisition()
