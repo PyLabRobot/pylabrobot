@@ -2215,6 +2215,22 @@
     "notes": "Plate plans, coordinated channels, calibration reuse, run controls, and maintenance. Angled FLEX8 tested over direct Ethernet; INCO server and other heads use offline fixtures."
   },
   {
+    "id": "zebra-ds2208",
+    "vendor": "Zebra",
+    "name": "DS2208",
+    "kind": "barcode scanner",
+    "capabilities": [
+      "barcode reading"
+    ],
+    "status": "basic",
+    "api": "pylabrobot.generic.SerialBarcodeScanner",
+    "api_version": "v1",
+    "code_slug": "generic/line_barcode_scanner",
+    "doc_slug": "generic/line-barcode-scanner/hello-world",
+    "oem": "https://www.zebra.com/us/en/products/scanners/general-purpose-handheld-scanners/ds2200-series/ds2208.html",
+    "notes": "Tested on one unit over USB CDC Host on macOS. Not tested: trigger commands, RS-232, Windows and Linux."
+  },
+  {
     "id": "ziath-datapaq",
     "vendor": "Ziath",
     "name": "DataPaq 2D rack scanners (Express, Mirage, Cube)",

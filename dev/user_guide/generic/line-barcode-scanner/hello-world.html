@@ -858,7 +858,20 @@
 <p>Connect the scanner through RS-232 or its USB virtual COM interface. Configure it to append a carriage return, a newline, or both to every scan, and note its port and serial settings.</p>
 <section id="zebra-ds2208">
 <h3>Zebra DS2208<a class="headerlink" href="#zebra-ds2208" title="Link to this heading">#</a></h3>
-<p>Tested on a Zebra DS2208 with firmware PAADES00-002-R04, on macOS (<a class="reference external" href="https://github.com/PyLabRobot/pylabrobot/issues/1757">hardware test report</a>):</p>
+<div class="plr-device-card" id="device-zebra-ds2208">
+  <div class="plr-device-card__head">
+    <div>
+      <div class="plr-device-card__vendor">Zebra</div>
+      <div class="plr-device-card__name">DS2208</div>
+    </div>
+    <div class="plr-device-card__status"><span class="plr-device-status plr-device-status--basic">Basic</span><span class="plr-device-api-version">v1</span></div>
+  </div>
+  <div class="plr-device-card__kind">barcode scanner</div>
+  <div class="plr-device-card__badges"><span class="plr-device-badge" style="--plr-badge-hue: 67">barcode reading</span></div>
+  
+  <div class="plr-device-card__row"><span class="plr-device-card__key">API</span><span class="plr-device-card__value"><code class="plr-device-api">pylabrobot.generic.SerialBarcodeScanner</code></span></div><div class="plr-device-card__row"><span class="plr-device-card__key">Notes</span><span class="plr-device-card__value">Tested on one unit over USB CDC Host on macOS. Not tested: trigger commands, RS-232, Windows and Linux.</span></div>
+  <div class="plr-device-card__links"><a class="plr-device-link" href="https://github.com/pylabrobot/pylabrobot/blob/main/pylabrobot/generic/line_barcode_scanner"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg>code</a> <a class="plr-device-link" href="https://www.zebra.com/us/en/products/scanners/general-purpose-handheld-scanners/ds2200-series/ds2208.html" rel="nofollow noopener"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><path d="M14 4h6v6M20 4l-8 8"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>OEM</a></div>
+</div><p>Tested on a Zebra DS2208 with firmware PAADES00-002-R04, on macOS (<a class="reference external" href="https://github.com/PyLabRobot/pylabrobot/issues/1757">hardware test report</a>):</p>
 <ul class="simple">
 <li><p>Set to USB CDC Host with the setup codes in Zebra’s <a class="reference external" href="https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/product/ds2208-prg-en.pdf">DS2208 Product Reference Guide</a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">SerialBarcodeScanner(vid=0x05E0,</span> <span class="pre">pid=0x1701)</span></code> connects to it without a port name.</p></li>

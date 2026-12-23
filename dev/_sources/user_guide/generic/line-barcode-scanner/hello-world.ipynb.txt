@@ -43,6 +43,9 @@
    "source": [
     "### Zebra DS2208\n",
     "\n",
+    "```{device-card} zebra-ds2208\n",
+    "```\n",
+    "\n",
     "Tested on a Zebra DS2208 with firmware PAADES00-002-R04, on macOS ([hardware test report](https://github.com/PyLabRobot/pylabrobot/issues/1757)):\n",
     "\n",
     "- Set to USB CDC Host with the setup codes in Zebra's [DS2208 Product Reference Guide](https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/product/ds2208-prg-en.pdf).\n",
