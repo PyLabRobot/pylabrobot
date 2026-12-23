@@ -619,7 +619,8 @@ class TestRequireISWAPParked(unittest.IsolatedAsyncioTestCase):
 
   async def test_parked_reads_only(self):
     await self.pipettes._require_iswap_parked()
-    self.assertEqual(self.sent, ["R0RY", "R0RZ", "R0RW", "R0RT", "R0RG"])
+    # The jaw drive is read twice: once for the pose, once for its commanded position.
+    self.assertEqual(self.sent, ["R0RY", "R0RZ", "R0RW", "R0RT", "R0RG", "R0RG"])
 
   async def test_not_parked_refuses(self):
     iswap = self.pipettes.arm.iswap
