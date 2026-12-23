@@ -7,7 +7,6 @@ import logging
 import random
 import socket
 import socketserver
-import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -97,8 +96,8 @@ class InhecoSiLAInterface:
     query: str
     headers: dict[str, str]
     body: bytes
-    # Unix microseconds on the HTTP worker, after reading the entire body.
-    received_at_us: int
+    # UTC time on the HTTP worker, after reading the entire body.
+    received_at: datetime.datetime
 
   @dataclass(frozen=True)
   class _SiLACommand:
@@ -171,7 +170,7 @@ class InhecoSiLAInterface:
           query=parsed.query,
           headers={k.lower(): v for k, v in self.headers.items()},
           body=self._read_body(),
-          received_at_us=time.time_ns() // 1000,
+          received_at=datetime.datetime.now(datetime.timezone.utc),
         )
 
         fut = asyncio.run_coroutine_threadsafe(outer._on_http(req), outer._loop)
