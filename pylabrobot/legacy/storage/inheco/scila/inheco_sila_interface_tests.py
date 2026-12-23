@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import unittest
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from unittest.mock import patch
 
@@ -16,15 +17,17 @@ class TestCallbackReceipt(unittest.IsolatedAsyncioTestCase):
     loop_thread = threading.get_ident()
     order = []
     interface = InhecoSiLAInterface("127.0.0.1", client_ip="127.0.0.1")
+    received_at = datetime(2023, 11, 14, 22, 13, 20, 123456, tzinfo=timezone.utc)
 
-    def sample() -> int:
+    def sample(tz: timezone) -> datetime:
+      self.assertIs(tz, timezone.utc)
       order.append(("sample", threading.get_ident()))
-      return 1_700_000_000_123_456_789
+      return received_at
 
     async def on_http(request: InhecoSiLAInterface._HTTPRequest) -> bytes:
       order.append(("delivery", threading.get_ident()))
       self.assertEqual(request.body, b"callback")
-      self.assertEqual(request.received_at_us, 1_700_000_000_123_456)
+      self.assertEqual(request.received_at, received_at)
       return b"ack"
 
     def post() -> bytes:
@@ -36,10 +39,10 @@ class TestCallbackReceipt(unittest.IsolatedAsyncioTestCase):
         client.close()
 
     with (
-      patch.object(inheco_sila_interface, "time") as clock,
+      patch.object(inheco_sila_interface, "datetime", timezone=timezone) as clock,
       patch.object(interface, "_on_http", side_effect=on_http),
     ):
-      clock.time_ns.side_effect = sample
+      clock.datetime.now.side_effect = sample
       await interface.start()
       try:
         self.assertEqual(await asyncio.to_thread(post), b"ack")

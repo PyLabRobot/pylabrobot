@@ -20,6 +20,11 @@ caf = "caf"
 # KingFisher carousel rotation command.
 MOR = "MOR"
 
+# Tecan EVO door lock firmware command.
+ALO = "ALO"
+# Tecan EVO firmware command.
+SHS = "SHS"
+
 # Sartorius Entris II, a product name.
 Entris = "Entris"
 
