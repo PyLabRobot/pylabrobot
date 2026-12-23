@@ -5,4 +5,5 @@ from .tecan_resource import *
 from .tip_carriers import *
 from .tip_creators import *
 from .tip_racks import *
+from .trash import *
 from .wash import *
