@@ -2228,7 +2228,7 @@
     "code_slug": "generic/line_barcode_scanner",
     "doc_slug": "generic/line-barcode-scanner/hello-world",
     "oem": "https://www.zebra.com/us/en/products/scanners/general-purpose-handheld-scanners/ds2200-series/ds2208.html",
-    "notes": "Tested on one unit over USB CDC Host on macOS. Not tested: trigger commands, RS-232, Windows and Linux."
+    "notes": "Tested on one unit over USB CDC Host and SSI over USB CDC on macOS. Not tested: RS-232, Windows and Linux."
   },
   {
     "id": "ziath-datapaq",
