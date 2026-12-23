@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `LinkBody` (`pylabrobot.resources.LinkBody`): one rigid member of a manipulator, an ordinary resource whose origin is a corner and which carries its `proximal_joint` and `distal_joint` as coordinates within it. The link is the line between the two joints and `length` is the distance, `None` on a member that ends the chain. A member turns about its proximal joint rather than its origin. (#1249)
 - `MechanicalGripper` (`pylabrobot.resources.MechanicalGripper`): a `LinkBody` that ends the chain, holding what it takes between two fingers. Its far end is a `tool_center_point` rather than a joint, it is sized to its body because `jaw_width` moves the fingers, and the jaws straddle the grip centre. (#1249)
 - `pylabrobot.io.USB(zero_length_packets=False)` sends a write whose length is a multiple of the endpoint's packet size without the zero-length packet after it, for devices that do not take one, such as BMG Labtech's VANTAstar. The default is unchanged.
+- `SerialBarcodeScanner`: `parse_aim_identifier=True` takes the AIM symbology identifier (ISO/IEC 15424, such as `]C0` for Code 128) off the front of each barcode and sets `Barcode.symbology` from its letter. The letters of EAN and UPC, PDF417 and GS1 DataBar set none. The default, `False`, returns barcodes as the scanner sends them.
 
 ### Changed
 
