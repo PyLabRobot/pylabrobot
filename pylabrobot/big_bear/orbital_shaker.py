@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from typing import Literal, Optional
 
 from pylabrobot.io.serial import Serial
@@ -12,8 +13,9 @@ logger = logging.getLogger(__name__)
 # Line terminator: commands and replies are carriage-return terminated.
 CR = "\r"
 
-# Reply returned when a command is rejected or the shaker cannot be reached.
-ERROR_REPLY = "?:"
+# Replies to the status poll, with the comma that daisy-chain mode puts before them.
+STOPPED = ",STOP"  # at rest, after the home search
+MOVING = (",RAMP", ",RUN")  # ",RAMP+", ",RAMP-" and ",RAMP" while the speed changes
 
 MIN_RPM = 60
 MAX_RPM = 3570
@@ -51,10 +53,10 @@ class BigBearOrbitalShaker:
 
   ::
 
-    U            enter daisy-chain mode (unaddressed)
-    ~            report the number of shakers on the chain (unaddressed)
+    U            enter daisy-chain mode and report the number of shakers (unaddressed)
+    ~            request a response to every command (unaddressed)
     @<id>V<rpm>  set speed (60..3570 rpm)
-    @<id>A<n>    set acceleration (1..10, device scale)
+    @<id>A<n>    set acceleration, the time to reach the speed (1..10 s)
     @<id>+       set direction clockwise
     @<id>-       set direction counter-clockwise
     @<id>G       start shaking
@@ -63,10 +65,10 @@ class BigBearOrbitalShaker:
     @<id>Q       poll status (reply is read back)
     @<id>Y/X/Z   serial-number fields
 
-  A rejected command or a comms failure replies "?:".
+  An unknown request is answered with "?:" and the request.
 
-  Not verified: has NOT been tested against hardware in PyLabRobot. A warning is
-  emitted at setup.
+  Tested on the HT-91100 (firmware 4.71), one shaker at a time. Several shakers on
+  one line have NOT been tested. A warning is emitted at their setup.
   """
 
   def __init__(
@@ -95,17 +97,18 @@ class BigBearOrbitalShaker:
     )
 
   async def setup(self) -> None:
-    logger.warning(
-      "BigBearOrbitalShaker has NOT been tested against hardware in PyLabRobot. "
-      "Please make a PR to remove this message if you have verified it on your hardware."
-    )
+    if self.num_shakers > 1:
+      logger.warning(
+        "BigBearOrbitalShaker has NOT been tested with several shakers on one line in PyLabRobot. "
+        "Please make a PR to remove this message if you have verified it on your hardware."
+      )
     await self.io.setup()
     await self._enter_daisy_chain()
     await self._check_num_shakers()
     logger.info("[BigBear %s] connected: num_shakers=%d", self.io.port, self.num_shakers)
 
   async def stop(self) -> None:
-    """Stop all shakers and close the serial connection."""
+    """Stop all shakers, wait until they are at rest, and close the serial connection."""
     try:
       await self.stop_all()
     finally:
@@ -158,8 +161,26 @@ class BigBearOrbitalShaker:
 
   async def _poll(self, device_id: int, read_timeout: Optional[float] = None) -> str:
     """Issue the status poll ("Q") for a nest and return its reply."""
+    await self.io.reset_input_buffer()  # an interrupted call can leave its reply unread
     await self._send(self._address(device_id) + "Q")
     return await self._read_reply(timeout=read_timeout)
+
+  async def _wait_for_stop(self, device_id: int) -> None:
+    """Poll a nest until it reports that it is at rest.
+
+    Raises:
+      BigBearError: The nest is not at rest ``stop_settle`` seconds after the longest ramp.
+    """
+    deadline = time.monotonic() + MAX_ACCELERATION + self.stop_settle
+    reply = ""
+    while (remaining := deadline - time.monotonic()) > 0:
+      reply = await self._poll(device_id, read_timeout=remaining)
+      if reply == STOPPED:
+        return
+    raise BigBearError(
+      title="Timed out waiting for the shaker to stop",
+      message=f"nest {device_id} answered {reply!r}",
+    )
 
   # === Parameters ===
 
@@ -168,8 +189,14 @@ class BigBearOrbitalShaker:
       raise ValueError(f"rpm must be {MIN_RPM}..{MAX_RPM}")
     address = self._address(device_id)
     await self._send(f"{address}V{rpm}")
+    await self.io.reset_input_buffer()
     await self._send(f"{address}?V{rpm}")
-    await self._read_reply()
+    reply = await self._read_reply()
+    if reply != f",V={rpm}":
+      raise BigBearError(
+        title="Setting the speed failed",
+        message=f"nest {device_id} answered {reply!r} to {rpm} rpm",
+      )
 
   async def _set_acceleration(self, device_id: int, acceleration: int) -> None:
     if not MIN_ACCELERATION <= acceleration <= MAX_ACCELERATION:
@@ -201,45 +228,52 @@ class BigBearOrbitalShaker:
 
     Args:
       rpm: shaking speed (60..3570).
-      acceleration: acceleration on the device's 1..10 scale.
+      acceleration: seconds to reach the speed, and to slow down from it at a stop (1..10).
       sequence: rotation direction, "CW" (clockwise) or "CCW" (counter-clockwise).
       device_id: nest to address (1..num_shakers).
+
+    Raises:
+      BigBearError: The nest does not confirm the speed, or does not report that it moves.
     """
     self._validate_device_id(device_id)
     await self._set_acceleration(device_id, acceleration)
     await self._set_speed(device_id, rpm)
     await self._set_sequence(device_id, sequence)
     await self._send(self._address(device_id) + "G")
-    if await self._poll(device_id) == ERROR_REPLY:
-      raise BigBearError(title="Starting the shaker failed", message=f"nest {device_id}")
+    reply = await self._poll(device_id)
+    if not reply.startswith(MOVING):
+      raise BigBearError(
+        title="Starting the shaker failed", message=f"nest {device_id} answered {reply!r}"
+      )
     logger.info("[BigBear %s] nest %d shaking at %d rpm", self.io.port, device_id, rpm)
 
   async def stop_shaking(self, device_id: int = 1) -> None:
-    """Stop shaking on a single nest."""
+    """Stop shaking on a single nest and wait until it is at rest."""
     self._validate_device_id(device_id)
     await self._send(self._address(device_id) + "S")
-    if await self._poll(device_id, read_timeout=self.stop_settle) == ERROR_REPLY:
-      raise BigBearError(title="Stopping the shaker failed", message=f"nest {device_id}")
+    await self._wait_for_stop(device_id)
     logger.info("[BigBear %s] nest %d stopped", self.io.port, device_id)
 
   async def stop_all(self) -> None:
-    """Stop shaking on every nest on the chain."""
+    """Stop shaking on every nest on the chain and wait until all are at rest."""
     for device_id in range(1, self.num_shakers + 1):
       await self._send(self._address(device_id) + "S")
-      await self._poll(device_id, read_timeout=self.stop_settle)
+    for device_id in range(1, self.num_shakers + 1):
+      await self._wait_for_stop(device_id)
 
   async def find_home(self, device_id: int = 1) -> None:
-    """Home a single nest."""
+    """Home a single nest and wait until it is at rest."""
     self._validate_device_id(device_id)
     await self._send(self._address(device_id) + "F")
-    await self._poll(device_id)
+    await self._wait_for_stop(device_id)
     logger.info("[BigBear %s] nest %d homed", self.io.port, device_id)
 
   async def home_all(self) -> None:
-    """Home every nest on the chain."""
+    """Home every nest on the chain and wait until all are at rest."""
     for device_id in range(1, self.num_shakers + 1):
       await self._send(self._address(device_id) + "F")
-      await self._poll(device_id)
+    for device_id in range(1, self.num_shakers + 1):
+      await self._wait_for_stop(device_id)
 
   async def get_serial_number(self, device_id: int = 1) -> str:
     """Read the serial-number fields (Y, X, Z) of a nest and join them.

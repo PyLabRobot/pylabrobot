@@ -236,19 +236,20 @@
   },
   {
     "id": "big-bear-orbital-shaker",
-    "needs_hardware_testing": true,
+    "needs_hardware_testing": false,
     "vendor": "BigBear",
     "name": "Orbital Shaker",
     "kind": "shaker",
     "capabilities": [
       "shaking"
     ],
-    "status": "wip",
+    "status": "basic",
     "api": "pylabrobot.big_bear.BigBearOrbitalShaker",
     "api_version": "v1",
     "code_slug": "big_bear",
     "doc_slug": "big_bear/orbital-shaker/hello-world",
-    "manager": "https://discuss.pylabrobot.org/u/rickwierenga"
+    "manager": "https://discuss.pylabrobot.org/u/rickwierenga",
+    "notes": "Tested on two HT-91100 (firmware 4.71), one at a time, on macOS. Not tested: several shakers on one line, Windows and Linux."
   },
   {
     "id": "bmg-clariostar",
