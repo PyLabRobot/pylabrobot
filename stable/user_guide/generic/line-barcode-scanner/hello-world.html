@@ -852,6 +852,7 @@
 <section id="how-it-talks">
 <h2>How it talks<a class="headerlink" href="#how-it-talks" title="Link to this heading">#</a></h2>
 <p>The scanner sends the decoded barcode as a line of text. The driver waits for a carriage return or newline, removes that terminator, and returns a <code class="docutils literal notranslate"><span class="pre">Barcode</span></code>. A terminator with nothing before it, such as the newline after a carriage return, is skipped. Scanners that require software triggering can be configured with their documented raw trigger commands.</p>
+<p>Many scanners can also put an AIM identifier in front of each barcode, which names its type, such as <code class="docutils literal notranslate"><span class="pre">]C0</span></code> for Code 128. If yours does, create the driver with <code class="docutils literal notranslate"><span class="pre">parse_aim_identifier=True</span></code>. <code class="docutils literal notranslate"><span class="pre">scan_barcode</span></code> then takes the identifier off, and sets the barcode’s <code class="docutils literal notranslate"><span class="pre">symbology</span></code> for Code 39, Code 93, Code 128, Codabar, Interleaved 2 of 5, QR Code, Data Matrix, Aztec and MaxiCode. ISBT 128 and GS1-128 are printed as Code 128 and get that type. Other barcodes, such as EAN, UPC and PDF417, keep the <code class="docutils literal notranslate"><span class="pre">symbology</span></code> you pass, by default <code class="docutils literal notranslate"><span class="pre">&quot;unknown&quot;</span></code>.</p>
 </section>
 <section id="physical-setup">
 <h2>Physical setup<a class="headerlink" href="#physical-setup" title="Link to this heading">#</a></h2>
@@ -869,14 +870,36 @@
   <div class="plr-device-card__kind">barcode scanner</div>
   <div class="plr-device-card__badges"><span class="plr-device-badge" style="--plr-badge-hue: 67">barcode reading</span></div>
   
-  <div class="plr-device-card__row"><span class="plr-device-card__key">API</span><span class="plr-device-card__value"><code class="plr-device-api">pylabrobot.generic.SerialBarcodeScanner</code></span></div><div class="plr-device-card__row"><span class="plr-device-card__key">Notes</span><span class="plr-device-card__value">Tested on one unit over USB CDC Host on macOS. Not tested: trigger commands, RS-232, Windows and Linux.</span></div>
+  <div class="plr-device-card__row"><span class="plr-device-card__key">API</span><span class="plr-device-card__value"><code class="plr-device-api">pylabrobot.generic.SerialBarcodeScanner</code></span></div><div class="plr-device-card__row"><span class="plr-device-card__key">Notes</span><span class="plr-device-card__value">Tested on one unit over USB CDC Host and SSI over USB CDC on macOS. Not tested: RS-232, Windows and Linux.</span></div>
   <div class="plr-device-card__links"><a class="plr-device-link" href="https://github.com/pylabrobot/pylabrobot/blob/main/pylabrobot/generic/line_barcode_scanner"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg>code</a> <a class="plr-device-link" href="https://www.zebra.com/us/en/products/scanners/general-purpose-handheld-scanners/ds2200-series/ds2208.html" rel="nofollow noopener"><svg class="plr-device-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="width:1em;height:1em;vertical-align:-0.13em;margin-right:0.3em;"><path d="M14 4h6v6M20 4l-8 8"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>OEM</a></div>
 </div><p>Tested on a Zebra DS2208 with firmware PAADES00-002-R04, on macOS (<a class="reference external" href="https://github.com/PyLabRobot/pylabrobot/issues/1757">hardware test report</a>):</p>
 <ul class="simple">
 <li><p>Set to USB CDC Host with the setup codes in Zebra’s <a class="reference external" href="https://www.zebra.com/content/dam/support-dam/en/documentation/unrestricted/guide/product/ds2208-prg-en.pdf">DS2208 Product Reference Guide</a>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">SerialBarcodeScanner(vid=0x05E0,</span> <span class="pre">pid=0x1701)</span></code> connects to it without a port name.</p></li>
+<li><p>Its setup code <em>AIM Code ID Character</em> makes it send AIM identifiers, for <code class="docutils literal notranslate"><span class="pre">parse_aim_identifier=True</span></code>. Tested with Code 128, Code 39, EAN-13, Data Matrix and QR Code.</p></li>
 <li><p>It read Code 128 and Code 39 with CR or CR LF (Add Enter Key) as the suffix, and Data Matrix and a 200-character QR Code with CR.</p></li>
-<li><p>Not tested: <code class="docutils literal notranslate"><span class="pre">trigger_command</span></code> and <code class="docutils literal notranslate"><span class="pre">untrigger_command</span></code>, SSI over USB CDC and the other USB device types, RS-232, Windows, Linux, and other firmware.</p></li>
+<li><p>Not tested: USB device types other than USB CDC Host and SSI over USB CDC, RS-232, Windows, Linux, and other firmware.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">await</span> <span class="pre">scanner.write(b&quot;\x07&quot;)</span></code> makes the same scanner beep in USB CDC Host, but not in SSI over USB CDC.</p>
+<p>The host can also start a read, tested with Code 128 and Code 39. Scan the setup codes <em>SSI over USB CDC</em> and then <em>Disable ACK/NAK</em> in Zebra’s guide, and give the driver the SSI start and stop commands:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">pylabrobot.generic</span><span class="w"> </span><span class="kn">import</span> <span class="n">SerialBarcodeScanner</span>
+
+<span class="n">scanner</span> <span class="o">=</span> <span class="n">SerialBarcodeScanner</span><span class="p">(</span>
+  <span class="n">vid</span><span class="o">=</span><span class="mh">0x05E0</span><span class="p">,</span>
+  <span class="n">pid</span><span class="o">=</span><span class="mh">0x1701</span><span class="p">,</span>
+  <span class="n">trigger_command</span><span class="o">=</span><span class="nb">bytes</span><span class="o">.</span><span class="n">fromhex</span><span class="p">(</span><span class="s2">"04 E4 04 00 FF 14"</span><span class="p">),</span>  <span class="c1"># START_DECODE</span>
+  <span class="n">untrigger_command</span><span class="o">=</span><span class="nb">bytes</span><span class="o">.</span><span class="n">fromhex</span><span class="p">(</span><span class="s2">"04 E5 04 00 FF 13"</span><span class="p">),</span>  <span class="c1"># STOP_DECODE</span>
+<span class="p">)</span>
+<span class="k">await</span> <span class="n">scanner</span><span class="o">.</span><span class="n">setup</span><span class="p">()</span>
+
+<span class="k">await</span> <span class="n">scanner</span><span class="o">.</span><span class="n">reset_input_buffer</span><span class="p">()</span>
+<span class="n">barcode</span> <span class="o">=</span> <span class="k">await</span> <span class="n">scanner</span><span class="o">.</span><span class="n">scan_barcode</span><span class="p">(</span><span class="n">read_time</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+</pre></div>
+</div>
+<ul class="simple">
+<li><p>Set <code class="docutils literal notranslate"><span class="pre">read_time</span></code>: a read can take longer than the default 1 s.</p></li>
+<li><p>Clear the input before each read. Otherwise a code scanned by hand since the last read is returned instead.</p></li>
+<li><p>With ACK/NAK enabled, its default, the scanner’s reply ends up in the barcode text.</p></li>
 </ul>
 </section>
 </section>
