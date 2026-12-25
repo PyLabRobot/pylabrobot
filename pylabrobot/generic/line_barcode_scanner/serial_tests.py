@@ -2,6 +2,7 @@ import unittest
 from typing import List, Optional
 
 from pylabrobot.generic import SerialBarcodeScanner
+from pylabrobot.resources.barcode import Barcode
 
 
 class FakeSerialIO:
@@ -61,6 +62,13 @@ def make_scanner(chunks: List[bytes]) -> SerialBarcodeScanner:
 def one_byte_reads(data: bytes) -> List[bytes]:
   """DATA as the port returns it to the driver: one byte per read."""
   return [data[i : i + 1] for i in range(len(data))]
+
+
+def make_aim_scanner(data: bytes) -> SerialBarcodeScanner:
+  """A scanner that parses AIM identifiers, with DATA waiting in its port."""
+  scanner = SerialBarcodeScanner(port="COM_TEST", parse_aim_identifier=True)
+  scanner.io = FakeSerialIO(one_byte_reads(data))  # type: ignore[assignment]
+  return scanner
 
 
 async def scan_data(scanner: SerialBarcodeScanner, calls: int) -> List[Optional[str]]:
@@ -181,6 +189,85 @@ class TestSerialBarcodeScanner(unittest.IsolatedAsyncioTestCase):
 
     assert barcode is not None
     self.assertEqual(barcode.data, "PLR-39-TEST")
+
+  async def test_scan_barcode_aim_identifiers(self):
+    # The bytes a Zebra DS2208 sends for these five barcodes with AIM identifiers on.
+    scanner = make_aim_scanner(
+      b"]C0PLR-128-Test-01\r]A0PLR-39-TEST\r]E02001234567893\r]d10123456789\r]Q1PLR-QR-0001\r"
+    )
+
+    for data, symbology in [
+      ("PLR-128-Test-01", "Code 128 (Subset B and C)"),
+      ("PLR-39-TEST", "Code 39"),
+      ("2001234567893", "unknown"),  # EAN-13
+      ("0123456789", "Data Matrix"),
+      ("PLR-QR-0001", "QR Code"),
+    ]:
+      barcode = await scanner.scan_barcode(read_time=1)
+      self.assertEqual(barcode, Barcode(data, symbology, position_on_resource="bottom"))
+
+  async def test_scan_barcode_aim_identifier_symbology(self):
+    for identifier, symbology in [
+      ("]A4", "Code 39"),
+      ("]C1", "Code 128 (Subset B and C)"),
+      ("]F0", "Codebar"),
+      ("]G0", "Code 93"),
+      ("]I1", "Code 2of5 Interleaved"),
+      ("]Q3", "QR Code"),
+      ("]U0", "Maxi Code"),
+      ("]d2", "Data Matrix"),
+      ("]zC", "Aztec"),
+      ("]E4", "unknown"),  # EAN-8
+      ("]L2", "unknown"),  # PDF417 or MicroPDF417
+      ("]e0", "unknown"),  # GS1 DataBar or a composite code
+      ("]X0", "unknown"),  # any other symbology
+    ]:
+      with self.subTest(identifier=identifier):
+        barcode = await make_aim_scanner(f"{identifier}123\r".encode()).scan_barcode(read_time=1)
+
+        self.assertEqual(barcode, Barcode("123", symbology, position_on_resource="bottom"))
+
+  async def test_scan_barcode_aim_identifier_with_symbology_argument(self):
+    for line, data, symbology in [
+      (b"]C0123\r", "123", "Code 128 (Subset B and C)"),
+      (b"]E02001234567893\r", "2001234567893", "Code 39"),
+      (b"123\r", "123", "Code 39"),
+    ]:
+      with self.subTest(line=line):
+        barcode = await make_aim_scanner(line).scan_barcode(read_time=1, symbology="Code 39")
+
+        self.assertEqual(barcode, Barcode(data, symbology, position_on_resource="bottom"))
+
+  async def test_scan_barcode_without_aim_identifier(self):
+    for data in ["PLR-39-TEST", "]", "]C", "]C-1", "]10A", "C0123", "1]C0123"]:
+      with self.subTest(data=data):
+        barcode = await make_aim_scanner(f"{data}\r".encode()).scan_barcode(read_time=1)
+
+        self.assertEqual(barcode, Barcode(data, "unknown", position_on_resource="bottom"))
+
+  async def test_scan_barcode_takes_off_one_aim_identifier(self):
+    scanner = make_aim_scanner(b"]A0]C0123\r")
+
+    self.assertEqual(await scan_data(scanner, 1), ["]C0123"])
+
+  async def test_scan_barcode_aim_identifier_without_data(self):
+    scanner = make_aim_scanner(b"]C0\r]A0PLR-39-TEST\r")
+
+    self.assertEqual(await scan_data(scanner, 2), [None, "PLR-39-TEST"])
+
+  async def test_scan_barcode_keeps_aim_identifier_by_default(self):
+    scanner = make_scanner(one_byte_reads(b"]C0PLR-128-Test-01\r"))
+
+    barcode = await scanner.scan_barcode(read_time=1)
+
+    self.assertEqual(
+      barcode, Barcode("]C0PLR-128-Test-01", "unknown", position_on_resource="bottom")
+    )
+
+  async def test_read_line_keeps_aim_identifier(self):
+    scanner = make_aim_scanner(b"]C0PLR-128-Test-01\r")
+
+    self.assertEqual(await scanner.read_line(timeout=1), "]C0PLR-128-Test-01")
 
   async def test_scan_barcode_with_trigger_command(self):
     scanner = SerialBarcodeScanner(
