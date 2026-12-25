@@ -7,6 +7,7 @@
 :maxdepth: 1
 
 debug
+iswap-plate-transfer
 diagnostics/index
 hardware/index
 ```
