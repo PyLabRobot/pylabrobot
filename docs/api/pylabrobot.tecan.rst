@@ -7,4 +7,5 @@ pylabrobot.tecan package
    :toctree: _autosummary
    :recursive:
 
+   carousel
    evo
