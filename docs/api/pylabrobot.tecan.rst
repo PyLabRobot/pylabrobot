@@ -8,3 +8,4 @@ pylabrobot.tecan package
    :recursive:
 
    evo
+   infinite_m1000_pro
