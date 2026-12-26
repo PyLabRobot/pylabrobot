@@ -414,6 +414,26 @@ class TestParked(unittest.IsolatedAsyncioTestCase):
 
     self.assertFalse(await iswap.request_is_parked())
 
+  async def test_the_jaw_encoder_may_rest_off_home_while_home_is_commanded(self):
+    """After the jaws close, the encoder can rest further from home than the tolerance: the
+    commanded position is held to the tolerance, and the encoder to the drive's allowed drift."""
+    iswap, _ = await gripper()
+    c = iswap.configuration
+    await iswap.park()
+    assert c.gripper_drive_predefined_increments is not None
+    home = c.gripper_drive_predefined_increments.home
+    drift = c.gripper_counter_drift_increments
+    for commanded, encoder, parked in (
+      (home, home - 7, True),
+      (home, home - drift - 1, False),
+      (home + 100, home + 93, False),
+    ):
+      with self.subTest(commanded=commanded, encoder=encoder):
+        with patch.object(
+          iswap, "gripper_request_counters", new=AsyncMock(return_value=(commanded, encoder))
+        ):
+          self.assertEqual(await iswap.request_is_parked(), parked)
+
   async def test_a_drive_within_the_tolerance_still_counts_as_parked(self):
     iswap, _ = await gripper()
     c = iswap.configuration
@@ -484,6 +504,57 @@ class TestParked(unittest.IsolatedAsyncioTestCase):
     self.assertAlmostEqual(
       joints[iSWAPAxis.GRIPPER], c.gripper_increments_to_mm(gripper_stops.home), places=1
     )
+
+
+class TestPark(unittest.IsolatedAsyncioTestCase):
+  """What `park` checks and moves before the master parks the arm."""
+
+  async def test_open_jaws_are_closed_before_the_master_parks(self):
+    iswap, sent = await gripper()
+    c = iswap.configuration
+    assert c.gripper_drive_predefined_increments is not None
+    home = c.gripper_drive_predefined_increments.home
+    await iswap.gripper_move_to_jaw_position(c.gripper_increments_to_mm(home) + 5.0)
+    sent.clear()
+
+    await iswap.park()
+
+    jaw = next(i for i, command in enumerate(sent) if command.startswith("R0GA"))
+    park = next(i for i, command in enumerate(sent) if command.startswith("C0PG"))
+    self.assertLess(jaw, park)
+    self.assertIn(f"ga{home:05}", sent[jaw])
+    self.assertTrue(await iswap.request_is_parked())
+
+  async def test_jaws_already_home_are_not_moved(self):
+    iswap, sent = await gripper()
+    await iswap.park()
+    sent.clear()
+
+    await iswap.park()
+
+    self.assertEqual(jaw_moves(sent), [])
+
+  async def test_a_held_plate_is_refused_before_anything_moves(self):
+    iswap, sent = await gripper()
+    with patch.object(iswap, "request_plate_gripped", new=AsyncMock(return_value=True)):
+      with self.assertRaisesRegex(RuntimeError, "holds a plate"):
+        await iswap.park()
+    self.assertEqual(moves(sent), [])
+    self.assertEqual([command for command in sent if command.startswith("C0PG")], [])
+
+  async def test_a_jaw_drive_that_lost_steps_is_refused_before_anything_moves(self):
+    iswap, sent = await gripper()
+    c = iswap.configuration
+    assert c.gripper_drive_predefined_increments is not None
+    home = c.gripper_drive_predefined_increments.home
+    encoder = home + 5_000 - c.gripper_counter_drift_increments - 1
+    with patch.object(
+      iswap, "gripper_request_counters", new=AsyncMock(return_value=(home + 5_000, encoder))
+    ):
+      with self.assertRaisesRegex(RuntimeError, "lost steps"):
+        await iswap.park()
+    self.assertEqual(moves(sent), [])
+    self.assertEqual([command for command in sent if command.startswith("C0PG")], [])
 
 
 class TestElbowXMoves(unittest.IsolatedAsyncioTestCase):
