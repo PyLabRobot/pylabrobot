@@ -455,10 +455,42 @@ class TestGeometryDoesNotFollowTheReportedWidth(unittest.TestCase):
     self.assertIs(XArmConfiguration(width=246.0).is_large, False)
     self.assertIsNone(XArmConfiguration().is_large)
 
-  def test_a_small_arm_has_not_been_measured(self):
-    """It refuses rather than answering with the large arm's numbers."""
+
+class TestASmallArm(unittest.IsolatedAsyncioTestCase):
+  """No small arm has been measured, so the width it reports stands in for the part. Only the arm's
+  own box follows that number: what hangs on the arm stands where the drive says."""
+
+  def test_a_small_arm_is_as_wide_as_it_reports_and_tracked_at_its_right_edge(self):
     small = XArmConfiguration(width=246.0, large=False)
-    with self.assertRaises(RuntimeError):
-      _ = small.size_x
-    with self.assertRaises(RuntimeError):
-      _ = small.reference_point_from_left
+    self.assertEqual(small.size_x, 246.0)
+    self.assertEqual(small.reference_point_from_left, 246.0)
+
+  def test_a_small_arm_that_reports_no_width_has_no_geometry(self):
+    for width in (None, 0.0):
+      with self.subTest(width=width):
+        small = XArmConfiguration(width=width, large=False)
+        with self.assertRaises(RuntimeError):
+          _ = small.size_x
+        with self.assertRaises(RuntimeError):
+          _ = small.reference_point_from_left
+
+  async def test_setup_places_the_channels_where_the_drive_says_whatever_width_is_reported(self):
+    placed = []
+    for width in (246.0, 370.0):
+      assert RECORDED_DEVICE.left_arm is not None
+      device = dataclasses.replace(
+        RECORDED_DEVICE,
+        left_arm=dataclasses.replace(RECORDED_DEVICE.left_arm, large=False, width=width),
+      )
+      deck = STARDeck()
+      driver = STARSimulationDriver(deck=deck, declared_configuration_json=declaring(device=device))
+      await driver.setup()
+      try:
+        arm = driver.left_x_arm
+        assert arm is not None and arm.resource is not None
+        self.assertEqual(arm.resource.get_size_x(), width)
+        self.assertTrue(arm.resource.children)
+        placed.append({child.name: child.get_location_wrt(deck) for child in arm.resource.children})
+      finally:
+        await driver.stop()
+    self.assertEqual(placed[0], placed[1])
