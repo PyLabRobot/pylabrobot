@@ -197,7 +197,8 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         await self.set_plate(plate)
       await super().close()
 
-  async def home(self):
+  async def home(self) -> Optional[bytes]:
+    """Home the reader axes through the imager-controller command."""
     return await self.send_command("i", "x")
 
   async def set_temperature(self, temperature: float):
@@ -254,10 +255,10 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
       result[row_idx][col_idx] = value
     return result
 
-  async def set_plate(self, plate: Plate):
+  async def set_plate(self, plate: Plate) -> Optional[bytes]:
     async with self._operation():
       if plate is self._plate:
-        return
+        return None
       await self._require_rdop22()
 
       rows = plate.num_items_y
@@ -294,7 +295,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         "\x03"
       )
 
-      resp = await self.send_command("y", cmd, timeout=1)
+      resp = await self.send_command("y", cmd, timeout=20)
       parse_response(resp, "y")
       self._plate = plate
       return resp
@@ -314,6 +315,13 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
     except TimeoutError:
       await self._disconnect()
       return None
+
+  async def _prepare_microscopy(self, plate: Plate) -> None:
+    """Load the imaging plate, allowing an integrated reader to check the tray."""
+    await self.set_plate(plate)
+
+  async def _prepare_plate_read(self) -> None:
+    """Allow an integrated microscope to release its optics before a reader operation."""
 
   async def read_absorbance(
     self,
@@ -344,6 +352,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
         len(wells),
       )
       await self.set_plate(plate)
+      await self._prepare_plate_read()
 
       all_data: List[List[Optional[float]]] = [
         [None for _ in range(plate.num_items_x)] for _ in range(plate.num_items_y)
@@ -447,6 +456,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
       )
       await self._validate_bandwidths(20, emission_bandwidth)
       await self.set_plate(plate)
+      await self._prepare_plate_read()
 
       probe = "3" if emission_wavelength is None else "6"
       cmd = f"{probe}{14220 + int(1000 * focal_height)}\x03"
@@ -554,6 +564,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
       )
       await self._validate_bandwidths(excitation_bandwidth, emission_bandwidth)
       await self.set_plate(plate)
+      await self._prepare_plate_read()
 
       if read_from == "top":
         cmd = f"{614220 + int(1000 * focal_height)}\x03"
@@ -621,6 +632,7 @@ class BioTekPlateReaderDriver(_BioTekReader, metaclass=ABCMeta):
   async def _start_shaking_cycle(self, shake_type: ShakeType, frequency: int) -> None:
     """Start one firmware-limited sixteen-minute shaking cycle."""
     async with self._operation():
+      await self._prepare_plate_read()
       cmd = f"0033010101010100002000000013960{shake_type.value}{frequency}01"
       checksum = (sum(cmd.encode()) + 73) % 100
       parse_response(await self.send_command("D", f"{cmd}{checksum:02d}\x03"), "D")
