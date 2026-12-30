@@ -564,3 +564,34 @@ class TestItemizedResourceTraversal(unittest.TestCase):
       self.assertEqual(len(batch), 5)
       num_batches += 1
     self.assertEqual(len(items), self.ir.num_items * num_rounds)
+
+
+class TestRowsPastZ(unittest.TestCase):
+  """A plate with more than 26 rows letters them AA, AB and on."""
+
+  def setUp(self) -> None:
+    self.plate = Plate(
+      "plate",
+      size_x=127.76,
+      size_y=85.48,
+      size_z=10,
+      ordered_items=create_ordered_items_2d(
+        Well,
+        num_items_x=48,
+        num_items_y=32,
+        dx=1,
+        dy=1,
+        dz=1,
+        item_dx=2.25,
+        item_dy=2.25,
+        size_x=1.5,
+        size_y=1.5,
+        size_z=5,
+        name_prefix="plate",
+      ),
+    )
+
+  def test_a_well_past_row_z_knows_its_row_and_column(self):
+    well = self.plate.get_item("AB7")
+    self.assertEqual((well.get_row(), well.get_column()), (27, 6))
+    self.assertEqual(self.plate.get_child_column(self.plate.get_item("A48")), 47)
