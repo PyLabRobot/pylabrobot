@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -92,6 +92,7 @@ class HTTPRawCommand(Command):
   request_base64: Optional[str]
   status: int
   response_base64: str
+  response_headers: Dict[str, str] = field(default_factory=dict)
 
 
 class HTTPError(RuntimeError):
@@ -369,6 +370,11 @@ class HTTP:
       path=path,
       request_base64=base64.b64encode(body).decode("ascii") if body is not None else None,
       status=response.status,
+      response_headers={
+        k.lower(): v
+        for k, v in response.headers.items()
+        if k.lower() in ("location", "content-length")
+      },
       response_base64=base64.b64encode(response.body).decode("ascii"),
     )
 
@@ -434,3 +440,37 @@ class HTTPValidator(HTTP):
     if recorded.status >= 400:
       raise HTTPError(normalized_method, self._url(path), recorded.status, recorded.response)
     return {} if recorded.response == "" else dict(json.loads(recorded.response))
+
+  async def request_raw(
+    self,
+    method: str,
+    path: str,
+    body: Optional[bytes] = None,
+    *,
+    headers: Optional[Mapping[str, str]] = None,
+    allow_redirects: bool = True,
+  ) -> HTTPResponse:
+    """Return the next recorded raw exchange. Older records have no response headers."""
+    normalized_method = method.upper()
+    request_base64 = base64.b64encode(body).decode("ascii") if body is not None else None
+    command = self.cr.next_command()
+    if not (
+      command.get("module") == "http"
+      and command.get("device_id") == self.base_url
+      and command.get("action") == normalized_method
+      and command.get("path") == path
+      and "response_base64" in command
+    ):
+      raise replay_error(
+        self.cr,
+        f"Expected raw http {normalized_method} {path} to {self.base_url}, "
+        f"got {command.get('module')} {command.get('action')} {command.get('path')} "
+        f"to {command.get('device_id')}",
+      )
+    if command.get("request_base64") != request_base64:
+      raise replay_error(self.cr, f"Request body mismatch on raw {normalized_method} {path}")
+    return HTTPResponse(
+      status=command["status"],
+      body=base64.b64decode(command["response_base64"]),
+      headers=dict(command.get("response_headers", {})),
+    )

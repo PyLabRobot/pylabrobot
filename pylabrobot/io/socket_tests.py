@@ -199,3 +199,14 @@ class TestReadFraming(unittest.IsolatedAsyncioTestCase):
     )
     with self.assertRaises(ValidationError):
       await io.read_exact(10)
+
+  async def test_validator_reconnect_opens_no_connection(self):
+    from pylabrobot.io.socket import SocketValidator
+
+    io = SocketValidator(Mock(), "test", "memory", 0)
+    with (
+      patch("pylabrobot.io.capture._capture_or_validation_active", True),
+      patch("asyncio.open_connection") as open_connection,
+    ):
+      await io.reconnect()
+    open_connection.assert_not_called()

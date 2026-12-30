@@ -492,6 +492,14 @@ class SerialValidator(Serial):
   async def setup(self):
     pass
 
+  def get_read_timeout(self) -> float:
+    """The read timeout a driver last set; no port is open to hold it."""
+    return float(self.timeout)
+
+  def set_read_timeout(self, timeout: float) -> None:
+    """Keep the read timeout a driver sets, so it reads back and restores as on a port."""
+    self.timeout = timeout
+
   async def write(self, data: bytes):
     next_command = SerialCommand(**self.cr.next_command())
     if not (
@@ -510,7 +518,8 @@ class SerialValidator(Serial):
       next_command.module == "serial"
       and next_command.device_id == self._port
       and next_command.action == "read"
-      and len(next_command.data) == num_bytes
+      # A port returns what arrived before its timeout, which can be fewer bytes than asked for.
+      and len(next_command.data) <= num_bytes
     ):
       raise replay_error(self.cr, f"Next line is {next_command}, expected Serial read {num_bytes}")
     return next_command.data.encode("latin-1")

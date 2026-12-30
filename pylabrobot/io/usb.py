@@ -662,7 +662,11 @@ class USBValidator(USB):
       and next_command.action == "read"
     ):
       raise replay_error(self.cr, "next command is not read")
-    data = next_command.data.encode()
+    # A capture holds each byte as the character of the same number, so that is how it goes back.
+    try:
+      data = next_command.data.encode("latin-1")
+    except UnicodeEncodeError:
+      data = next_command.data.encode()
     if size is not None:
       data = data[:size]
     return data

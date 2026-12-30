@@ -373,6 +373,9 @@ class SocketValidator(Socket):
   async def _connect(self):
     """Mock connect for validation."""
 
+  async def reconnect(self):
+    """No connection to reopen."""
+
   async def _disconnect(self):
     """Mock disconnect for validation."""
 
