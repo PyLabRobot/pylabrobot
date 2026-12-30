@@ -1,10 +1,18 @@
+import asyncio
+import threading
 import unittest
 
 from pylabrobot.resources.errors import (
   TooLittleLiquidError,
   TooLittleVolumeError,
 )
-from pylabrobot.resources.volume_tracker import VolumeTracker
+from pylabrobot.resources.tip_tracking import does_tip_tracking, no_tip_tracking, set_tip_tracking
+from pylabrobot.resources.volume_tracker import (
+  VolumeTracker,
+  does_volume_tracking,
+  no_volume_tracking,
+  set_volume_tracking,
+)
 
 
 class TestVolumeTracker(unittest.TestCase):
@@ -79,3 +87,59 @@ class TestVolumeTracker(unittest.TestCase):
     tracker.remove_liquid(volume=20)
     tracker.rollback()
     self.assertEqual(seen, [40, 60])
+
+
+class TestTrackingContexts(unittest.IsolatedAsyncioTestCase):
+  async def test_tracking_overrides_are_task_local(self):
+    """One task's opt-out must not change a sibling task's validation."""
+    set_tip_tracking(True)
+    set_volume_tracking(True)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pause_tracking():
+      with no_tip_tracking(), no_volume_tracking():
+        entered.set()
+        await release.wait()
+
+    task = asyncio.create_task(pause_tracking())
+    try:
+      await entered.wait()
+      self.assertEqual((does_tip_tracking(), does_volume_tracking()), (True, True))
+    finally:
+      release.set()
+      await task
+      set_tip_tracking(False)
+      set_volume_tracking(False)
+
+
+class TestTrackingReachesThreads(unittest.TestCase):
+  def test_process_setting_is_seen_by_other_threads(self):
+    """A thread starts with an empty context, and must still see tracking switched on."""
+    seen = []
+    set_tip_tracking(True)
+    set_volume_tracking(True)
+    try:
+      thread = threading.Thread(
+        target=lambda: seen.append((does_tip_tracking(), does_volume_tracking()))
+      )
+      thread.start()
+      thread.join()
+    finally:
+      set_tip_tracking(False)
+      set_volume_tracking(False)
+    self.assertEqual(seen, [(True, True)])
+
+  def test_setting_made_inside_a_task_outlives_it(self):
+    """A notebook cell that awaits runs as a task; what it switches on must stay on."""
+
+    async def switch_on():
+      set_tip_tracking(True)
+      set_volume_tracking(True)
+
+    try:
+      asyncio.run(switch_on())
+      self.assertEqual((does_tip_tracking(), does_volume_tracking()), (True, True))
+    finally:
+      set_tip_tracking(False)
+      set_volume_tracking(False)

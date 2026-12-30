@@ -1,6 +1,6 @@
 import contextlib
-import sys
 import warnings
+from contextvars import ContextVar
 from typing import Callable, List, Optional, Tuple
 
 from pylabrobot.resources.errors import (
@@ -10,26 +10,32 @@ from pylabrobot.resources.errors import (
 from pylabrobot.resources.liquid import Liquid
 from pylabrobot.serializer import SerializableMixin
 
-this = sys.modules[__name__]
-this.volume_tracking_enabled = False  # type: ignore
+_volume_tracking_enabled = False
+_volume_tracking_override: ContextVar[Optional[bool]] = ContextVar(
+  "volume_tracking_override", default=None
+)
 
 
 def set_volume_tracking(enabled: bool):
-  this.volume_tracking_enabled = enabled  # type: ignore
+  """Set tracking for the whole process: every thread, task and notebook cell."""
+  global _volume_tracking_enabled
+  _volume_tracking_enabled = enabled
 
 
 def does_volume_tracking() -> bool:
-  return this.volume_tracking_enabled  # type: ignore
+  """Return the process setting, unless the calling context has paused tracking."""
+  override = _volume_tracking_override.get()
+  return _volume_tracking_enabled if override is None else override
 
 
 @contextlib.contextmanager
 def no_volume_tracking():
-  old_value = this.volume_tracking_enabled
-  this.volume_tracking_enabled = False  # type: ignore
+  """Temporarily disable tracking in this context only; sibling tasks keep the process setting."""
+  token = _volume_tracking_override.set(False)
   try:
     yield
   finally:
-    this.volume_tracking_enabled = old_value  # type: ignore
+    _volume_tracking_override.reset(token)
 
 
 VolumeTrackerCallback = Callable[[], None]
