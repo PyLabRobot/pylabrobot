@@ -103,3 +103,12 @@ def test_get_volumes_and_classes_looks_up_corrects_and_rounds():
     get_volumes_and_classes(
       [well], [1], [_tip()], [1.0], None, None, [False], [False], lookup=lambda **kw: None
     )
+
+
+@pytest.mark.parametrize("amount", [-1.0, float("nan"), float("inf"), float("-inf")])
+def test_invalid_liquid_or_piston_amounts(amount: float):
+  """Check every entry in either mode before dispatch."""
+  with pytest.raises(ValueError, match="finite"):
+    check_volume_arguments([1, amount], None, None, "drawn")
+  with pytest.raises(ValueError, match="finite"):
+    check_volume_arguments(None, [1, amount], None, "pushed out")
