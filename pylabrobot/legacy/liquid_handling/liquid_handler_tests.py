@@ -968,6 +968,12 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ValueError):
       await self.lh.dispense96(mixed, 10)
 
+  async def test_incompatible_stamp_shape(self):
+    """Reject incompatible plate shapes before moving liquid."""
+    with self.assertRaises(ValueError):
+      await self.lh.stamp(self.plate, Revvity_384_wellplate_28ul_Ub(name="other"), volume=1)
+    self.backend.aspirate96.assert_not_called()
+
   async def test_transfer(self):
     t = self.tip_rack.get_item("A1").get_tip()
     self.lh.update_head_state({0: t})
@@ -1063,7 +1069,9 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
   async def test_stamp(self):
     # Simple transfer
     await self.lh.pick_up_tips96(self.tip_rack)  # pick up tips first.
-    await self.lh.stamp(self.plate, self.plate, volume=10)
+    target = cor_96_wellplate_360uL_Fb(name="target")
+    self.deck.assign_child_resource(target, location=Coordinate(300, 100, 0))
+    await self.lh.stamp(self.plate, target, volume=10)
     ts = self.tip_rack.get_all_tips()
 
     self.backend.aspirate96.assert_called_once_with(
@@ -1080,7 +1088,7 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
     )
     self.backend.dispense96.assert_called_once_with(
       dispense=MultiHeadDispensePlate(
-        wells=self.plate.get_all_items(),
+        wells=target.get_all_items(),
         volume=10.0,
         tips=ts,
         offset=Coordinate.zero(),

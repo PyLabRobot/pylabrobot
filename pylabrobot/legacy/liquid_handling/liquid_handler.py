@@ -2289,13 +2289,14 @@ class LiquidHandler(Resource, Machine):
       dispense_flow_rate=dispense_flow_rate,
     )
 
-    assert (source.num_items_x, source.num_items_y) == (
+    if (source.num_items_x, source.num_items_y) != (
       target.num_items_x,
       target.num_items_y,
-    ), "Source and target plates must be the same shape"
+    ):
+      raise ValueError("Source and target plates must be the same shape")
 
     await self.aspirate96(resource=source, volume=volume, flow_rate=aspiration_flow_rate)
-    await self.dispense96(resource=source, volume=volume, flow_rate=dispense_flow_rate)
+    await self.dispense96(resource=target, volume=volume, flow_rate=dispense_flow_rate)
 
   @evented_operation("liquid_handler.resource_pickup", _resource_pickup_event_context)
   async def pick_up_resource(
