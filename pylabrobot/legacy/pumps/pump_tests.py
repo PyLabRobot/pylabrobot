@@ -128,3 +128,34 @@ class TestPumpArray(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class TestPumpShutdown(unittest.IsolatedAsyncioTestCase):
+  async def test_masterflex_awaits_io(self):
+    from pylabrobot.legacy.pumps.cole_parmer.masterflex_backend import MasterflexBackend
+
+    backend = object.__new__(MasterflexBackend)
+    backend.io = AsyncMock()
+    pump = Pump(backend)
+    await pump.run_continuously(5)
+    await pump.run_continuously(0)
+    await pump.halt()
+    await pump.run_revolutions(1)
+    self.assertEqual(backend.io.write.await_count, 4)
+    self.assertEqual(backend.io.read.await_count, 4)
+
+  async def test_timer_cancellation_stops_each_pump(self):
+    import asyncio
+
+    pump, pump_array = Mock(spec=Pump), Mock(spec=PumpArray)
+    for device, run in [
+      (pump, Pump.run_for_duration(pump, 5, 60)),
+      (pump_array, PumpArray.run_for_duration(pump_array, 5, [1], 60)),
+    ]:
+      task = asyncio.create_task(run)
+      await asyncio.sleep(0)
+      task.cancel()
+      with self.assertRaises(asyncio.CancelledError):
+        await task
+      self.assertEqual(device.run_continuously.await_count, 2)
+      self.assertEqual(device.run_continuously.await_args.kwargs["speed"], 0)

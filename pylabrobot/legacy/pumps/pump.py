@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 from typing import Optional, Union
 
 from pylabrobot.legacy.machines.machine import Machine
@@ -46,7 +47,9 @@ class Pump(Machine):
       num_revolutions: number of revolutions to run
     """
 
-    self.backend.run_revolutions(num_revolutions=num_revolutions)
+    command = self.backend.run_revolutions(num_revolutions=num_revolutions)
+    if inspect.isawaitable(command):
+      await command
 
   async def run_continuously(self, speed: float):
     """Run continuously at a given speed. This method will return after the command has been sent,
@@ -58,7 +61,9 @@ class Pump(Machine):
       speed: speed in rpm/pump-specific units.
     """
 
-    self.backend.run_continuously(speed=speed)
+    command = self.backend.run_continuously(speed=speed)
+    if inspect.isawaitable(command):
+      await command
 
   async def run_for_duration(self, speed: Union[float, int], duration: Union[float, int]):
     """Run the pump at specified speed for the specified duration.
@@ -71,8 +76,10 @@ class Pump(Machine):
     if duration < 0:
       raise ValueError("Duration must be positive.")
     await self.run_continuously(speed=speed)
-    await asyncio.sleep(duration)
-    await self.run_continuously(speed=0)
+    try:
+      await asyncio.sleep(duration)
+    finally:
+      await self.run_continuously(speed=0)
 
   async def pump_volume(self, speed: Union[float, int], volume: Union[float, int]):
     """Run the pump at specified speed for the specified volume. Note that this function requires
@@ -98,4 +105,6 @@ class Pump(Machine):
 
   async def halt(self):
     """Halt the pump."""
-    self.backend.halt()
+    command = self.backend.halt()
+    if inspect.isawaitable(command):
+      await command
