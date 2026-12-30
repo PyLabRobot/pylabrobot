@@ -1594,3 +1594,16 @@ class TestNameIndex(unittest.TestCase):
       root.assign_child_resource(plate, location=Coordinate(1, 2, 3))
     self.assertEqual(root.children, [plate])
     self.assertEqual(plate.location, Coordinate.zero())
+
+
+def test_equal_detached_child_cannot_damage_lookup():
+  import pytest
+
+  parent = Resource("deck", 100, 100, 100)
+  child = Resource("same", 1, 1, 1)
+  other = Resource("same", 1, 1, 1)
+  parent.assign_child_resource(child, location=Coordinate.zero())
+  other.location = Coordinate.zero()
+  with pytest.raises(ValueError):
+    parent.unassign_child_resource(other)
+  assert parent.get_resource("same") is child
