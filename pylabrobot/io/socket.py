@@ -445,7 +445,7 @@ class SocketValidator(Socket):
       )
     return bytes.fromhex(next_command.data)
 
-  async def read_exact(self, *args, **kwargs) -> bytes:
+  async def read_exact(self, num_bytes: int, timeout: Optional[float] = None) -> bytes:
     """Return captured read_exact data for validation."""
     next_command = SocketCommand(**self.cr.next_command())
     if not (
@@ -458,7 +458,10 @@ class SocketValidator(Socket):
         f"Expected socket read_exact command from {self._unique_id}, "
         f"got {next_command.module} {next_command.action} from {next_command.device_id}",
       )
-    return bytes.fromhex(next_command.data)
+    data = bytes.fromhex(next_command.data)
+    if len(data) != num_bytes:
+      raise replay_error(self.cr, f"Expected {num_bytes} bytes, capture contains {len(data)}")
+    return data
 
   async def read_until_eof(self, *args, **kwargs) -> bytes:
     """Return captured read_until_eof data for validation."""
