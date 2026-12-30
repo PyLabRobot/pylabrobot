@@ -306,3 +306,44 @@ class TipSpotHoldsItsTipInTheTree(unittest.TestCase):
     other = self.rack.get_item("B1").unassign_tip()
     with self.assertRaises(HasTipError):
       self.spot.assign_child_resource(other, location=Coordinate.zero())
+
+
+class ReloadedTipNameTests(unittest.TestCase):
+  """A spot rebuilt from a saved deck does not give out the name of the tip it was saved holding."""
+
+  def test_a_reloaded_spot_makes_a_tip_with_a_new_name(self):
+    deck = Resource("deck", size_x=500, size_y=500, size_z=10)
+    rack = TipRack(
+      name="rack",
+      size_x=20.0,
+      size_y=10.0,
+      size_z=5.0,
+      ordered_items=create_ordered_items_2d(
+        TipSpot,
+        num_items_x=2,
+        num_items_y=1,
+        dx=0,
+        dy=0,
+        dz=0,
+        item_dx=9,
+        item_dy=9,
+        size_x=9,
+        size_y=9,
+        make_tip=_make_tip,
+        name_prefix="rack",
+      ),
+    )
+    deck.assign_child_resource(rack, location=Coordinate.zero())
+    held = rack.get_item("A1").tip
+    assert held is not None
+
+    reloaded = Resource.deserialize(deck.serialize())
+    reloaded.load_all_state(deck.serialize_all_state())
+    reloaded_rack = reloaded.get_resource("rack")
+    assert isinstance(reloaded_rack, TipRack)
+    spot = reloaded_rack.get_item("A1")
+    assert spot.tip is not None
+    self.assertEqual(spot.tip.name, held.name)
+    made = spot.make_tip()
+    self.assertNotEqual(made.name, held.name)
+    reloaded.assign_child_resource(made, location=Coordinate.zero())
