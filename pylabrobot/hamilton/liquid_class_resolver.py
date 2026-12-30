@@ -7,6 +7,7 @@ Automatic lookup defaults to
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
@@ -76,6 +77,10 @@ def check_volume_arguments(
     )
   if piston_volumes is not None and hamilton_liquid_classes is not None:
     raise ValueError(f"piston_volumes are {how_moved} as given; a liquid class would correct them")
+  amounts = volumes if volumes is not None else piston_volumes
+  if amounts is not None and any(not math.isfinite(value) or value < 0 for value in amounts):
+    name = "volumes" if volumes is not None else "piston_volumes"
+    raise ValueError(f"{name} must be finite and non-negative.")
 
 
 def get_volumes_and_classes(
