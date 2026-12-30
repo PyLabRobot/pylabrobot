@@ -114,3 +114,40 @@ class GetResultsTests(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class IntegrityTests(unittest.TestCase):
+  def test_one_point_spectrum_keeps_scan_axis(self):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    result = FluorescenceSpectrumResult(
+      data={"A1": {500: 10.0}},
+      excitation_wavelength=None,
+      excitation_bandwidth=10.0,
+      emission_wavelength=600.0,
+      emission_bandwidth=10.0,
+      temperature=None,
+      start_timestamp=now,
+      end_timestamp=now,
+    )
+    self.assertEqual(get_results(get_table([result])), [result])
+
+  def test_read_collision_is_rejected(self):
+    now = datetime.datetime.now(datetime.timezone.utc)
+    rows = get_table([AbsorbanceResult({"A1": 0.1}, 600, None, now, now)])
+    with self.assertRaises(ValueError):
+      get_results(rows + rows)
+    with self.assertRaises(ValueError):
+      get_results(rows + [dict(rows[0], well="B1", wavelength=490)])
+
+  def test_cut_read_detected_after_resume(self):
+    from pathlib import Path
+
+    from pylabrobot.lib.results.directory_tests import make_result
+
+    with tempfile.TemporaryDirectory() as d:
+      asyncio.run(append_results(d, [make_result(3)]))
+      path = Path(d) / "rows.jsonl"
+      path.write_bytes(path.read_bytes()[:-8])
+      asyncio.run(append_results(d, [make_result(3)]))
+      with self.assertRaisesRegex(ValueError, "incomplete"):
+        get_results(load_rows(d))
