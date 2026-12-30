@@ -33,7 +33,6 @@ from pylabrobot.resources.resource import Resource
 from .scene import (
   STATE_DECIMALS,
   Scene,
-  all_names,
   build_scene,
   collect_state,
   legacy_size,
@@ -434,13 +433,29 @@ class Viewer3D:
     return self._scene_payload
 
   def _moves(self) -> Optional[List[Dict[str, Any]]]:
-    """Moves since the scene was built, applied to the kept scene too, or None if a name changed.
+    """Moves since the scene was built, applied to the kept scene too, or None if membership changed.
 
     A move is a resource whose parent or local transform differs from the kept scene, as `{name,
-    parent, location, rotation}`. A name appearing or disappearing needs a rebuild.
+    parent, location, rotation}`. New, removed or replaced resources need a rebuild.
     """
     scene = self._scene
-    if scene is None or frozenset(all_names(self.root)) != self._known_names:
+    if scene is None:
+      return None
+    owners = scene.derived.owners
+
+    def count_known(resource: Resource) -> int:
+      """Count surviving instances, excluding replacements even if their names match."""
+      if owners.get(resource.name) is not resource:
+        return -1
+      count = 1
+      for child in resource.children:
+        n = count_known(child)
+        if n < 0:
+          return -1
+        count += n
+      return count
+
+    if count_known(self.root) != len(self._known_names):
       return None
     moves: List[Dict[str, Any]] = []
 
