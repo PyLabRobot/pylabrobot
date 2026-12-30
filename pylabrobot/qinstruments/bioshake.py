@@ -154,8 +154,10 @@ class BioShake(PlateHolder):
     if not self.supports_shaking:
       raise RuntimeError("This BioShake device does not support shaking.")
     await self.start_shaking(speed=speed)
-    await asyncio.sleep(duration)
-    await self.stop_shaking()
+    try:
+      await asyncio.sleep(duration)
+    finally:
+      await self.stop_shaking()
 
   async def start_shaking(self, speed: float, acceleration: Union[int, float] = 0):
     if not self.supports_shaking:
