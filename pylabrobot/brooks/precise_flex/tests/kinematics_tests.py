@@ -69,3 +69,43 @@ class TestElbowAndWrist(unittest.TestCase):
     # A coordinate keeps four decimal places.
     self.assertAlmostEqual(pose.location.x, wrist[0] + 162.0 * math.cos(yaw), places=3)
     self.assertAlmostEqual(pose.location.y, wrist[1] + 162.0 * math.sin(yaw), places=3)
+
+
+class TestInverseKinematics(unittest.TestCase):
+  """`ik` gives back the joints `fk` was given a pose from."""
+
+  def _there_and_back(self, joints):
+    parameters = kinematics.PF400Params()
+    return kinematics.ik(kinematics.fk(joints, parameters), parameters)
+
+  def test_an_ordinary_pose_gives_its_joints_back(self):
+    axis = kinematics.PreciseFlexAxis
+    joints = {axis.BASE: 120.0, axis.SHOULDER: 35.0, axis.ELBOW: -80.0, axis.WRIST: 200.0}
+    back = self._there_and_back(joints)
+    for key, value in joints.items():
+      self.assertAlmostEqual(back[key], value, places=2)
+
+  def test_a_fully_straightened_arm_is_within_reach(self):
+    """A straight arm's pose, rounded as a Coordinate is, must not be refused as out of reach."""
+    axis = kinematics.PreciseFlexAxis
+    for shoulder in (0.0, 17.3, 101.9, -146.81):
+      with self.subTest(shoulder=shoulder):
+        joints = {axis.BASE: 50.0, axis.SHOULDER: shoulder, axis.ELBOW: 0.0, axis.WRIST: 0.0}
+        back = self._there_and_back(joints)
+        self.assertAlmostEqual(back[axis.SHOULDER], shoulder, delta=0.5)
+        self.assertAlmostEqual(back[axis.ELBOW], 0.0, delta=0.5)
+
+  def test_a_pose_beyond_reach_is_refused(self):
+    parameters = kinematics.PF400Params()
+    pose = kinematics.fk(
+      {
+        kinematics.PreciseFlexAxis.BASE: 50.0,
+        kinematics.PreciseFlexAxis.SHOULDER: 0.0,
+        kinematics.PreciseFlexAxis.ELBOW: 0.0,
+        kinematics.PreciseFlexAxis.WRIST: 0.0,
+      },
+      parameters,
+    )
+    pose.location.x += 1.0
+    with self.assertRaises(kinematics.IKError):
+      kinematics.ik(pose, parameters)

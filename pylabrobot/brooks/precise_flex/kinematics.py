@@ -226,6 +226,11 @@ class IKError(ValueError):
   """Target pose is unreachable."""
 
 
+# mm. A Coordinate is rounded to 1e-4 mm, so a pose `fk` gives for a fully straightened or fully
+# folded arm can stand that far outside the reachable annulus.
+_REACH_TOLERANCE = 1e-3
+
+
 def _wrap(a: float) -> float:
   """Wrap angle to (-pi, pi]."""
   return (a + pi) % (2 * pi) - pi
@@ -262,7 +267,7 @@ def ik(pose: PreciseFlexCartesianPose, p: PF400Params) -> JointState:
   r = hypot(x_w, y_w)
   r_max = p.l1 + p.l2
   r_min = abs(p.l1 - p.l2)
-  if r > r_max + p.eps or r < r_min - p.eps:
+  if r > r_max + _REACH_TOLERANCE or r < r_min - _REACH_TOLERANCE:
     raise IKError(f"wrist target r={r:.3f} mm outside annulus [{r_min:.3f}, {r_max:.3f}]")
   if r < p.eps:
     raise IKError("wrist target coincides with shoulder axis (singular)")
