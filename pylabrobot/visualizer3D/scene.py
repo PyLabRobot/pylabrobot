@@ -11,6 +11,7 @@ import functools
 import inspect
 import json
 import struct
+import weakref
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from pylabrobot.resources.coordinate import Coordinate
@@ -101,13 +102,21 @@ def _rotation_of(data: Dict[str, Any]) -> Tuple[float, float, float]:
   return (float(rot.get("x", 0.0)), float(rot.get("y", 0.0)), float(rot.get("z", 0.0)))
 
 
+class _Models(dict[str, Dict[str, Any]]):
+  """Remember which resource supplied each model without retaining detached trees."""
+
+  def __init__(self) -> None:
+    super().__init__()
+    self.owners: weakref.WeakValueDictionary[str, Resource] = weakref.WeakValueDictionary()
+
+
 class Scene:
   """A flattened resource tree: models, instances, and the measurements of the split."""
 
   def __init__(self, names: Optional[FrozenSet[str]] = None) -> None:
     self.names_in_tree = names or frozenset()
     # Every model derived this pass, by resource name, so the next pass can skip the work.
-    self.derived: Dict[str, Dict[str, Any]] = {}
+    self.derived = _Models()
     self.models: List[Dict[str, Any]] = []
     # Candidate model indices per serialized type: interning compares dicts directly, and a tree
     # has only a handful of distinct models per type, so the scan is short.
@@ -271,7 +280,12 @@ def build_scene(
   reuse = {name: model for name, model in (known or {}).items() if id(model) not in stale}
 
   def walk(resource: Resource, parent: int, data: Optional[Dict[str, Any]] = None) -> None:
-    model = reuse.get(resource.name)
+    scene.derived.owners[resource.name] = resource
+    model = (
+      reuse.get(resource.name)
+      if isinstance(known, _Models) and known.owners.get(resource.name) is resource
+      else None
+    )
     if model is not None:
       index = scene.add_known(resource, parent, model)
       for child in resource.children:

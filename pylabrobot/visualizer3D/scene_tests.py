@@ -55,6 +55,21 @@ class SceneTests(unittest.TestCase):
     self.assertEqual(len(many.models), len(one.models))
     self.assertEqual(len(many.names), 1 + 20 * 97)  # facility, then plate and its 96 wells
 
+  def test_same_name_replacement(self):
+    from pylabrobot.visualizer3D.server import Viewer3D
+
+    facility = facility_with(0)
+    old = Resource("unit", 10, 20, 30)
+    facility.assign_child_resource(old, location=Coordinate.zero())
+    first = build_scene(facility)
+    viewer = Viewer3D(facility, open_browser=False)
+    viewer._scene_message()
+    old.unassign()
+    facility.assign_child_resource(Resource("unit", 70, 20, 30), location=Coordinate.zero())
+    warm = build_scene(facility, known=first.derived, known_names=frozenset(first.names))
+    self.assertEqual(canonical(warm), canonical(build_scene(facility)))
+    self.assertIsNone(viewer._moves())
+
   def test_a_move_is_seen_through_reused_models(self):
     """Skipping the derive must not change a byte of what is sent: a model is reused, a position
     never is, so moving something must still show up."""
