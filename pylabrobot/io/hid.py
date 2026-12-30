@@ -3,8 +3,14 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, cast
 
-from pylabrobot.io.capture import CaptureReader, Command, capturer, get_capture_or_validation_active
-from pylabrobot.io.errors import ValidationError
+from pylabrobot.io.capture import (
+  CaptureReader,
+  Command,
+  capturer,
+  get_capture_or_validation_active,
+  replay_error,
+  require_live_io,
+)
 from pylabrobot.io.io import IOBase
 from pylabrobot.io.validation_utils import LOG_LEVEL_IO, align_sequences
 
@@ -41,7 +47,7 @@ class HID(IOBase):
     self._unique_id = f"{vid}:{pid}:{serial_number}"
     self._executor: Optional[ThreadPoolExecutor] = None
 
-    if get_capture_or_validation_active():
+    if get_capture_or_validation_active() and not isinstance(self, HIDValidator):
       raise RuntimeError("Cannot create a new HID object while capture or validation is active")
 
   def _setup_sync(self) -> None:
@@ -100,6 +106,7 @@ class HID(IOBase):
     Sets up the HID device by enumerating connected devices, matching the specified
     VID, PID, and optional serial number, and opening a connection to the device.
     """
+    require_live_io()
     if not USE_HID:
       raise RuntimeError(
         "hid is not installed. Install with: pip install pylabrobot[hid]. "
@@ -167,6 +174,7 @@ class HID(IOBase):
       data: The data to write.
       report_id: The report ID to use for the write operation. Defaults to b'\x00'.
     """
+    require_live_io()
     loop = asyncio.get_running_loop()
     write_data = report_id + data
 
@@ -190,6 +198,7 @@ class HID(IOBase):
     Pass only the report payload in ``data``. Unnumbered reports use ID zero,
     just like :meth:`write`. Device calls run on the transport's owning thread.
     """
+    require_live_io()
     if len(report_id) != 1:
       raise ValueError("report_id must contain exactly one byte")
     if self._executor is None:
@@ -212,6 +221,7 @@ class HID(IOBase):
     return written
 
   async def read(self, size: int, timeout: int) -> bytes:
+    require_live_io()
     loop = asyncio.get_running_loop()
 
     def _read():
@@ -266,7 +276,9 @@ class HIDValidator(HID):
       or command["device_id"] != self._unique_id
       or command["action"] != action
     ):
-      raise ValidationError(f"Next command is {command}, expected HID {action} {self._unique_id}")
+      raise replay_error(
+        self.cr, f"Next command is {command}, expected HID {action} {self._unique_id}"
+      )
     return HIDCommand(command["device_id"], command["action"], command["data"])
 
   async def setup(self):
@@ -280,7 +292,7 @@ class HIDValidator(HID):
     write_data = report_id + data
     if not next_command.data == write_data.hex():
       align_sequences(expected=next_command.data, actual=write_data.hex())
-      raise ValidationError("Data mismatch: difference was written to stdout.")
+      raise replay_error(self.cr, "Data mismatch: difference was written to stdout.")
     return len(write_data)
 
   async def send_feature_report(self, data: bytes, report_id: bytes = b"\x00") -> int:
@@ -290,12 +302,14 @@ class HIDValidator(HID):
     command = self._next_command("send_feature_report")
     report = report_id + data
     if command.data != report.hex():
-      raise ValidationError(f"Expected feature report {command.data}, got {report.hex()}")
+      raise replay_error(self.cr, f"Expected feature report {command.data}, got {report.hex()}")
     return len(report)
 
   async def read(self, size: int, timeout: int) -> bytes:
     command = self._next_command("read")
     data = bytes.fromhex(command.data)
     if len(data) > size:
-      raise ValidationError(f"Captured HID read has {len(data)} bytes, requested at most {size}")
+      raise replay_error(
+        self.cr, f"Captured HID read has {len(data)} bytes, requested at most {size}"
+      )
     return data

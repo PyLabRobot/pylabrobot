@@ -6,8 +6,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, List, Optional, Union
 
 from pylabrobot.events import emit_event
-from pylabrobot.io.capture import Command, capturer, get_capture_or_validation_active
-from pylabrobot.io.errors import ValidationError
+from pylabrobot.io.capture import (
+  Command,
+  capturer,
+  get_capture_or_validation_active,
+  replay_error,
+  require_live_io,
+)
 from pylabrobot.io.io import IOBase
 from pylabrobot.io.validation_utils import LOG_LEVEL_IO, align_sequences
 
@@ -84,7 +89,7 @@ class USB(IOBase):
 
     super().__init__()
 
-    if get_capture_or_validation_active():
+    if get_capture_or_validation_active() and not isinstance(self, USBValidator):
       raise RuntimeError("Cannot create a new USB object while capture or validation is active")
 
     assert packet_read_timeout < read_timeout, (
@@ -134,6 +139,7 @@ class USB(IOBase):
         (specified by the `write_timeout` attribute).
     """
 
+    require_live_io()
     if self.dev is None or self.read_endpoint is None:
       raise RuntimeError(f"USB device for '{self.human_readable_device_name}' is not connected.")
 
@@ -249,6 +255,7 @@ class USB(IOBase):
       endpoint: The endpoint address to read from. If `None`, use the configured read endpoint.
     """
 
+    require_live_io()
     if self.dev is None or self.read_endpoint is None:
       raise RuntimeError(f"USB device for '{self.human_readable_device_name}' is not connected.")
 
@@ -314,6 +321,7 @@ class USB(IOBase):
     max_duration: float = 1,
   ) -> None:
     """Discard queued input from an endpoint until no packet arrives before the timeout."""
+    require_live_io()
     if self.dev is None or self.read_endpoint is None:
       raise RuntimeError(f"USB device for '{self.human_readable_device_name}' is not connected.")
 
@@ -333,6 +341,7 @@ class USB(IOBase):
     """Get a list of available devices that match the specified vendor and product IDs, and serial
     number and device_address if specified."""
 
+    require_live_io()
     found_devices = libusb_package.find(
       idVendor=self._id_vendor,
       idProduct=self._id_product,
@@ -506,6 +515,7 @@ class USB(IOBase):
   async def setup(self, empty_buffer=True):
     """Initialize the USB connection to the machine."""
 
+    require_live_io()
     if self.dev is not None:
       # previous setup did not properly finish,
       # or we are re-initializing the device.
@@ -633,11 +643,11 @@ class USBValidator(USB):
       and next_command.device_id == self._unique_id
       and next_command.action == "write"
     ):
-      raise ValidationError("next command is not write")
+      raise replay_error(self.cr, "next command is not write")
     decoded = data.decode("unicode_escape", errors="backslashreplace")
     if not next_command.data == decoded:
       align_sequences(expected=next_command.data, actual=decoded)
-      raise ValidationError("Data mismatch: difference was written to stdout.")
+      raise replay_error(self.cr, "Data mismatch: difference was written to stdout.")
 
   async def read(
     self,
@@ -651,7 +661,7 @@ class USBValidator(USB):
       and next_command.device_id == self._unique_id
       and next_command.action == "read"
     ):
-      raise ValidationError("next command is not read")
+      raise replay_error(self.cr, "next command is not read")
     data = next_command.data.encode()
     if size is not None:
       data = data[:size]
@@ -681,7 +691,7 @@ class USBValidator(USB):
       and next_command.device_id == self._unique_id
       and next_command.action == "ctrl_transfer_request"
     ):
-      raise ValidationError("next command is not ctrl_transfer_request")
+      raise replay_error(self.cr, "next command is not ctrl_transfer_request")
 
     if not next_command.data == self._serialize_ctrl_transfer_request(
       bmRequestType, bRequest, wValue, wIndex, data_or_wLength
@@ -692,7 +702,7 @@ class USBValidator(USB):
           bmRequestType, bRequest, wValue, wIndex, data_or_wLength
         ),
       )
-      raise ValidationError("Data mismatch: difference was written to stdout.")
+      raise replay_error(self.cr, "Data mismatch: difference was written to stdout.")
 
     next_command = USBCommand(**self.cr.next_command())
     if not (
@@ -700,5 +710,5 @@ class USBValidator(USB):
       and next_command.device_id == self._unique_id
       and next_command.action == "ctrl_transfer_response"
     ):
-      raise ValidationError("next command is not ctrl_transfer_response")
+      raise replay_error(self.cr, "next command is not ctrl_transfer_response")
     return bytearray(map(int, next_command.data.split()))
