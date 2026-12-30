@@ -88,6 +88,15 @@ class TestVolumeTracker(unittest.TestCase):
     tracker.rollback()
     self.assertEqual(seen, [40, 60])
 
+  def test_invalid_amounts_preserve_state(self):
+    """Reject invalid amounts without mutating committed or pending volume."""
+    tracker = VolumeTracker("test", 100, 50)
+    for amount in (-1, float("nan"), float("inf"), float("-inf")):
+      for method in (tracker.add_liquid, tracker.remove_liquid, tracker.set_volume):
+        with self.subTest(amount=amount, method=method), self.assertRaises(ValueError):
+          method(amount)
+    self.assertEqual((tracker.volume, tracker.pending_volume), (50, 50))
+
 
 class TestTrackingContexts(unittest.IsolatedAsyncioTestCase):
   async def test_tracking_overrides_are_task_local(self):
@@ -143,3 +152,21 @@ class TestTrackingReachesThreads(unittest.TestCase):
     finally:
       set_tip_tracking(False)
       set_volume_tracking(False)
+
+
+def test_unknown_notifies_observers():
+  tracker = VolumeTracker("test", 100, 60)
+  states = []
+  tracker.register_callback(lambda: states.append(tracker.serialize()))
+  tracker.remove_liquid(10)
+  tracker.mark_unknown()
+  assert states[-1] == tracker.serialize()
+
+
+def test_over_capacity_set_is_atomic():
+  import pytest
+
+  tracker = VolumeTracker("test", 100, 60)
+  with pytest.raises(ValueError):
+    tracker.set_volume(150)
+  assert tracker.get_used_volume() == 60

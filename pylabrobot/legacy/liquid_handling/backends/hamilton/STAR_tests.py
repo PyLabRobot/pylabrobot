@@ -1091,6 +1091,8 @@ class TestSTARLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
     assert self.plate.lid is not None
     self.plate.lid.unassign()
     well = self.plate.get_item("A1")
+    # Give the simulated source more capacity than the tip to isolate the tip limit.
+    well.tracker.max_volume = 500
     # a peak exactly at the tip's maximal volume is allowed; just above it is rejected (>)
     well.tracker.set_volume(400)
     await self.lh.aspirate([well], vols=[360], disable_volume_correction=[True])
