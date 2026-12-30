@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import socket
 import unittest
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -193,11 +195,23 @@ async def pump_system():
     await server.stop()
 
 
+def _probe_interface(host: str) -> None:
+  """Only skip an unavailable optional loopback alias."""
+  with socket.socket() as probe:
+    try:
+      probe.bind((host, 0))
+    except OSError as error:
+      if host == "127.0.0.2" and error.errno == errno.EADDRNOTAVAIL:
+        raise unittest.SkipTest(f"no interface at {host}") from error
+      raise
+
+
 class DeviceCapabilityTests(unittest.IsolatedAsyncioTestCase):
   async def test_server_listens_on_the_requested_host(self) -> None:
     """Connect through both a wildcard listener and an explicitly selected interface."""
     for host, target in (("0.0.0.0", "127.0.0.1"), ("127.0.0.2", "127.0.0.2")):
       with self.subTest(host=host):
+        _probe_interface(host)
         backend = StatusDevice("incubator-01", "IncubatorSimulator")
         server = DeviceServer(backend, host=host)
         await server.start()
