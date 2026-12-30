@@ -472,3 +472,20 @@ class MFXCarrierTests(unittest.TestCase):
     assert len(mfx_carrier.sites) == 5
     for i in range(5):
       assert mfx_carrier.sites[i].name == f"MFX_TIP_module_{i + 1}"
+
+
+class CarrierSiteAssignmentTests(unittest.TestCase):
+  def test_a_new_site_is_added_without_reassigning(self):
+    carrier: Carrier = Carrier(name="carrier", size_x=100, size_y=100, size_z=10)
+    site = ResourceHolder(name="site", size_x=10, size_y=10, size_z=1)
+    carrier.assign_child_resource(site, location=Coordinate(1, 2, 3), reassign=False)
+    self.assertIs(carrier[0], site)
+
+  def test_an_occupied_site_index_is_refused_without_reassigning(self):
+    carrier: Carrier = Carrier(name="carrier", size_x=100, size_y=100, size_z=10)
+    carrier.assign_child_resource(
+      ResourceHolder(name="site", size_x=10, size_y=10, size_z=1), location=Coordinate.zero()
+    )
+    other = ResourceHolder(name="other", size_x=10, size_y=10, size_z=1)
+    with self.assertRaises(ValueError):
+      carrier.assign_child_resource(other, location=Coordinate.zero(), reassign=False, spot=0)
