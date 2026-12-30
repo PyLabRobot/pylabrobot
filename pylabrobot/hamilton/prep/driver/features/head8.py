@@ -36,7 +36,10 @@ from typing import (
   cast,
 )
 
-from pylabrobot.hamilton.liquid_class_resolver import get_volumes_and_classes
+from pylabrobot.hamilton.liquid_class_resolver import (
+  check_volume_arguments,
+  get_volumes_and_classes,
+)
 from pylabrobot.hamilton.liquid_classes import HamiltonLiquidClass
 from pylabrobot.hamilton.transport.tcp.packets import Address
 from pylabrobot.legacy.liquid_handling.errors import ChannelizedError
@@ -512,6 +515,19 @@ class Head8:
   def _require_mounted_tip(self) -> Tip:
     return self._require_mounted_tips()[0]
 
+  def _check_tip_column(self, spots: Sequence[TipSpot]) -> None:
+    """Require all spots to match one fixed head position on this deck."""
+    deck = self._require_deck()
+    ref = spots[0].get_location_wrt(deck, "c", "c", "t")
+    for i, spot in enumerate(spots):
+      pos = spot.get_location_wrt(deck, "c", "c", "t")
+      if (
+        spot.parent is not spots[0].parent
+        or max(abs(pos.x - ref.x), abs(pos.z - ref.z), abs(pos.y - ref.y + i * PROBE_PITCH_MM))
+        > _PROBE_POS_TOLERANCE_MM
+      ):
+        raise ValueError("Expected a single ordered tip column at probe pitch")
+
   async def pick_up_tips(
     self,
     tip_spots: Sequence[TipSpot],
@@ -557,7 +573,14 @@ class Head8:
     for ch in use_channels:
       if self.shaft(ch).has_tip():
         raise RuntimeError(f"Channel {ch} already has a tip")
+    self._check_tip_column(tip_spots)
     tips = [s.tip_for_pickup() for s in tip_spots]
+    if any(
+      (t.maximal_volume, t.get_size_z(), t.fitting_depth, t.has_filter)
+      != (tips[0].maximal_volume, tips[0].get_size_z(), tips[0].fitting_depth, tips[0].has_filter)
+      for t in tips
+    ):
+      raise ValueError("Use compatible tips across a column")
     ref_spot = tip_spots[0]
     tip = tips[0]
     rack = ref_spot.parent
@@ -699,6 +722,10 @@ class Head8:
     spots = [d for d in destinations if isinstance(d, TipSpot)]
     if len({id(spot) for spot in spots}) != len(spots):
       raise ValueError("each tip must go into a spot of its own")
+    if spots:
+      if len(spots) != NUM_PROBES:
+        raise ValueError("Cannot combine a tip column and waste")
+      self._check_tip_column(spots)
     for spot in spots:
       if spot.tracks_tips and spot.tip is not None:
         raise HasTipError(f"{spot.name} already holds a tip")
@@ -945,6 +972,14 @@ class Head8:
         f"{op} requires 1 container or {NUM_PROBES} wells, got {len(containers_list)}"
       )
     self._resolve_probe_positions(containers_list)
+    deck = self._require_deck()
+    reference = containers_list[0].get_location_wrt(deck, "c", "c", "cavity_bottom")
+    for well in containers_list[1:]:
+      position = well.get_location_wrt(deck, "c", "c", "cavity_bottom")
+      if (
+        max(abs(position.x - reference.x), abs(position.z - reference.z)) > _PROBE_POS_TOLERANCE_MM
+      ):
+        raise ValueError("Wells must share one column and reference height")
     resource_name = (
       containers_list[0].parent.name
       if containers_list[0].parent is not None
@@ -1410,6 +1445,12 @@ class Head8:
       raise ValueError(
         "disable_volume_correction sends the volume as given; a class would correct it"
       )
+    check_volume_arguments(
+      None if disable_volume_correction else [volume],
+      [volume] if disable_volume_correction else None,
+      given,
+      "moved",
+    )
     liquid, piston, classes = get_volumes_and_classes(
       containers,
       list(range(NUM_PROBES)),
