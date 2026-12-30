@@ -118,13 +118,28 @@ class AgrowPumpArray:
 
   async def stop(self):
     logger.info("[Agrow %s addr=%s] stopping", self.port, self.address)
-    for pump in self.pump_index_to_address:
-      await self.write_speed(pump, 0)
-    if self._keep_alive_thread is not None:
-      self._keep_alive_thread_active = False
-      self._keep_alive_thread.join()
-    self.modbus.close()
-    assert not self.modbus.connected, "Modbus failing to disconnect"
+    failure: Optional[BaseException] = None
+    self._keep_alive_thread_active = False
+    try:
+      for pump in self.pump_index_to_address:
+        try:
+          await self.write_speed(pump, 0)
+        except (Exception, asyncio.CancelledError) as error:
+          logger.exception("Failed to stop channel %s", pump)
+          if failure is None or isinstance(error, asyncio.CancelledError):
+            failure = error
+    finally:
+      try:
+        if self._keep_alive_thread is not None:
+          await asyncio.to_thread(self._keep_alive_thread.join, 2.0)
+          if self._keep_alive_thread.is_alive() and failure is None:
+            failure = TimeoutError("Pump keep-alive did not exit")
+      finally:
+        self.modbus.close()
+    if failure is not None:
+      raise failure
+    if self.modbus.connected:
+      raise RuntimeError("Modbus failing to disconnect")
 
   async def write_speed(self, channel: int, speed: int):
     if speed not in range(101):
