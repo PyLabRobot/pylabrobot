@@ -186,11 +186,17 @@ class TipSpot(Resource):
     return tip
 
   def _get_next_tip_name(self) -> str:
-    """Generate a unique name for the next tip originating from this spot."""
+    """Generate a unique name for the next tip originating from this spot.
 
-    name = f"{self.name}#{self._tip_counter}"
-    self._tip_counter += 1
-    return name
+    A name already in this spot's tree is passed over: a tip loaded from saved state keeps the name
+    it was saved with, which a spot counting from zero would otherwise give out again.
+    """
+    root = self.get_root()
+    while True:
+      name = f"{self.name}#{self._tip_counter}"
+      self._tip_counter += 1
+      if not root.has_resource(name):
+        return name
 
   def make_tip(self) -> Tip:
     """Create a new tip instance for this spot and assign it a unique name."""
