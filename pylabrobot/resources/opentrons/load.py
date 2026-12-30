@@ -2,6 +2,7 @@ import json
 import math
 import os
 import urllib.request
+from pathlib import Path
 from typing import Dict, List, cast
 
 from pylabrobot.resources import Coordinate, Tip, TipSpot
@@ -19,7 +20,11 @@ def _download_file(url: str, local_path: str) -> bytes:
 
 
 def _download_ot_resource_file(ot_name: str, force_download: bool):
-  """Download an Opentrons tip rack definition file from GitHub.
+  """Load an Opentrons labware definition.
+
+  Set PLR_OT_LABWARE_DIR to a folder of <load_name>.json files for strictly
+  offline use. Missing definitions raise FileNotFoundError in that mode.
+  Unset it to allow downloads and refresh requests.
 
   Args:
     ot_name: The name of the tip rack, like "opentrons_96_tiprack_300ul".
@@ -27,6 +32,14 @@ def _download_ot_resource_file(ot_name: str, force_download: bool):
   Returns:
     The labware definition as a dictionary.
   """
+  local = os.environ.get("PLR_OT_LABWARE_DIR")
+  if local:
+    if not ot_name or "/" in ot_name or "\\" in ot_name or ":" in ot_name:
+      raise ValueError("Expected a single labware load name")
+    if force_download:
+      raise ValueError("Cannot force a download with PLR_OT_LABWARE_DIR set")
+    path_local = Path(local).expanduser() / f"{ot_name}.json"
+    return json.loads(path_local.read_text(encoding="utf-8"))
   url = f"https://raw.githubusercontent.com/Opentrons/opentrons/5b51a98ce736b2bb5aff780bf3fdf91941a038fa/shared-data/labware/definitions/2/{ot_name}/1.json"
   if os.path.exists("/tmp"):
     path = f"/tmp/{ot_name}.json"  # only works with linux/mac systems
