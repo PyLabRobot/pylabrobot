@@ -71,15 +71,19 @@ class Shaker(ResourceHolder, Machine):
     """
     if self.backend.supports_locking:
       await self.backend.lock_plate()
-    await self.backend.start_shaking(speed=speed, **backend_kwargs)
-
-    if duration is None:
-      return
-
-    await asyncio.sleep(duration)
-    await self.backend.stop_shaking()
-    if self.backend.supports_locking:
-      await self.backend.unlock_plate()
+    running = False
+    try:
+      await self.backend.start_shaking(speed=speed, **backend_kwargs)
+      running = True
+      if duration is not None:
+        await asyncio.sleep(duration)
+    finally:
+      if not running or duration is not None:
+        # A cancelled start can already have reached the device. Keep the latch
+        # closed if stopping fails.
+        await self.backend.stop_shaking()
+        if self.backend.supports_locking:
+          await self.backend.unlock_plate()
 
   @evented_operation("shaker.stop_shaking", _stop_shaking_event_context)
   async def stop_shaking(self, **backend_kwargs):
