@@ -189,7 +189,8 @@ def _position_channels_tight(
 
 def _centers_to_offsets(centers: List[float], resource: Resource) -> List[Coordinate]:
   """Convert absolute Y centers to offsets relative to the resource center, sorted back-to-front."""
-  center_y = resource.center().rotated(resource.get_absolute_rotation()).y
+  # The centers are measured from the low Y face of the resource as it stands, however it is turned.
+  center_y = resource.get_absolute_size_y() / 2
   offsets = [Coordinate(x=0, y=c - center_y, z=0) for c in centers]
   offsets.sort(key=lambda o: o.y, reverse=True)
   return offsets
@@ -339,6 +340,15 @@ def compute_channel_offsets(
 
   # Container with no-go zones: distribute across compartments
   if isinstance(resource, Container) and len(resource.no_go_zones) > 0:
+    # Compartments lie along the container's own Y. Turned half way round they still lie along the
+    # channels' axis, mirrored; turned a quarter they lie across it, where no Y offset reaches them.
+    turned = resource.get_absolute_rotation().z % 360
+    if not any(math.isclose(turned, angle, abs_tol=1e-6) for angle in (0, 180, 360)):
+      raise ChannelsDoNotFitError(
+        f"'{resource.name}' has no-go zones and is turned {turned:g} degrees, so its compartments "
+        "do not lie along the channels. Use spread='custom' with manual offsets."
+      )
+    mirrored = math.isclose(turned, 180, abs_tol=1e-6)
     compartments = _get_compartments(resource)
     if not compartments:
       raise ChannelsDoNotFitError(
@@ -437,6 +447,8 @@ def compute_channel_offsets(
         )
       ch_idx += n_a
 
+    if mirrored:
+      offsets = [Coordinate(0, -o.y, 0) for o in offsets]
     offsets.sort(key=lambda o: o.y, reverse=True)
     return offsets
 

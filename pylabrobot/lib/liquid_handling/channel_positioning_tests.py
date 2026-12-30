@@ -17,6 +17,7 @@ from pylabrobot.lib.liquid_handling.errors import ChannelsDoNotFitError
 from pylabrobot.resources.container import Container
 from pylabrobot.resources.coordinate import Coordinate
 from pylabrobot.resources.resource import Resource
+from pylabrobot.resources.rotation import Rotation
 
 
 def _make_container(size_y, no_go_zones=None, name="test"):
@@ -469,3 +470,44 @@ class TestComputeSingleContainerOffsets(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class TestTurnedContainers(unittest.TestCase):
+  """Offsets are from the container's centre along the deck's Y, however the container is turned."""
+
+  def _on_deck(self, turned, no_go_zones=None):
+    deck = Resource("deck", size_x=1000, size_y=1000, size_z=10)
+    container = Container(
+      name="trough", size_x=60.0, size_y=80.0, size_z=40.0, no_go_zones=no_go_zones or []
+    )
+    container.rotation = Rotation(z=turned)
+    deck.assign_child_resource(container, location=Coordinate(300, 300, 0))
+    return container
+
+  def _span(self, container):
+    corners = [container.get_absolute_location(x, y, "b").y for x in "lr" for y in "fb"]
+    return min(corners), max(corners)
+
+  def test_channels_stay_inside_at_every_quarter_turn(self):
+    for turned in (0, 90, 180, 270):
+      for spread in ("wide", "tight"):
+        with self.subTest(turned=turned, spread=spread):
+          container = self._on_deck(turned)
+          centre = container.get_absolute_location("c", "c", "b").y
+          low, high = self._span(container)
+          offsets = compute_channel_offsets(container, 4, spread=spread)
+          for offset in offsets:
+            self.assertTrue(low + 2 <= centre + offset.y <= high - 2)
+          self.assertAlmostEqual(sum(offset.y for offset in offsets), 0.0, places=6)
+
+  def test_half_turned_compartments_are_mirrored(self):
+    zone = [(Coordinate(0, 20, 0), Coordinate(60, 26, 40))]
+    straight = compute_channel_offsets(self._on_deck(0, zone), 3, spread="wide")
+    mirrored = compute_channel_offsets(self._on_deck(180, zone), 3, spread="wide")
+    self.assertEqual([o.y for o in mirrored], sorted((-o.y for o in straight), reverse=True))
+
+  def test_quarter_turned_compartments_are_refused(self):
+    zone = [(Coordinate(0, 20, 0), Coordinate(60, 26, 40))]
+    for turned in (90, 270):
+      with self.subTest(turned=turned), self.assertRaises(ChannelsDoNotFitError):
+        compute_channel_offsets(self._on_deck(turned, zone), 3, spread="wide")
