@@ -693,7 +693,7 @@ class Resource(SerializableMixin):
     :meth:`~Resource.register_did_unassign_resource_callback` will be called.
     """
 
-    if resource not in self.children:
+    if not any(child is resource for child in self.children):
       raise ValueError(
         f"Resource with name '{resource.name}' is not a child of this resource ('{self.name}')."
       )
