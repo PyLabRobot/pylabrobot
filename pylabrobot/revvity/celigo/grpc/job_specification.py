@@ -52,9 +52,12 @@ class JobSpecification:
     return 0
 
   def calculate_storage_reservation(self) -> int:
-    """Calculate the byte reservation for pixels and encoding overhead."""
+    """Calculate the byte reservation for pixels and encoding overhead.
+
+    A fast PNG encode of incompressible pixels is about 6% larger than the pixels, so 10% is kept.
+    """
     raw = self.width * self.height * 2
-    return self.frame_count * (raw + raw // 50 + 65536)
+    return self.frame_count * (raw + raw // 10 + 65536)
 
   def to_proto(self) -> pb.CeligoJobSpecification:
     value = pb.CeligoJobSpecification(width=self.width, height=self.height)
