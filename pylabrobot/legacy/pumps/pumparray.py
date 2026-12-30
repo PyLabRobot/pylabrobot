@@ -127,8 +127,10 @@ class PumpArray(Machine):
     if duration < 0:
       raise ValueError("Duration must be positive.")
     await self.run_continuously(speed=speed, use_channels=use_channels)
-    await asyncio.sleep(duration)
-    await self.run_continuously(speed=0, use_channels=use_channels)
+    try:
+      await asyncio.sleep(duration)
+    finally:
+      await self.run_continuously(speed=0, use_channels=use_channels)
 
   async def pump_volume(
     self,

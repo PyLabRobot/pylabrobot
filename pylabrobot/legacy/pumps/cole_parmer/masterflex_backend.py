@@ -61,7 +61,7 @@ class MasterflexBackend(PumpBackend):
   async def send_command(self, command: str):
     command = "\x02P02" + command + "\x0d"
     await self.io.write(command.encode())
-    return self.io.read()
+    return await self.io.read()
 
   async def run_revolutions(self, num_revolutions: float):
     num_revolutions = round(num_revolutions, 2)
@@ -70,7 +70,7 @@ class MasterflexBackend(PumpBackend):
 
   async def run_continuously(self, speed: float):
     if speed == 0:
-      self.halt()
+      await self.halt()
       return
 
     direction = "+" if speed > 0 else "-"
