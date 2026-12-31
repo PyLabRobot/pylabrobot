@@ -1,50 +1,26 @@
 from typing import Optional
 
-from pylabrobot.io.capture import CaptureReader, capturer
-from pylabrobot.io.command_line import CommandLineTransport, CommandLineValidator
-from pylabrobot.io.ftdi import FTDI, FTDIValidator
-from pylabrobot.io.hid import HID, HIDValidator
-from pylabrobot.io.serial import Serial, SerialValidator
-from pylabrobot.io.usb import USB, USBValidator
+from pylabrobot.io.capture import CaptureReader, get_capture_or_validation_active
 
 cr: Optional[CaptureReader] = None
 
 
-def validate(capture_file: str):
-  """Start validation against a capture file.
-
-  Args:
-    capture_file: path to the capture file. Generate with start_capture.
-  """
-
-  if capturer.capture_active:
-    raise RuntimeError("Cannot validate while capture is active")
-
+def validate(capture_file: str) -> CaptureReader:
+  """Start replay with explicitly configured validators. Live transports fail closed."""
   global cr
+  if get_capture_or_validation_active():
+    raise RuntimeError("Capture or validation already active")
   cr = CaptureReader(path=capture_file)
-
-  def _replace_io(obj):
-    io2v = {
-      USB: USBValidator,
-      Serial: SerialValidator,
-      FTDI: FTDIValidator,
-      HID: HIDValidator,
-      CommandLineTransport: CommandLineValidator,
-    }
-    if not hasattr(obj, "io"):
-      return False
-    if obj.io.__class__ in io2v:
-      obj.io = io2v[obj.io.__class__](**obj.io.serialize(), cr=cr)
-    elif obj.io.__class__ in io2v.values():
-      obj.io.cr = cr
-    else:
-      return False
-    return True
-
   cr.start()
+  return cr
 
 
-def end_validation():
+def end_validation() -> None:
+  """Check replay completion and always release the validation session."""
+  global cr
   if cr is None:
     raise RuntimeError("Validation not started")
-  cr.done()
+  try:
+    cr.done()
+  finally:
+    cr = None

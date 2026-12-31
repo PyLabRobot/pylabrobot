@@ -5,7 +5,7 @@ import logging
 import socket
 from typing import Optional
 
-from pylabrobot.io.capture import capturer, get_capture_or_validation_active
+from pylabrobot.io.capture import capturer, get_capture_or_validation_active, require_live_io
 from pylabrobot.io.io import IOBase
 from pylabrobot.io.socket import SocketCommand
 from pylabrobot.io.validation_utils import LOG_LEVEL_IO
@@ -45,6 +45,7 @@ class UDP(IOBase):
 
   async def setup(self) -> None:
     """Open a nonblocking IPv4 socket and select its peer."""
+    require_live_io()
     if self._socket is not None:
       return
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -78,6 +79,7 @@ class UDP(IOBase):
 
   async def write(self, data: bytes, timeout: Optional[float] = None) -> None:
     """Send one nonempty IPv4 datagram and record it, without retransmission."""
+    require_live_io()
     if not 1 <= len(data) <= 65507:
       raise ValueError("UDP data must contain 1–65507 bytes")
     async with self._write_lock:
@@ -92,6 +94,7 @@ class UDP(IOBase):
 
   async def read(self, timeout: Optional[float] = None) -> bytes:
     """Receive exactly one datagram, including empty datagrams, without truncation."""
+    require_live_io()
     async with self._read_lock:
       if self._socket is None:
         raise RuntimeError("UDP socket is closed; call setup() first")
