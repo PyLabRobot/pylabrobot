@@ -90,7 +90,7 @@ class HostConfirmationTests(HIDTestCase):
       )
     )
     try:
-      first = await asyncio.wait_for(self.entered.get(), 1)
+      first = await asyncio.wait_for(self.entered.get(), self.WAIT_LIMIT)
       self.assertEqual((first.processing_slot, first.loading_slot), (7, 2))
       self.assertEqual(self.flex.state, "waiting")
       self.assertNotIn("MOR 6", self.commands)
@@ -103,12 +103,12 @@ class HostConfirmationTests(HIDTestCase):
         await self.flex.initialize()
         self.flex.reconcile_inventory()
       self.release.set()
-      second = await asyncio.wait_for(self.entered.get(), 1)
+      second = await asyncio.wait_for(self.entered.get(), self.WAIT_LIMIT)
       self.assertEqual((second.processing_slot, second.loading_slot), (6, 1))
       self.assertNotIn('TXT "next"', self.commands)
       self.assertFalse(any(c.startswith("PAU") for c in self.commands))
       self.release.set()
-      result = await asyncio.wait_for(task, 1)
+      result = await asyncio.wait_for(task, self.WAIT_LIMIT)
       self.assertEqual(result.host_confirmations, 2)
     finally:
       if not task.done():
@@ -180,17 +180,17 @@ class HostConfirmationTests(HIDTestCase):
             handle_action=self.confirm,
           )
         )
-        await asyncio.wait_for(self.entered.get(), 1)
+        await asyncio.wait_for(self.entered.get(), self.WAIT_LIMIT)
         if failure == "abort":
           await self.flex.abort()
         elif failure == "stop":
-          await asyncio.wait_for(self.flex.stop(), 1)
+          await asyncio.wait_for(self.flex.stop(), self.WAIT_LIMIT)
         elif failure == "disconnect":
           self.incoming.put_nowait(OSError("unplugged"))
         else:
           task.cancel()
         with self.assertRaises((FlexError, asyncio.CancelledError)):
-          await asyncio.wait_for(task, 1)
+          await asyncio.wait_for(task, self.WAIT_LIMIT)
         self.release.set()
         self.assertTrue(self.cancelled.is_set())
         self.assertNotIn("MOR 6", self.commands[before:])
@@ -209,7 +209,7 @@ class HostConfirmationTests(HIDTestCase):
       await self.wait_sent("MOR 7")
       self.assertTrue(self.entered.empty())
       self.emit("MOR END 0\r\n")
-      await asyncio.wait_for(self.entered.get(), 1)
+      await asyncio.wait_for(self.entered.get(), self.WAIT_LIMIT)
       self.assertEqual(self.flex.processing_slot, 7)
     finally:
       task.cancel()

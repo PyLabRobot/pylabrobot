@@ -5,7 +5,7 @@ import json
 import struct
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from pylabrobot.io import UDP
 
@@ -85,7 +85,7 @@ class IncoUDPTests(unittest.IsolatedAsyncioTestCase):
 
   async def asyncSetUp(self) -> None:
     """Use an asynchronous mock transport for each test."""
-    self.inco = IncoUDP("example.invalid", timeout=0.03)
+    self.inco = IncoUDP("example.invalid")
     self.io = MagicMock(spec=UDP)
     self.inco.io = self.io
     await self.inco.setup()
@@ -248,12 +248,12 @@ class IncoUDPTests(unittest.IsolatedAsyncioTestCase):
       return b""
 
     self.io.read.side_effect = slow_read
-    with self.assertRaises(asyncio.TimeoutError):
+    with patch.object(self.inco, "timeout", 0.03), self.assertRaises(asyncio.TimeoutError):
       await self.inco.call("Valve.Cmd.Dispens", 1000)
     await self.inco.setup()
     started.clear()
     task = asyncio.create_task(self.inco.call("Valve.Cmd.Dispens", 1000))
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 10)
     task.cancel()
     with self.assertRaises(asyncio.CancelledError):
       await task

@@ -5,7 +5,7 @@ import json
 import struct
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from pylabrobot.io import Socket
 
@@ -43,7 +43,7 @@ class IncoTests(unittest.IsolatedAsyncioTestCase):
   """Check packets, stream failures and serialization without a real socket."""
 
   async def asyncSetUp(self) -> None:
-    self.inco = Inco("example.invalid", "CERTUS", timeout=0.1)
+    self.inco = Inco("example.invalid", "CERTUS")
     self.io = MagicMock(spec=Socket)
     self.inco.io = self.io
     await self.inco.setup()
@@ -154,13 +154,13 @@ class IncoTests(unittest.IsolatedAsyncioTestCase):
       return b""
 
     self.io.read_exact.side_effect = slow_read
-    with self.assertRaises(asyncio.TimeoutError):
+    with patch.object(self.inco, "timeout", 0.1), self.assertRaises(asyncio.TimeoutError):
       await self.inco.get_number("State")
     self.io.stop.assert_awaited_once()
     await self.inco.setup()
     waiting.clear()
     task = asyncio.create_task(self.inco.call("Valve.Cmd.Dispens", 1000.0))
-    await waiting.wait()
+    await asyncio.wait_for(waiting.wait(), 10)
     task.cancel()
     with self.assertRaises(asyncio.CancelledError):
       await task
@@ -178,7 +178,7 @@ class IncoTests(unittest.IsolatedAsyncioTestCase):
 
     self.io.read_exact.side_effect = read
     first = asyncio.create_task(self.inco.get_number("One"))
-    await waiting.wait()
+    await asyncio.wait_for(waiting.wait(), 10)
     second = asyncio.create_task(self.inco.get_number("Two"))
     await asyncio.sleep(0)
     self.io.write.assert_awaited_once()

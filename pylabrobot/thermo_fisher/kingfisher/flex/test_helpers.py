@@ -93,6 +93,8 @@ def bdz_bytes(
 class HIDTestCase(unittest.IsolatedAsyncioTestCase):
   """Configure autospecced HID AsyncMocks with deterministic command reply side effects."""
 
+  # A stalled test guard, longer than the simulated device command timeout.
+  WAIT_LIMIT = 10
   io: MagicMock
 
   def complete_transfer(self, action: FlexAction) -> None:
@@ -175,5 +177,5 @@ class HIDTestCase(unittest.IsolatedAsyncioTestCase):
 
   async def wait_sent(self, expected: str) -> None:
     """Synchronize with a transmitted command without arbitrary sleeps."""
-    while await asyncio.wait_for(self.sent.get(), 10) != expected:
+    while await asyncio.wait_for(self.sent.get(), self.WAIT_LIMIT) != expected:
       pass
