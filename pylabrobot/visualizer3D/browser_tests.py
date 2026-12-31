@@ -875,8 +875,12 @@ class SimulationTests(unittest.IsolatedAsyncioTestCase):
         assert isinstance(holder, ResourceHolder)
         plate.unassign()
         holder.assign_child_resource(plate)
+        # Both carriers have positive x coordinates. Wait for the move itself.
+        target = plate.get_absolute_location()
         await browser.settle(
-          "window.plrViewer.worldOf('source_1') && window.plrViewer.worldOf('source_1')[0] > 0", 30
+          f"window.plrViewer.worldOf('source_1')?.every((v, i) => "
+          f"Math.abs(v - [{target.x}, {target.y}, {target.z}][i]) <= 0.25)",
+          30,
         )
         # The arm's position and the last volume travelled before that move, and are read once
         # they are on the page: nothing else is still in flight.

@@ -114,7 +114,7 @@ class ActionTests(HIDTestCase):
       self.assertFalse(entered.is_set())
       self.assertIsNone(self.flex.loading_holder)
       self.emit("MOR END 0\r\n")
-      await asyncio.wait_for(entered.wait(), 1)
+      await asyncio.wait_for(entered.wait(), self.WAIT_LIMIT)
       self.assertIs(self.flex.carousel[2].resource, self.a)
       self.assertNotIn('TXT "phase A"', self.commands)
       self.assertFalse(self.flex.inventory_verified)
@@ -234,9 +234,13 @@ class ActionTests(HIDTestCase):
           return True
 
         task = asyncio.create_task(
-          self.flex.run_protocol(self.bound, handle_action=interrupted, operator_timeout=0.03)
+          self.flex.run_protocol(
+            self.bound,
+            handle_action=interrupted,
+            operator_timeout=0.03 if failure == "timeout" else self.WAIT_LIMIT,
+          )
         )
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), self.WAIT_LIMIT)
         if failure == "cancel":
           task.cancel()
         elif failure == "abort":
@@ -244,7 +248,9 @@ class ActionTests(HIDTestCase):
         elif failure == "disconnect":
           self.incoming.put_nowait(OSError("disconnected"))
         with self.assertRaises(
-          (FlexError, RuntimeError, asyncio.TimeoutError, asyncio.CancelledError)
+          asyncio.TimeoutError
+          if failure == "timeout"
+          else (FlexError, RuntimeError, asyncio.CancelledError)
         ):
           await task
         self.assertIs(self.flex.carousel[2].resource, self.a)

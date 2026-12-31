@@ -32,9 +32,7 @@ class CertusFlexTests(unittest.IsolatedAsyncioTestCase):
   """Check recovered device commands, completion barriers, and failures."""
 
   def setUp(self) -> None:
-    self.device = CertusFlex(
-      "example.invalid", target="CERTUS", head="flex5", timeout=0.03, poll_interval=0.001
-    )
+    self.device = CertusFlex("example.invalid", target="CERTUS", head="flex5", poll_interval=0.001)
     self.inco = MagicMock(spec=Inco)
     self.device._inco = self.inco
 
@@ -139,7 +137,7 @@ class CertusFlexTests(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(CertusFlexError):
       await self.device.move_to(1, 2, 3)
     self.numbers({POSITION + ".Prop.State": [4, 5]})
-    with self.assertRaises(asyncio.TimeoutError):
+    with patch.object(self.device, "timeout", 0.03), self.assertRaises(asyncio.TimeoutError):
       await self.device.move_to(1, 2, 3)
     self.assertEqual(self.inco.call.await_count, 2)
 
@@ -210,7 +208,10 @@ class CertusFlexTests(unittest.IsolatedAsyncioTestCase):
       {path + ".Prop.State": [4.0] for path in (ROOT, POSITION, PRESSURE, HEAD, VALVE)}
       | {HEAD + ".Prop.SyncValves": [0.0]}
     )
-    with self.assertRaisesRegex(asyncio.TimeoutError, "do not retry"):
+    with (
+      patch.object(self.device, "timeout", 0.03),
+      self.assertRaisesRegex(asyncio.TimeoutError, "do not retry"),
+    ):
       await self.device.valves[0].dispense_for(0.001)
     self.assertEqual(self.inco.call.await_count, 2)
 
@@ -303,7 +304,7 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
 
   def setUp(self) -> None:
     """Supply ready modules, regulated pressure, and a ten-second prime limit."""
-    self.device = CertusFlex("example.invalid", head="flex8_angled", timeout=0.1)
+    self.device = CertusFlex("example.invalid", head="flex8_angled")
     self.inco = MagicMock(spec=Inco)
     self.device._inco = self.inco
 
@@ -483,7 +484,7 @@ class MaintenanceTests(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(asyncio.CancelledError):
       await task
     self.assertEqual(self.inco.call.await_count, 6)
-    await asyncio.wait_for(self.device._operation_lock.acquire(), 0.1)
+    await asyncio.wait_for(self.device._operation_lock.acquire(), 10)
     self.device._operation_lock.release()
 
   async def test_clean_cycle_excludes_other_motion(self) -> None:

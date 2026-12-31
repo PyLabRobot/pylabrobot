@@ -66,7 +66,7 @@ class PauseTests(HIDTestCase):
       self.assertFalse(task.done())
       self.assertNotIn('TXT "addition"', self.commands)
       self.emit("PAU END 0\r\n")
-      result = await asyncio.wait_for(task, 1)
+      result = await asyncio.wait_for(task, self.WAIT_LIMIT)
       self.assertEqual(result.host_confirmations, 2)
     finally:
       task.cancel()
@@ -92,7 +92,7 @@ class PauseTests(HIDTestCase):
       )
     )
     try:
-      prompt = await asyncio.wait_for(entered.get(), 1)
+      prompt = await asyncio.wait_for(entered.get(), self.WAIT_LIMIT)
       self.assertEqual(prompt.loading_slot, 1)
       self.assertEqual(prompt.additions[0].volume, 50)
       self.assertEqual(prompt.additions[0].reagent_name, "water")
@@ -100,7 +100,7 @@ class PauseTests(HIDTestCase):
       self.assertNotIn('TXT "addition"', self.commands)
       self.assertFalse(any(c.startswith("PAU") for c in self.commands))
       release.set()
-      result = await asyncio.wait_for(task, 1)
+      result = await asyncio.wait_for(task, self.WAIT_LIMIT)
       self.assertEqual(result.host_confirmations, 3)
     finally:
       task.cancel()
@@ -133,7 +133,7 @@ class PauseTests(HIDTestCase):
         self.assertEqual(self.commands.count("MOH 630 200 0 3000 0"), count)
         self.assertNotIn('TXT "finished"', self.commands)
         self.emit("WAI END 0\r\n")
-      result = await asyncio.wait_for(task, 1)
+      result = await asyncio.wait_for(task, self.WAIT_LIMIT)
       self.assertEqual(result.completed_commands, 7)
       self.assertEqual(result.host_confirmations, 0)
     finally:

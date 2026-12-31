@@ -218,12 +218,16 @@ class OperatorTests(HIDTestCase):
 
         self.provider.request.side_effect = pending
         task = asyncio.create_task(
-          self.flex.run_protocol(self.bound, handle_action=self.manual, operator_timeout=0.03)
+          self.flex.run_protocol(
+            self.bound,
+            handle_action=self.manual,
+            operator_timeout=self.WAIT_LIMIT if cancel else 0.03,
+          )
         )
-        await asyncio.wait_for(entered.wait(), 1)
+        await asyncio.wait_for(entered.wait(), self.WAIT_LIMIT)
         if cancel:
           task.cancel()
-        with self.assertRaises((asyncio.CancelledError, asyncio.TimeoutError)):
+        with self.assertRaises(asyncio.CancelledError if cancel else asyncio.TimeoutError):
           await task
         self.assertTrue(cancelled.is_set())
         self.assertIs(self.plate.parent, self.source)
@@ -257,7 +261,7 @@ class OperatorTests(HIDTestCase):
             self.bound,
             handle_action=self.physical_handler,
             acknowledgement="instrument",
-            operator_timeout=0.03,
+            operator_timeout=0.03 if failure == "timeout" else self.WAIT_LIMIT,
           )
         )
         await self.wait_sent('PAU 1 "X17"')
@@ -267,7 +271,9 @@ class OperatorTests(HIDTestCase):
           await self.flex.abort()
         elif failure == "disconnect":
           self.incoming.put_nowait(OSError("USB disconnected"))
-        with self.assertRaises((FlexError, asyncio.TimeoutError, asyncio.CancelledError)):
+        with self.assertRaises(
+          asyncio.TimeoutError if failure == "timeout" else (FlexError, asyncio.CancelledError)
+        ):
           await task
         self.assertIs(self.plate.parent, self.source)
         self.assertIsNone(self.flex.carousel[2].resource)
@@ -291,7 +297,7 @@ class OperatorTests(HIDTestCase):
 
     self.provider.request.side_effect = confirm
     task = asyncio.create_task(self.flex.run_protocol(self.bound, handle_action=self.manual))
-    await asyncio.wait_for(entered.wait(), 1)
+    await asyncio.wait_for(entered.wait(), self.WAIT_LIMIT)
     self.assertIs(self.plate.parent, self.source)
     self.plate.unassign()
     self.destination.assign_child_resource(self.plate)

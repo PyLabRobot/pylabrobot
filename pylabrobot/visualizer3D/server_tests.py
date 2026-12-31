@@ -542,14 +542,16 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     viewer in the same process found its port taken and moved up: the ports drifted by one on
     every restart, and a page served by the earlier viewer kept its stale token forever."""
     facility = empty_facility()
-    first = Viewer3D(facility, open_browser=False, fs_port=FS_PORT, ws_port=WS_PORT)
+    # Choose ports at startup and check reuse of the pair the first viewer actually bound.
+    fs_port, ws_port = free_ports(2)
+    first = Viewer3D(facility, open_browser=False, fs_port=fs_port, ws_port=ws_port)
     await first.start()
-    self.assertEqual((first.fs_port, first.ws_port), (FS_PORT, WS_PORT))
+    bound = first.fs_port, first.ws_port
     await first.stop()
-    second = Viewer3D(facility, open_browser=False, fs_port=FS_PORT, ws_port=WS_PORT)
+    second = Viewer3D(facility, open_browser=False, fs_port=bound[0], ws_port=bound[1])
     await second.start()
     try:
-      self.assertEqual((second.fs_port, second.ws_port), (FS_PORT, WS_PORT))
+      self.assertEqual((second.fs_port, second.ws_port), bound)
     finally:
       await second.stop()
 

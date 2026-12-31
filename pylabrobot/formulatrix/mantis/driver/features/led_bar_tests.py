@@ -457,16 +457,20 @@ class ActionTests(LedBarTestCase):
       await self.bar._show_fill(done=1, total=3)
 
   async def test_the_fill_follows_the_played_wells_across_the_id_wrap(self):
-    with mock.patch.object(led_bar, "FILL_INTERVAL", 0.01):
-      follow = asyncio.create_task(self.bar._follow_fill(well_ends=[32766, 2], total=2))
-      for progress, shown in ((32765, 0), (32767, 1), (3, 2)):
-        self.driver._sequence_progress = progress
-        for _ in range(500):  # until the fill is shown, however slow the runner
-          await asyncio.sleep(0.01)
-          if len(self.states()) >= shown:
-            break
-      follow.cancel()
-      await asyncio.gather(follow, return_exceptions=True)
+    # Advance only between completed polls, including one before the first well ends.
+    self.driver._sequence_progress = 32765
+    progress = iter([32767, 3])
+
+    async def advance(interval: float) -> None:
+      latest = next(progress, None)
+      if latest is None:
+        raise asyncio.CancelledError
+      self.driver._sequence_progress = latest
+
+    with mock.patch.object(led_bar, "asyncio") as clock:
+      clock.sleep = advance
+      with self.assertRaises(asyncio.CancelledError):
+        await self.bar._follow_fill(well_ends=[32766, 2], total=2)
     self.assertEqual(self.states(), [[GREEN] * 10 + [OFF] * 10, GREEN])
 
   async def test_the_dispense_done_blinks_the_full_bar(self):
