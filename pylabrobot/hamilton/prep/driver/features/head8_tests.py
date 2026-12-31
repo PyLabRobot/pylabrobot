@@ -1320,3 +1320,132 @@ def test_move_to_safe_z_raises_the_head_where_it_stands():
     await p.stop()
 
   asyncio.run(_run())
+
+
+@pytest.mark.parametrize("failed", [0, 7])
+@pytest.mark.parametrize("dispensing", [False, True])
+def test_head8_partial_failure_in_a_shared_trough(failed: int, dispensing: bool):
+  """A shared trough sees the seven successful transfers regardless of channel order."""
+  from pylabrobot.legacy.liquid_handling.errors import ChannelizedError
+
+  async def _run() -> None:
+    deck, rack, _, _ = _make_deck()
+    trough = Container("trough", size_x=30, size_y=80, size_z=30, material_z_thickness=1)
+    deck.assign_child_resource(trough, location=Coordinate(100, 100, 0))
+    p = PrepSimulationDriver(deck=deck, declared_configuration_json=RECORDING_PREP_HEAD8)
+    await p.setup()
+    previous = does_volume_tracking()
+    try:
+      assert p.head8 is not None
+      await p.head8.pick_up_tips(rack.column(0))
+      set_volume_tracking(True)
+      tips = p.head8._require_mounted_tips()
+      for tip in tips:
+        tip.tracker.set_volume(10 if dispensing else 0)
+      trough.tracker.set_volume(100)
+      send = p.send_command
+
+      async def partial(command, **kwargs):
+        if isinstance(command, (PrepCmd.MphAspirateNoLldMonitoring2, PrepCmd.MphDispenseNoLld2)):
+          raise ChannelizedError({failed: RuntimeError("channel failed")})
+        return await send(command, **kwargs)
+
+      p.send_command = partial  # type: ignore[method-assign, assignment]
+      method = p.head8.dispense if dispensing else p.head8.aspirate
+      with pytest.raises(ChannelizedError):
+        await method(
+          containers=[trough], volume=10, liquid_height=2, disable_volume_correction=True
+        )
+      assert trough.tracker.get_used_volume() == (170 if dispensing else 30)
+      assert [tip.tracker.get_used_volume() for tip in tips] == [
+        10 if (i == failed) == dispensing else 0 for i in range(8)
+      ]
+    finally:
+      set_volume_tracking(previous)
+      await p.stop()
+
+  asyncio.run(_run())
+
+
+def test_head8_invalid_volume_without_tracking():
+  """Invalid amounts must not reach either command when bookkeeping is off."""
+
+  async def _run() -> None:
+    deck, rack, plate, _ = _make_deck()
+    p = PrepSimulationDriver(deck=deck, declared_configuration_json=RECORDING_PREP_HEAD8)
+    await p.setup()
+    previous = does_volume_tracking()
+    try:
+      assert p.head8 is not None
+      await p.head8.pick_up_tips(rack.column(0))
+      set_volume_tracking(False)
+      captured, _ = _record_send(p)
+      for method in (p.head8.aspirate, p.head8.dispense):
+        for volume in (-1, float("inf"), float("nan")):
+          with pytest.raises(ValueError, match="finite"):
+            await method(containers=plate.column(0), volume=volume, disable_volume_correction=True)
+      assert not captured
+    finally:
+      set_volume_tracking(previous)
+      await p.stop()
+
+  asyncio.run(_run())
+
+
+def test_head8_late_refusal_leaves_no_pending_changes():
+  """A refusal at the sixth well precedes dispatch and leaves all positions untouched."""
+
+  async def _run() -> None:
+    deck, rack, plate, _ = _make_deck()
+    p = PrepSimulationDriver(deck=deck, declared_configuration_json=RECORDING_PREP_HEAD8)
+    await p.setup()
+    previous = does_volume_tracking()
+    try:
+      assert p.head8 is not None
+      await p.head8.pick_up_tips(rack.column(0))
+      set_volume_tracking(True)
+      wells = plate.column(0)
+      for i, well in enumerate(wells):
+        well.tracker.set_volume(0 if i == 5 else 100)
+      captured, _ = _record_send(p)
+      with pytest.raises(TooLittleLiquidError):
+        await p.head8.aspirate(
+          containers=wells, volume=10, liquid_height=2, disable_volume_correction=True
+        )
+      assert not captured
+      for resource in [*wells, *p.head8._require_mounted_tips()]:
+        assert resource.tracker.pending_volume == resource.tracker.volume
+    finally:
+      set_volume_tracking(previous)
+      await p.stop()
+
+  asyncio.run(_run())
+
+
+@pytest.mark.parametrize("mixed_tips", [True, False])
+def test_head8_rejects_mixed_columns_before_motion(mixed_tips):
+  """A single command cannot address two columns."""
+
+  async def run():
+    deck, rack, plate, _ = _make_deck()
+    p = PrepSimulationDriver(deck=deck, declared_configuration_json=RECORDING_PREP_HEAD8)
+    await p.setup()
+    try:
+      assert p.head8 is not None
+      spots, wells = list(rack.column(0)), list(plate.column(0))
+      if mixed_tips:
+        spots[-1] = rack.column(1)[-1]
+      else:
+        await p.head8.pick_up_tips(spots)
+        wells[-1] = plate.column(1)[-1]
+      captured, _ = _record_send(p)
+      with pytest.raises(ValueError, match="column"):
+        if mixed_tips:
+          await p.head8.pick_up_tips(spots)
+        else:
+          await p.head8.aspirate(containers=wells, volume=10, disable_volume_correction=True)
+      assert not captured
+    finally:
+      await p.stop()
+
+  asyncio.run(run())
