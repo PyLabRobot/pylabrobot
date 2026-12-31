@@ -1,3 +1,4 @@
+import asyncio
 import itertools
 import tempfile
 import unittest
@@ -968,6 +969,49 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ValueError):
       await self.lh.dispense96(mixed, 10)
 
+  async def test_transfer_preserves_selected_channel(self):
+    """Each dispense uses the same tip that aspirated the liquid."""
+    await self.lh.pick_up_tips(self.tip_rack["A1"], use_channels=[2])
+    with self.lh.use_channels([2]):
+      await self.lh.transfer(self.plate.get_item("A1"), self.plate["A2:A3"], source_vol=10)
+    self.assertEqual(self.backend.aspirate.call_args.kwargs["use_channels"], [2])
+    self.assertEqual(
+      [c.kwargs["use_channels"] for c in self.backend.dispense.call_args_list], [[2], [2]]
+    )
+
+  async def test_transfer_rejects_mismatched_lists_before_aspiration(self):
+    """A destination requires one value from each supplied list."""
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    cases: list[dict[str, Any]] = [
+      {"target_vols": [5]},
+      {"source_vol": 10, "ratios": [1, 1, 1]},
+      {"source_vol": 10, "dispense_flow_rates": [1]},
+    ]
+    for options in cases:
+      with self.subTest(options=options), self.assertRaises(ValueError):
+        await self.lh.transfer(self.plate.get_item("A1"), self.plate["A2:A3"], **options)
+    self.backend.aspirate.assert_not_called()
+    self.backend.dispense.assert_not_called()
+
+  async def test_duplicate_channels(self):
+    """Operational preconditions must also hold under optimized Python."""
+    with self.assertRaises(ValueError):
+      await self.lh.pick_up_tips(self.tip_rack["A1:B1"], use_channels=[0, 0])
+    self.backend.pick_up_tips.assert_not_called()
+
+  async def test_incompatible_stamp_shape(self):
+    """Reject incompatible plate shapes before moving liquid."""
+    with self.assertRaises(ValueError):
+      await self.lh.stamp(self.plate, Revvity_384_wellplate_28ul_Ub(name="other"), volume=1)
+    self.backend.aspirate96.assert_not_called()
+
+  async def test_transfer_rejects_invalid_components(self):
+    """Invalid destination volumes cannot be hidden by a valid sum."""
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    with self.assertRaises(ValueError):
+      await self.lh.transfer(self.plate.get_item("A1"), self.plate["A2:A3"], target_vols=[-1, 10])
+    self.backend.aspirate.assert_not_called()
+
   async def test_transfer(self):
     t = self.tip_rack.get_item("A1").get_tip()
     self.lh.update_head_state({0: t})
@@ -1063,7 +1107,9 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
   async def test_stamp(self):
     # Simple transfer
     await self.lh.pick_up_tips96(self.tip_rack)  # pick up tips first.
-    await self.lh.stamp(self.plate, self.plate, volume=10)
+    target = cor_96_wellplate_360uL_Fb(name="target")
+    self.deck.assign_child_resource(target, location=Coordinate(300, 100, 0))
+    await self.lh.stamp(self.plate, target, volume=10)
     ts = self.tip_rack.get_all_tips()
 
     self.backend.aspirate96.assert_called_once_with(
@@ -1080,7 +1126,7 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
     )
     self.backend.dispense96.assert_called_once_with(
       dispense=MultiHeadDispensePlate(
-        wells=self.plate.get_all_items(),
+        wells=target.get_all_items(),
         volume=10.0,
         tips=ts,
         offset=Coordinate.zero(),
@@ -1564,6 +1610,174 @@ class TestLiquidHandlerVolumeTracking(unittest.IsolatedAsyncioTestCase):
 
   async def asyncTearDown(self):
     set_volume_tracking(enabled=False)
+
+  async def test_partial_failure_shared_container(self):
+    """Only successful channels contribute to a shared reservoir, in either order."""
+    well = self.single_well_plate.get_item(0)
+    channels = [1, 3]
+    await self.lh.pick_up_tips(self.tip_rack["A1:B1"], use_channels=channels)
+    tips = [self.lh.head[c].get_tip().tracker for c in channels]
+    for aspirating in (True, False):
+      method = self.lh.aspirate if aspirating else self.lh.dispense
+      backend = self.backend.aspirate if aspirating else self.backend.dispense
+      for failed in channels:
+        with self.subTest(aspirating=aspirating, failed=failed):
+          well.tracker.set_volume(100)
+          for tip in tips:
+            tip.set_volume(0 if aspirating else 20)
+          backend.side_effect = ChannelizedError(errors={failed: RuntimeError()})
+          with self.assertRaises(ChannelizedError):
+            await method([well, well], vols=[10, 20], use_channels=channels)
+          moved = 20 if failed == 1 else 10
+          self.assertEqual(well.tracker.volume, 100 - moved if aspirating else 100 + moved)
+          self.assertEqual(sum(t.volume for t in tips), moved if aspirating else 40 - moved)
+          for tracker in [well.tracker, *tips]:
+            self.assertEqual(tracker.pending_volume, tracker.volume)
+
+  async def test_channel_contexts_are_task_local(self):
+    entered, exit_second = asyncio.Event(), asyncio.Event()
+
+    async def overlap():
+      with self.lh.use_channels([2]):
+        entered.set()
+        await exit_second.wait()
+
+    with self.lh.use_channels([1]):
+      task = asyncio.create_task(overlap())
+      await entered.wait()
+      selected = self.lh._default_use_channels
+    exit_second.set()
+    await task
+    self.assertEqual(selected, [1])
+    self.assertIsNone(self.lh._default_use_channels)
+
+  async def test_use_tips_preserves_cancellation_until_reconciled(self):
+    set_volume_tracking(True)
+    self.plate.get_item(0).tracker.set_volume(50)
+    self.backend.aspirate.side_effect = asyncio.CancelledError()
+    with self.assertRaises(asyncio.CancelledError):
+      async with self.lh.use_tips(self.tip_rack["A1"], channels=[2]):
+        await self.lh.aspirate(self.plate["A1"], vols=[10])
+    self.backend.drop_tips.assert_not_awaited()
+    with self.assertRaisesRegex(RuntimeError, "Unknown volume"):
+      await self.lh.discard_tips(use_channels=[2], allow_nonzero_volume=True)
+    self.lh.head[2].get_tip().tracker.set_volume(0)
+    await self.lh.discard_tips(use_channels=[2])
+    self.backend.drop_tips.assert_awaited_once()
+
+  async def test_cancelled_rack_drop_requires_confirmation(self):
+    set_tip_tracking(True)
+    await self.lh.pick_up_tips96(self.tip_rack)
+    self.backend.drop_tips96.side_effect = asyncio.CancelledError()
+    with self.assertRaises(asyncio.CancelledError):
+      await self.lh.drop_tips96(self.tip_rack)
+    self.assertTrue(all(t.has_tip for t in self.lh.head96.values()))
+    with self.assertRaisesRegex(RuntimeError, "reconcile"):
+      await self.lh.drop_tips96(self.tip_rack)
+    self.backend.drop_tips96.side_effect = None
+    self.lh.confirm_head96_state()
+    await self.lh.drop_tips96(self.tip_rack)
+
+  async def test_use_tips_selects_channels(self):
+    async with self.lh.use_tips(self.tip_rack["A1"], channels=[2]):
+      self.assertEqual(self.lh._default_use_channels, [2])
+
+  async def test_head_file_round_trip(self):
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    with tempfile.TemporaryDirectory() as d:
+      self.lh.save_state_to_file(d + "/state.json")
+      self.lh.load_state_from_file(d + "/state.json")
+    self.assertTrue(self.lh.head[0].has_tip)
+
+  async def test_foreign_well_rejected(self):
+    other = TestLiquidHandlerCommands()
+    await other.asyncSetUp()
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    other.plate.get_item(0).tracker.set_volume(100)
+    with self.assertRaises(ValueError):
+      await self.lh.aspirate(other.plate["A1"], vols=[10])
+    self.backend.aspirate.assert_not_awaited()
+
+  async def test_transfer_accumulates_target_capacity(self):
+    set_volume_tracking(True)
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    source, target = self.plate.get_item(0), self.plate.get_item(1)
+    source.tracker.set_volume(100)
+    target.tracker.set_volume(target.tracker.max_volume - 15)
+    with self.assertRaises(TooLittleVolumeError):
+      await self.lh.transfer(source, [target, target], target_vols=[10, 10])
+    self.backend.aspirate.assert_not_awaited()
+
+  async def test_cancelled_rack_pickup_blocks_retry(self):
+    set_tip_tracking(True)
+    self.backend.pick_up_tips96.side_effect = asyncio.CancelledError()
+    with self.assertRaises(asyncio.CancelledError):
+      await self.lh.pick_up_tips96(self.tip_rack)
+    self.assertFalse(any(t.has_tip for t in self.lh.head96.values()))
+    self.assertTrue(all(s.has_tip() for s in self.tip_rack.get_all_items()))
+    with self.assertRaisesRegex(RuntimeError, "reconcile"):
+      await self.lh.pick_up_tips96(self.tip_rack)
+
+  async def test_cancelled_transfer_requires_reconciliation(self):
+    """Discard pending changes, propagate cancellation and guard uncertain volumes."""
+    well = self.plate.get_item(0)
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    tip = self.lh.head[0].get_tip().tracker
+    for aspirating in (True, False):
+      with self.subTest(aspirating=aspirating):
+        well.tracker.set_volume(100)
+        tip.set_volume(10)
+        backend = self.backend.aspirate if aspirating else self.backend.dispense
+        backend.side_effect = asyncio.CancelledError()
+        method = self.lh.aspirate if aspirating else self.lh.dispense
+        with self.assertRaises(asyncio.CancelledError):
+          await method([well], vols=[5])
+        for tracker in (well.tracker, tip):
+          self.assertEqual(tracker.pending_volume, tracker.volume)
+          with self.assertRaises(RuntimeError):
+            tracker.get_used_volume()
+          tracker.set_volume(10)
+          self.assertEqual(tracker.get_used_volume(), 10)
+
+  async def test_head96_settles_under_starting_policy(self):
+    """A settings change on another thread must not strand pending changes."""
+    await self.lh.pick_up_tips96(self.tip_rack)
+    for well in self.plate.get_all_items():
+      well.tracker.set_volume(50)
+
+    async def change_policy(**kwargs):
+      await asyncio.to_thread(set_volume_tracking, False)
+
+    self.backend.aspirate96.side_effect = change_policy
+    try:
+      await self.lh.aspirate96(self.plate, volume=5)
+      self.assertEqual(self.plate.get_item(0).tracker.volume, 45)
+    finally:
+      set_volume_tracking(True)
+
+  async def test_cancelled_head96_requires_reconciliation(self):
+    """A cancelled plate operation leaves both tips and wells uncertain."""
+    await self.lh.pick_up_tips96(self.tip_rack)
+    for aspirating in (True, False):
+      with self.subTest(aspirating=aspirating):
+        for well in self.plate.get_all_items():
+          well.tracker.set_volume(50)
+        for channel in self.lh.head96.values():
+          channel.get_tip().tracker.set_volume(10)
+        backend = self.backend.aspirate96 if aspirating else self.backend.dispense96
+        backend.side_effect = asyncio.CancelledError()
+        method = self.lh.aspirate96 if aspirating else self.lh.dispense96
+        with self.assertRaises(asyncio.CancelledError):
+          await method(self.plate, volume=5)
+        for tracker in (self.plate.get_item(0).tracker, self.lh.head96[0].get_tip().tracker):
+          self.assertEqual(tracker.pending_volume, tracker.volume)
+          with self.assertRaises(RuntimeError):
+            tracker.get_used_volume()
+          state = tracker.serialize()
+          tracker.set_volume(0)
+          tracker.load_state(state)
+          with self.assertRaises(RuntimeError):
+            tracker.get_used_volume()
 
   async def test_dispense_with_volume_tracking(self):
     well = self.plate.get_item("A1")

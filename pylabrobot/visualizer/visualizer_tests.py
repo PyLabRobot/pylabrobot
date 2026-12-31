@@ -352,14 +352,14 @@ class VisualizerCommandTests(unittest.IsolatedAsyncioTestCase):
     """Test that the state_updated method sends the correct event."""
     plate = cor_96_wellplate_360uL_Fb(name="plate_01")
     self.r.assign_child_resource(plate, location=Coordinate(0, 0, 0))
-    plate.set_well_volumes([500] * 96)
+    plate.set_well_volumes([300] * 96)
     await self._wait_for_event("set_state", data_key="plate_01_well_H12")
     self.send_command_mock.assert_called()
     call_args = self.send_command_mock.call_args[1]
     self.assertEqual(call_args["event"], "set_state")
     self.assertEqual(
       call_args["data"]["plate_01_well_H12"]["volume"],
-      500,
+      300,
     )
 
 
