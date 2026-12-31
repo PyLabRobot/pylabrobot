@@ -462,7 +462,8 @@ class LiquidHandler(Resource, Machine):
     state of the liquid handler and all children (the deck)."""
 
     super().load_state(state)
-    head_state = state["head_state"]
+    # a state file holds the channels as strings: JSON object keys always are
+    head_state = {int(c): s for c, s in (state["head_state"] or {}).items()}
     if head_state and self.head == {}:
       # we haven't connected with a backend yet, so we don't know the number of channels.
       # Let's assume that the state accurately describes the number of channels.
@@ -470,7 +471,7 @@ class LiquidHandler(Resource, Machine):
     for channel, tracker_state in head_state.items():
       self.head[channel].load_state(tracker_state)
 
-    head96_state = state.get("head96_state", {})
+    head96_state = {int(c): s for c, s in (state.get("head96_state") or {}).items()}
     if head96_state:
       if self.head96 == {}:
         self.head96 = {c: TipTracker(thing=f"Channel {c}") for c in head96_state}

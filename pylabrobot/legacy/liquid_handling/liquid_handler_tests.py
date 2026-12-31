@@ -968,6 +968,14 @@ class TestLiquidHandlerCommands(unittest.IsolatedAsyncioTestCase):
     with self.assertRaises(ValueError):
       await self.lh.dispense96(mixed, 10)
 
+  async def test_load_state_from_file(self):
+    await self.lh.pick_up_tips(self.tip_rack["A1"])
+    with tempfile.TemporaryDirectory() as directory:
+      path = f"{directory}/state.json"
+      self.lh.save_state_to_file(path)
+      self.lh.load_state_from_file(path)
+    self.assertTrue(self.lh.head[0].has_tip)
+
   async def test_transfer(self):
     t = self.tip_rack.get_item("A1").get_tip()
     self.lh.update_head_state({0: t})
