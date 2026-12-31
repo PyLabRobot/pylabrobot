@@ -1,23 +1,30 @@
 import contextlib
-import sys
+from contextvars import ContextVar
+from typing import Optional
 
-this = sys.modules[__name__]
-this.tip_tracking_enabled = False  # type: ignore
+_tip_tracking_enabled = False
+_tip_tracking_override: ContextVar[Optional[bool]] = ContextVar(
+  "tip_tracking_override", default=None
+)
 
 
 def set_tip_tracking(enabled: bool):
-  this.tip_tracking_enabled = enabled  # type: ignore
+  """Set tracking for the whole process: every thread, task and notebook cell."""
+  global _tip_tracking_enabled
+  _tip_tracking_enabled = enabled
 
 
 def does_tip_tracking() -> bool:
-  return this.tip_tracking_enabled  # type: ignore
+  """Return the process setting, unless the calling context has paused tracking."""
+  override = _tip_tracking_override.get()
+  return _tip_tracking_enabled if override is None else override
 
 
 @contextlib.contextmanager
 def no_tip_tracking():
-  old_value = this.tip_tracking_enabled
-  this.tip_tracking_enabled = False  # type: ignore
+  """Temporarily disable tracking in this context only; sibling tasks keep the process setting."""
+  token = _tip_tracking_override.set(False)
   try:
     yield
   finally:
-    this.tip_tracking_enabled = old_value  # type: ignore
+    _tip_tracking_override.reset(token)
