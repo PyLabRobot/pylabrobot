@@ -185,3 +185,28 @@ class SocketSourceIPTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class TestReadFraming(unittest.IsolatedAsyncioTestCase):
+  async def test_validator_requires_exact_length(self):
+    from pylabrobot.io.errors import ValidationError
+    from pylabrobot.io.socket import SocketValidator
+
+    reader = Mock()
+    io = SocketValidator(reader, "test", "memory", 0)
+    reader.next_command.return_value = dict(
+      device_id=io._unique_id, action="read_exact", data="4142", module="socket"
+    )
+    with self.assertRaises(ValidationError):
+      await io.read_exact(10)
+
+  async def test_validator_reconnect_opens_no_connection(self):
+    from pylabrobot.io.socket import SocketValidator
+
+    io = SocketValidator(Mock(), "test", "memory", 0)
+    with (
+      patch("pylabrobot.io.capture._capture_or_validation_active", True),
+      patch("asyncio.open_connection") as open_connection,
+    ):
+      await io.reconnect()
+    open_connection.assert_not_called()

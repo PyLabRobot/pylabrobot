@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -38,8 +38,9 @@ from pylabrobot.io.capture import (
   Command,
   capturer,
   get_capture_or_validation_active,
+  replay_error,
+  require_live_io,
 )
-from pylabrobot.io.errors import ValidationError
 from pylabrobot.io.validation_utils import LOG_LEVEL_IO, align_sequences
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,7 @@ class HTTPRawCommand(Command):
   request_base64: Optional[str]
   status: int
   response_base64: str
+  response_headers: Dict[str, str] = field(default_factory=dict)
 
 
 class HTTPError(RuntimeError):
@@ -154,7 +156,7 @@ class HTTP:
     headers: Optional[Mapping[str, str]] = None,
     timeout: float = 30.0,
   ):
-    if get_capture_or_validation_active():
+    if get_capture_or_validation_active() and not isinstance(self, HTTPValidator):
       raise RuntimeError("Cannot create a new HTTP object while capture or validation is active")
     if timeout <= 0:
       raise ValueError("timeout must be greater than zero")
@@ -186,6 +188,7 @@ class HTTP:
     return self._request_lock
 
   async def setup(self) -> None:
+    require_live_io()
     if self._executor is None:
       self._executor = ThreadPoolExecutor(max_workers=1)
     if self._request_lock is None:
@@ -232,6 +235,7 @@ class HTTP:
     data: Optional[Dict[str, Any]] = None,
   ) -> Dict[str, Any]:
     """Send a JSON request and return the decoded JSON object, raising on non-2xx."""
+    require_live_io()
     if self._executor is None:
       raise RuntimeError(
         f"HTTP transport for '{self.human_readable_device_name}' is not set up; call setup() first"
@@ -327,6 +331,7 @@ class HTTP:
     Requests are ordered with JSON requests on the same transport. No requests are retried.
     Authentication headers are excluded from logs and captures.
     """
+    require_live_io()
     if self._executor is None:
       raise RuntimeError(
         f"HTTP transport for '{self.human_readable_device_name}' is not set up; call setup() first"
@@ -365,6 +370,11 @@ class HTTP:
       path=path,
       request_base64=base64.b64encode(body).decode("ascii") if body is not None else None,
       status=response.status,
+      response_headers={
+        k.lower(): v
+        for k, v in response.headers.items()
+        if k.lower() in ("location", "content-length")
+      },
       response_base64=base64.b64encode(response.body).decode("ascii"),
     )
 
@@ -416,15 +426,51 @@ class HTTPValidator(HTTP):
       and recorded.action == normalized_method
       and recorded.path == path
     ):
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected http {normalized_method} {path} to {self.base_url}, "
-        f"got {recorded.module} {recorded.action} {recorded.path} to {recorded.device_id}"
+        f"got {recorded.module} {recorded.action} {recorded.path} to {recorded.device_id}",
       )
     if recorded.request != request_json:
       align_sequences(expected=recorded.request or "", actual=request_json or "")
-      raise ValidationError(
-        f"Request body mismatch on {normalized_method} {path}: difference was written to stdout."
+      raise replay_error(
+        self.cr,
+        f"Request body mismatch on {normalized_method} {path}: difference was written to stdout.",
       )
     if recorded.status >= 400:
       raise HTTPError(normalized_method, self._url(path), recorded.status, recorded.response)
     return {} if recorded.response == "" else dict(json.loads(recorded.response))
+
+  async def request_raw(
+    self,
+    method: str,
+    path: str,
+    body: Optional[bytes] = None,
+    *,
+    headers: Optional[Mapping[str, str]] = None,
+    allow_redirects: bool = True,
+  ) -> HTTPResponse:
+    """Return the next recorded raw exchange. Older records have no response headers."""
+    normalized_method = method.upper()
+    request_base64 = base64.b64encode(body).decode("ascii") if body is not None else None
+    command = self.cr.next_command()
+    if not (
+      command.get("module") == "http"
+      and command.get("device_id") == self.base_url
+      and command.get("action") == normalized_method
+      and command.get("path") == path
+      and "response_base64" in command
+    ):
+      raise replay_error(
+        self.cr,
+        f"Expected raw http {normalized_method} {path} to {self.base_url}, "
+        f"got {command.get('module')} {command.get('action')} {command.get('path')} "
+        f"to {command.get('device_id')}",
+      )
+    if command.get("request_base64") != request_base64:
+      raise replay_error(self.cr, f"Request body mismatch on raw {normalized_method} {path}")
+    return HTTPResponse(
+      status=command["status"],
+      body=base64.b64decode(command["response_base64"]),
+      headers=dict(command.get("response_headers", {})),
+    )

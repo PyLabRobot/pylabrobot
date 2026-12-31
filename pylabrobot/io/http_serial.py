@@ -11,6 +11,7 @@ import time
 from typing import Any, Dict, Mapping, Optional, Tuple, cast
 from urllib.parse import quote, urlsplit
 
+from pylabrobot.io.capture import require_live_io
 from pylabrobot.io.http import HTTP, HTTPResponse
 
 try:
@@ -134,6 +135,7 @@ class HTTPSerial(HTTP):
 
   async def setup(self) -> None:
     """Open the USB serial bridge without issuing robot commands."""
+    require_live_io()
     await super().setup()
     async with self._require_lock():
       future = asyncio.get_running_loop().run_in_executor(self._executor, self._open)

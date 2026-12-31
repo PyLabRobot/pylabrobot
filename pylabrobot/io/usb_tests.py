@@ -214,3 +214,21 @@ class USBDeviceSelectionTests(unittest.TestCase):
       lib.find.return_value = self._devices(None)
       with self.assertRaisesRegex(RuntimeError, "does not have a serial number"):
         USB(1, 2, "mock USB", serial_number="B").get_available_devices()
+
+
+class USBReplayTests(unittest.IsolatedAsyncioTestCase):
+  async def test_a_captured_read_replays_bytes_above_0x7f(self) -> None:
+    """A binary frame is captured one character per byte, and replays as those bytes."""
+    received = b"\x02\xe9\xff\x80A\x00"
+    io = USB(1, 2, "mock USB")
+    recorded = received.decode("unicode_escape", errors="backslashreplace")
+    capture = Mock()
+    capture.next_command.return_value = {
+      "module": "usb",
+      "device_id": io._unique_id,
+      "action": "read",
+      "data": recorded,
+    }
+    validator = USBValidator(capture, "mock USB", 1, 2)
+    self.assertEqual(await validator.read(), received)
+    self.assertEqual(await validator.read(size=3), received[:3])

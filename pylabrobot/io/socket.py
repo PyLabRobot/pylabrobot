@@ -4,8 +4,13 @@ import ssl
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
-from pylabrobot.io.capture import Command, capturer, get_capture_or_validation_active
-from pylabrobot.io.errors import ValidationError
+from pylabrobot.io.capture import (
+  Command,
+  capturer,
+  get_capture_or_validation_active,
+  replay_error,
+  require_live_io,
+)
 from pylabrobot.io.io import IOBase
 from pylabrobot.io.validation_utils import LOG_LEVEL_IO, align_sequences
 
@@ -75,13 +80,15 @@ class Socket(IOBase):
     self._write_lock = asyncio.Lock()
     self._ssl = ssl
 
-    if get_capture_or_validation_active():
+    if get_capture_or_validation_active() and not isinstance(self, SocketValidator):
       raise RuntimeError("Cannot create a new Socket object while capture or validation is active")
 
   async def setup(self):
+    require_live_io()
     await self._connect()
 
   async def _connect(self):
+    require_live_io()
     local_addr = (self._source_ip, 0) if self._source_ip is not None else None
     self._reader, self._writer = await asyncio.open_connection(
       host=self._host,
@@ -111,6 +118,7 @@ class Socket(IOBase):
         self._writer = None
 
   async def reconnect(self):
+    require_live_io()
     await self._disconnect()
     await self._connect()
 
@@ -129,6 +137,7 @@ class Socket(IOBase):
     """Wrapper around StreamWriter.write with lock and io logging.
     Does not retry on timeouts.
     """
+    require_live_io()
     if self._writer is None:
       raise RuntimeError(
         f"Socket for '{self.human_readable_device_name}' not set up; call setup() first"
@@ -175,6 +184,7 @@ class Socket(IOBase):
     Returns:
       The data read from the socket, which may be fewer than `num_bytes` bytes.
     """
+    require_live_io()
     if self._reader is None:
       raise RuntimeError(
         f"Socket for '{self.human_readable_device_name}' not set up; call setup() first"
@@ -198,6 +208,7 @@ class Socket(IOBase):
 
   async def readline(self, timeout: Optional[float] = None) -> bytes:
     """Wrapper around StreamReader.readline with lock and io logging."""
+    require_live_io()
     if self._reader is None:
       raise RuntimeError(
         f"Socket for '{self.human_readable_device_name}' not set up; call setup() first"
@@ -222,6 +233,7 @@ class Socket(IOBase):
   async def readuntil(self, separator: bytes = b"\n", timeout: Optional[float] = None) -> bytes:
     """Wrapper around StreamReader.readuntil with lock and io logging.
     Do not retry on timeouts."""
+    require_live_io()
     if self._reader is None:
       raise RuntimeError(
         f"Socket for '{self.human_readable_device_name}' not set up; call setup() first"
@@ -260,6 +272,7 @@ class Socket(IOBase):
       ConnectionError: If the connection is closed before num_bytes are read.
       TimeoutError: If timeout is reached before num_bytes are read.
     """
+    require_live_io()
     if self._reader is None:
       raise RuntimeError(
         f"Socket for '{self.human_readable_device_name}' not set up; call setup() first"
@@ -293,6 +306,7 @@ class Socket(IOBase):
     """Read until EOF is reached.
     Do not retry on timeouts.
     """
+    require_live_io()
     buf = bytearray()
     timeout = self._read_timeout if timeout is None else timeout
 
@@ -359,6 +373,9 @@ class SocketValidator(Socket):
   async def _connect(self):
     """Mock connect for validation."""
 
+  async def reconnect(self):
+    """No connection to reopen."""
+
   async def _disconnect(self):
     """Mock disconnect for validation."""
 
@@ -370,14 +387,15 @@ class SocketValidator(Socket):
       and next_command.device_id == self._unique_id
       and next_command.action == "write"
     ):
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected socket write command to {self._unique_id}, "
-        f"got {next_command.module} {next_command.action} to {next_command.device_id}"
+        f"got {next_command.module} {next_command.action} to {next_command.device_id}",
       )
     expected = bytes.fromhex(next_command.data)
     if not expected == data:
       align_sequences(expected=expected.decode("latin-1"), actual=data.decode("latin-1"))
-      raise ValidationError("Data mismatch: difference was written to stdout.")
+      raise replay_error(self.cr, "Data mismatch: difference was written to stdout.")
 
   async def read(self, *args, **kwargs) -> bytes:
     """Return captured read data for validation."""
@@ -387,9 +405,10 @@ class SocketValidator(Socket):
       and next_command.device_id == self._unique_id
       and next_command.action == "read"
     ):
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected socket read command from {self._unique_id}, "
-        f"got {next_command.module} {next_command.action} from {next_command.device_id}"
+        f"got {next_command.module} {next_command.action} from {next_command.device_id}",
       )
     return bytes.fromhex(next_command.data)
 
@@ -401,9 +420,10 @@ class SocketValidator(Socket):
       and next_command.device_id == self._unique_id
       and next_command.action == "readline"
     ):
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected socket readline command from {self._unique_id}, "
-        f"got {next_command.module} {next_command.action} from {next_command.device_id}"
+        f"got {next_command.module} {next_command.action} from {next_command.device_id}",
       )
     return bytes.fromhex(next_command.data)
 
@@ -420,14 +440,15 @@ class SocketValidator(Socket):
         expected_sep = bytes.fromhex(next_command.action.split("readuntil:")[1])
       else:
         expected_sep = None
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected socket readuntil command from {self._unique_id}, "
         f"got {next_command.module} {next_command.action} from {next_command.device_id}"
-        f" (expected separator {expected_sep!r}, got {separator!r})"
+        f" (expected separator {expected_sep!r}, got {separator!r})",
       )
     return bytes.fromhex(next_command.data)
 
-  async def read_exact(self, *args, **kwargs) -> bytes:
+  async def read_exact(self, num_bytes: int, timeout: Optional[float] = None) -> bytes:
     """Return captured read_exact data for validation."""
     next_command = SocketCommand(**self.cr.next_command())
     if not (
@@ -435,11 +456,15 @@ class SocketValidator(Socket):
       and next_command.device_id == self._unique_id
       and next_command.action == "read_exact"
     ):
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected socket read_exact command from {self._unique_id}, "
-        f"got {next_command.module} {next_command.action} from {next_command.device_id}"
+        f"got {next_command.module} {next_command.action} from {next_command.device_id}",
       )
-    return bytes.fromhex(next_command.data)
+    data = bytes.fromhex(next_command.data)
+    if len(data) != num_bytes:
+      raise replay_error(self.cr, f"Expected {num_bytes} bytes, capture contains {len(data)}")
+    return data
 
   async def read_until_eof(self, *args, **kwargs) -> bytes:
     """Return captured read_until_eof data for validation."""
@@ -449,8 +474,9 @@ class SocketValidator(Socket):
       and next_command.device_id == self._unique_id
       and next_command.action == "read_until_eof"
     ):
-      raise ValidationError(
+      raise replay_error(
+        self.cr,
         f"Expected socket read_until_eof command from {self._unique_id}, "
-        f"got {next_command.module} {next_command.action} from {next_command.device_id}"
+        f"got {next_command.module} {next_command.action} from {next_command.device_id}",
       )
     return bytes.fromhex(next_command.data)

@@ -6,9 +6,10 @@ import threading
 import unittest
 import urllib.error
 from email.message import Message
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from pylabrobot.io.http import HTTP, HTTPError
+from pylabrobot.io.errors import ValidationError
+from pylabrobot.io.http import HTTP, HTTPError, HTTPValidator
 
 
 class _Response:
@@ -218,3 +219,51 @@ class HTTPConstructionTests(unittest.TestCase):
     with self.assertRaises(RuntimeError) as caught:
       asyncio.run(transport.request("GET", "/x"))
     self.assertIn("setup() first", str(caught.exception))
+
+
+class HTTPValidatorRawTests(unittest.IsolatedAsyncioTestCase):
+  """A raw exchange replays from its capture record instead of reaching the device."""
+
+  def setUp(self) -> None:
+    self.reader = Mock()
+    self.reader.next_command.return_value = {
+      "module": "http",
+      "device_id": "http://device.local",
+      "action": "POST",
+      "path": "/scan.tif",
+      "request_base64": base64.b64encode(b"request").decode("ascii"),
+      "status": 200,
+      "response_base64": base64.b64encode(b"\xff\xfe").decode("ascii"),
+    }
+    self.transport = HTTPValidator(self.reader, "test", "http://device.local")
+
+  async def test_recorded_raw_exchange_replays_while_validation_is_active(self) -> None:
+    with (
+      patch("pylabrobot.io.capture._capture_or_validation_active", True),
+      patch("urllib.request.build_opener") as build,
+    ):
+      response = await self.transport.request_raw("post", "/scan.tif", b"request")
+    build.assert_not_called()
+    self.assertEqual((response.status, response.body), (200, b"\xff\xfe"))
+
+  async def test_replay_retains_required_headers_only(self):
+    from dataclasses import asdict
+
+    from pylabrobot.io.http import HTTPResponse
+
+    response = HTTPResponse(
+      status=302,
+      body=b"abc",
+      headers={"location": "/next", "content-length": "3", "set-cookie": "private"},
+    )
+    record = HTTP("test", "http://device.local")._encode_raw_capture("GET", "/test", None, response)
+    self.reader.next_command.return_value = asdict(record)
+    replay = await self.transport.request_raw("GET", "/test", allow_redirects=False)
+    self.assertEqual(replay.headers, {"location": "/next", "content-length": "3"})
+    self.assertNotIn("private", str(asdict(record)))
+
+  async def test_different_raw_request_is_refused(self) -> None:
+    with self.assertRaises(ValidationError):
+      await self.transport.request_raw("POST", "/scan.tif", b"another request")
+    with self.assertRaises(ValidationError):
+      await self.transport.request_raw("GET", "/scan.tif", b"request")

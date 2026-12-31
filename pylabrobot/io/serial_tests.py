@@ -99,3 +99,38 @@ class TestSerialDiscovery(unittest.TestCase):
     with patch("pylabrobot.io.serial.HAS_SERIAL", False):
       with self.assertRaisesRegex(RuntimeError, "pyserial is not installed"):
         find_serial_ports({(0x1234, 0x0001)})
+
+
+class TestSerialReplay(unittest.IsolatedAsyncioTestCase):
+  """What a driver does with a port, it can do with the capture of one."""
+
+  def _validator(self, directory: str, commands: list) -> tuple:
+    path = Path(directory) / "serial.json"
+    path.write_text(json.dumps({"version": "0", "commands": commands}))
+    reader = CaptureReader(str(path))
+    return reader, SerialValidator(reader, "test device", port="test-port", timeout=1)
+
+  async def test_a_read_that_came_back_short_replays(self) -> None:
+    """A driver asks for up to 128 bytes and the port returned the 4 that arrived."""
+    command = {"module": "serial", "device_id": "test-port", "action": "read", "data": "OK\r\n"}
+    with tempfile.TemporaryDirectory() as directory:
+      reader, validator = self._validator(directory, [command])
+      self.assertEqual(await validator.read(128), b"OK\r\n")
+      reader.done()
+
+  async def test_a_read_longer_than_asked_for_is_refused(self) -> None:
+    command = {"module": "serial", "device_id": "test-port", "action": "read", "data": "OK\r\n"}
+    with tempfile.TemporaryDirectory() as directory:
+      reader, validator = self._validator(directory, [command])
+      with self.assertRaises(ValidationError):
+        await validator.read(2)
+      with self.assertRaises(ValidationError):
+        reader.done()
+
+  async def test_a_temporary_read_timeout_is_kept_and_restored(self) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+      reader, validator = self._validator(directory, [])
+      with validator.temporary_timeout(0.25):
+        self.assertEqual(validator.get_read_timeout(), 0.25)
+      self.assertEqual(validator.get_read_timeout(), 1.0)
+      reader.done()

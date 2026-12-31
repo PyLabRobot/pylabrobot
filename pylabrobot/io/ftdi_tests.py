@@ -351,6 +351,24 @@ class FTDICaptureTests(unittest.IsolatedAsyncioTestCase):
       self.assertEqual(await validator.read(2), b"\x03\x04")
       reader.done()
 
+  async def test_active_replay_assembles_lines_from_recorded_reads(self) -> None:
+    io = FTDI(human_readable_device_name="test", device_id="test")
+    io._dev = _BlockingDevice(to_read=b"ok\n")
+
+    with tempfile.TemporaryDirectory() as directory:
+      path = Path(directory) / "capture.json"
+      capturer.start(path)
+      self.addCleanup(lambda: capturer.capture_active and capturer.stop())
+      await io.readline()
+      capturer.stop()
+
+      reader = CaptureReader(str(path))
+      reader.start()
+      validator = FTDIValidator(reader, "test", "test")
+      self.assertEqual(await validator.readline(), b"ok\n")
+      self.assertEqual(await validator.request_serial(), "test")
+      reader.done()
+
 
 @unittest.skipUnless(HAS_PYLIBFTDI and HAS_PYUSB, "pylibftdi/pyusb not installed")
 class FTDIReadlineTests(unittest.IsolatedAsyncioTestCase):
