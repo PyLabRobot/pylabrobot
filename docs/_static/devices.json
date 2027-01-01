@@ -1976,6 +1976,19 @@
     "oem": "https://lifesciences.tecan.com/plate_readers/infinite_200_pro"
   },
   {
+    "id": "tecan-infinite-m1000-pro",
+    "vendor": "Tecan",
+    "name": "Infinite M1000 Pro",
+    "kind": "plate reader",
+    "status": "wip",
+    "needs_hardware_testing": true,
+    "api": "pylabrobot.tecan.InfiniteM1000Pro",
+    "api_version": "v1",
+    "code_slug": "tecan/infinite_m1000_pro",
+    "doc_slug": "tecan/infinite_m1000_pro/hello-world",
+    "notes": "Absorbance, fluorescence and their spectra were run on one reader with an empty plate carrier. Not yet checked with real samples. No luminescence, polarization, injectors or bottom reading."
+  },
+  {
     "id": "tecan-spark-20m",
     "vendor": "Tecan",
     "name": "Spark 20M",

@@ -25,6 +25,11 @@ ALO = "ALO"
 # Tecan EVO firmware command.
 SHS = "SHS"
 
+# Tecan i-control's name for one of its calculations.
+Faktor = "Faktor"
+# A message the Tecan Infinite M1000 Pro sends.
+modul = "modul"
+
 # Sartorius Entris II, a product name.
 Entris = "Entris"
 
