@@ -1942,6 +1942,20 @@
     "oem": "https://www.sartorius.com/en/products/weighing/laboratory-balances/entris-ii"
   },
   {
+    "id": "tecan-carousel",
+    "vendor": "Tecan",
+    "name": "Carousel LPT220 EVO",
+    "kind": "storage",
+    "status": "wip",
+    "needs_hardware_testing": true,
+    "api": "pylabrobot.tecan.TecanCarousel",
+    "api_version": "v1",
+    "code_slug": "tecan/carousel.py",
+    "doc_slug": "tecan/carousel/hello-world",
+    "oem": "https://liconic.com/products/stx.php",
+    "notes": "Manufactured by Liconic. Exercised on one LPT220 EVO unit: handshake, status reads, ST 1801 initialization, WR DM0 rotation on all ten cartridges, ST 1905 export, ST 1904 import, ST 1908/ST 1909 internal moves, ST 1800 soft reset, ST 1906 placement and barcode reads (ST 1712/ST 1200/ST 1910/ST 1710). Slot-to-level mapping measured for a 7-slot deep-well cassette (three controller levels per slot; top slot at level 22 on cartridge 1). No Z-positioning API."
+  },
+  {
     "id": "tecan-evo",
     "vendor": "Tecan",
     "name": "EVO",
