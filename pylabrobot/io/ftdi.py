@@ -41,8 +41,14 @@ except ImportError as e:
   HAS_PYUSB = False
   _PYUSB_ERROR = e
 
-from pylabrobot.io.capture import CaptureReader, Command, capturer, get_capture_or_validation_active
-from pylabrobot.io.errors import ValidationError
+from pylabrobot.io.capture import (
+  CaptureReader,
+  Command,
+  capturer,
+  get_capture_or_validation_active,
+  replay_error,
+  require_live_io,
+)
 from pylabrobot.io.validation_utils import LOG_LEVEL_IO, align_sequences
 
 logger = logging.getLogger(__name__)
@@ -431,7 +437,7 @@ class FTDI(IOBase):
     self._pending_read: Optional["asyncio.Future"] = None
     self._detached_kernel_driver: Optional[Tuple[int, int, int]] = None
 
-    if get_capture_or_validation_active():
+    if get_capture_or_validation_active() and not isinstance(self, FTDIValidator):
       raise RuntimeError(
         f"Cannot create a new FTDI object for '{self.human_readable_device_name}' while capture or validation is active"
       )
@@ -751,6 +757,7 @@ class FTDI(IOBase):
 
   async def setup(self):
     """Initialize the FTDI device connection with device resolution."""
+    require_live_io()
     if self._executor is None:
       self._executor = ThreadPoolExecutor(max_workers=1)
     loop = asyncio.get_running_loop()
@@ -796,6 +803,7 @@ class FTDI(IOBase):
     return self._device_id
 
   async def set_baudrate(self, baudrate: int):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, lambda: self._d2xx.set_baudrate(baudrate=baudrate))
@@ -807,6 +815,7 @@ class FTDI(IOBase):
     )
 
   async def set_rts(self, level: bool):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, lambda: self._d2xx.set_rts(level=level))
@@ -816,6 +825,7 @@ class FTDI(IOBase):
     capturer.record(FTDICommand(device_id=self.device_id, action="set_rts", data=str(level)))
 
   async def set_dtr(self, level: bool):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, lambda: self._d2xx.set_dtr(level=level))
@@ -825,6 +835,7 @@ class FTDI(IOBase):
     capturer.record(FTDICommand(device_id=self.device_id, action="set_dtr", data=str(level)))
 
   async def usb_reset(self):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, self._d2xx.reset)
@@ -835,6 +846,7 @@ class FTDI(IOBase):
     capturer.record(FTDICommand(device_id=self.device_id, action="usb_reset", data=""))
 
   async def set_latency_timer(self, latency: int):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(
@@ -850,6 +862,7 @@ class FTDI(IOBase):
     )
 
   async def set_line_property(self, bits: int, stopbits: int, parity: int):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(
@@ -870,6 +883,7 @@ class FTDI(IOBase):
     )
 
   async def set_flowctrl(self, flowctrl: int):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, lambda: self._d2xx.set_flowctrl(flowctrl=flowctrl))
@@ -883,6 +897,7 @@ class FTDI(IOBase):
     )
 
   async def usb_purge_rx_buffer(self):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, lambda: self._d2xx.purge(mask=_FT_PURGE_RX))
@@ -895,6 +910,7 @@ class FTDI(IOBase):
     capturer.record(FTDICommand(device_id=self.device_id, action="usb_purge_rx_buffer", data=""))
 
   async def usb_purge_tx_buffer(self):
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       await loop.run_in_executor(self._executor, lambda: self._d2xx.purge(mask=_FT_PURGE_TX))
@@ -906,6 +922,7 @@ class FTDI(IOBase):
     capturer.record(FTDICommand(device_id=self.device_id, action="usb_purge_tx_buffer", data=""))
 
   async def poll_modem_status(self) -> int:
+    require_live_io()
     loop = asyncio.get_running_loop()
     if self.ftdi_library == "d2xx":
       value = await loop.run_in_executor(self._executor, self._d2xx.poll_modem_status)
@@ -994,6 +1011,7 @@ class FTDI(IOBase):
 
   async def write(self, data: bytes) -> int:
     """Write data to the device. Returns the number of bytes written."""
+    require_live_io()
     logger.log(LOG_LEVEL_IO, "[%s] write %s", self._device_id, data)
     capturer.record(FTDICommand(device_id=self.device_id, action="write", data=data.hex()))
     loop = asyncio.get_running_loop()
@@ -1013,6 +1031,7 @@ class FTDI(IOBase):
     return bytes_written
 
   async def read(self, num_bytes: int = 1) -> bytes:
+    require_live_io()
     if not self._unread:
       pending = self._pending_read
       if pending is None or pending.done():
@@ -1116,7 +1135,9 @@ class FTDIValidator(FTDI):
       and next_command.action == "set_baudrate"
       and int(next_command.data) == baudrate
     ):
-      raise ValidationError(f"Next line is {next_command}, expected FTDI set_baudrate {baudrate}")
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI set_baudrate {baudrate}"
+      )
 
   async def set_rts(self, level: bool):
     next_command = FTDICommand(**self.cr.next_command())
@@ -1126,7 +1147,7 @@ class FTDIValidator(FTDI):
       and next_command.action == "set_rts"
       and next_command.data == str(level)
     ):
-      raise ValidationError(f"Next line is {next_command}, expected FTDI set_rts {level}")
+      raise replay_error(self.cr, f"Next line is {next_command}, expected FTDI set_rts {level}")
 
   async def set_dtr(self, level: bool):
     next_command = FTDICommand(**self.cr.next_command())
@@ -1136,7 +1157,7 @@ class FTDIValidator(FTDI):
       and next_command.action == "set_dtr"
       and next_command.data == str(level)
     ):
-      raise ValidationError(f"Next line is {next_command}, expected FTDI set_dtr {level}")
+      raise replay_error(self.cr, f"Next line is {next_command}, expected FTDI set_dtr {level}")
 
   async def usb_reset(self):
     next_command = FTDICommand(**self.cr.next_command())
@@ -1145,8 +1166,8 @@ class FTDIValidator(FTDI):
       and next_command.device_id == self._device_id
       and next_command.action == "usb_reset"
     ):
-      raise ValidationError(
-        f"Next line is {next_command}, expected FTDI usb_reset {self._device_id}"
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI usb_reset {self._device_id}"
       )
 
   async def set_latency_timer(self, latency: int):
@@ -1157,8 +1178,8 @@ class FTDIValidator(FTDI):
       and next_command.action == "set_latency_timer"
       and int(next_command.data) == latency
     ):
-      raise ValidationError(
-        f"Next line is {next_command}, expected FTDI set_latency_timer {latency}"
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI set_latency_timer {latency}"
       )
 
   async def set_line_property(self, bits: int, stopbits: int, parity: int):
@@ -1169,8 +1190,9 @@ class FTDIValidator(FTDI):
       and next_command.action == "set_line_property"
       and next_command.data == f"{bits},{stopbits},{parity}"
     ):
-      raise ValidationError(
-        f"Next line is {next_command}, expected FTDI set_line_property {bits},{stopbits},{parity}"
+      raise replay_error(
+        self.cr,
+        f"Next line is {next_command}, expected FTDI set_line_property {bits},{stopbits},{parity}",
       )
 
   async def set_flowctrl(self, flowctrl: int):
@@ -1181,7 +1203,9 @@ class FTDIValidator(FTDI):
       and next_command.action == "set_flowctrl"
       and int(next_command.data) == flowctrl
     ):
-      raise ValidationError(f"Next line is {next_command}, expected FTDI set_flowctrl {flowctrl}")
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI set_flowctrl {flowctrl}"
+      )
 
   async def usb_purge_rx_buffer(self):
     next_command = FTDICommand(**self.cr.next_command())
@@ -1190,8 +1214,8 @@ class FTDIValidator(FTDI):
       and next_command.device_id == self._device_id
       and next_command.action == "usb_purge_rx_buffer"
     ):
-      raise ValidationError(
-        f"Next line is {next_command}, expected FTDI usb_purge_rx_buffer {self._device_id}"
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI usb_purge_rx_buffer {self._device_id}"
       )
 
   async def usb_purge_tx_buffer(self):
@@ -1201,8 +1225,8 @@ class FTDIValidator(FTDI):
       and next_command.device_id == self._device_id
       and next_command.action == "usb_purge_tx_buffer"
     ):
-      raise ValidationError(
-        f"Next line is {next_command}, expected FTDI usb_purge_tx_buffer {self._device_id}"
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI usb_purge_tx_buffer {self._device_id}"
       )
 
   async def poll_modem_status(self) -> int:
@@ -1212,8 +1236,8 @@ class FTDIValidator(FTDI):
       and next_command.device_id == self._device_id
       and next_command.action == "poll_modem_status"
     ):
-      raise ValidationError(
-        f"Next line is {next_command}, expected FTDI poll_modem_status {self._device_id}"
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI poll_modem_status {self._device_id}"
       )
     return int(next_command.data)
 
@@ -1224,10 +1248,12 @@ class FTDIValidator(FTDI):
       and next_command.device_id == self._device_id
       and next_command.action == "write"
     ):
-      raise ValidationError(f"Next line is {next_command}, expected FTDI write {self._device_id}")
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI write {self._device_id}"
+      )
     if not next_command.data == data.hex():
       align_sequences(expected=next_command.data, actual=data.hex())
-      raise ValidationError("Data mismatch: difference was written to stdout.")
+      raise replay_error(self.cr, "Data mismatch: difference was written to stdout.")
     return len(data)
 
   async def read(self, num_bytes: int = 1) -> bytes:
@@ -1239,7 +1265,9 @@ class FTDIValidator(FTDI):
       # data is hex, so two characters per byte, and a short read is normal.
       and len(next_command.data) <= num_bytes * 2
     ):
-      raise ValidationError(f"Next line is {next_command}, expected FTDI read {self._device_id}")
+      raise replay_error(
+        self.cr, f"Next line is {next_command}, expected FTDI read {self._device_id}"
+      )
     return bytes.fromhex(next_command.data)
 
   # readline is inherited: it assembles the line from read(), so a replay goes through the
