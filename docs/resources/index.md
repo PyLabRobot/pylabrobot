@@ -135,6 +135,7 @@ itemized-resource/itemized-resource
 itemized-resource/tube-rack/tube-rack
 resource-holder/resource-holder
 lid/lid
+lid/liddable
 plate-adapter/plate-adapter
 petri-dish-holder/petri-dish-holder
 resource-stack/resource-stack
