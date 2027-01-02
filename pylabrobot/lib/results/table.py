@@ -32,6 +32,8 @@ COLUMNS = (
   "temperature",
   "quantity",
   "value",
+  "scan_axis",
+  "read_size",
 )
 
 _IDENTIFIER = re.compile(r"([A-Z]+)([0-9]+)")
@@ -76,7 +78,13 @@ def get_spectrum_rows(
 ) -> List[Dict[str, Any]]:
   """One row per well and wavelength of `data`, the wavelength in `wavelength_column`."""
   return [
-    {**base, **_get_well_columns(identifier), wavelength_column: wavelength, "value": value}
+    {
+      **base,
+      **_get_well_columns(identifier),
+      "scan_axis": wavelength_column,
+      wavelength_column: wavelength,
+      "value": value,
+    }
     for identifier, spectrum in data.items()
     for wavelength, value in spectrum.items()
   ]
@@ -92,4 +100,10 @@ def get_table(results: Sequence[Any], *, first_read: int = 0) -> List[Dict[str, 
   Raises:
     ValueError: if a well is not a well identifier.
   """
-  return [row for read, result in enumerate(results, first_read) for row in result.get_rows(read)]
+  table = []
+  for read, result in enumerate(results, first_read):
+    rows = result.get_rows(read)
+    for row in rows:
+      row["read_size"] = len(rows)
+    table.extend(rows)
+  return table
